@@ -25,6 +25,45 @@ async function readDiagnostics(page: Page): Promise<DiagEvent[]> {
   });
 }
 
+function deriveTripSuccesses(events: DiagEvent[]): number[] {
+  return events
+    .filter(
+      (event) =>
+        event.scope === "web/engine/planner-client"
+        && event.message === "planner-worker-request:success"
+        && event.data?.request_type === "planner/derive-trip"
+        && typeof event.data?.duration_ms === "number"
+    )
+    .map((event) => event.data?.duration_ms ?? 0)
+    .sort((a, b) => a - b);
+}
+
+/** Wait until at least `count` derive-trip round-trips have completed. */
+async function waitForDeriveRoundTrips(page: Page, count: number): Promise<number[]> {
+  await expect
+    .poll(async () => deriveTripSuccesses(await readDiagnostics(page)).length, {
+      timeout: 30_000
+    })
+    .toBeGreaterThanOrEqual(count);
+  return deriveTripSuccesses(await readDiagnostics(page));
+}
+
+/**
+ * The planner worker processes requests in order, and the one-off edge
+ * geometry augmentation (large, deferred after boot) can sit ahead of a
+ * derive-trip on slow runners. Measurements and settled-state assertions
+ * must wait for it, or they measure queueing rather than the planner.
+ */
+async function waitForGeometryAugmented(page: Page): Promise<void> {
+  await expect
+    .poll(
+      async () =>
+        (await readDiagnostics(page)).some((event) => event.message === "geometry augmented"),
+      { timeout: 90_000 }
+    )
+    .toBe(true);
+}
+
 async function addCityFromSearch(page: Page, query: string, expectedStops: number): Promise<void> {
   await page.locator("#sinput").fill(query);
   await page.locator("#sr .sri").first().click();
@@ -67,30 +106,16 @@ test.describe("aetrain wasm engine", () => {
       testInfo.project.name !== "desktop-chromium",
       "perf budget only enforced on desktop project"
     );
-    await exerciseTrip(page);
+    test.setTimeout(150_000);
+    await page.goto("/");
+    await expect(page.locator("#fi-txt")).toContainText(/Showing/i, { timeout: 30_000 });
+    await waitForGeometryAugmented(page);
+    await addCityFromSearch(page, "Lyon", 1);
+    await addCityFromSearch(page, "Paris", 2);
 
     // The trip list shows a stop as soon as it is added, before its derive-trip
     // round-trip returns, so wait for both round-trips to be recorded.
-    const collectDeriveDurations = async (): Promise<number[]> =>
-      (await readDiagnostics(page))
-        .filter(
-          (event) =>
-            event.scope === "web/engine/planner-client"
-            && event.message === "planner-worker-request:success"
-            && event.data?.request_type === "planner/derive-trip"
-            && typeof event.data?.duration_ms === "number"
-        )
-        .map((event) => event.data?.duration_ms ?? 0)
-        .sort((a, b) => a - b);
-    await expect
-      .poll(async () => (await collectDeriveDurations()).length, { timeout: 10_000 })
-      .toBeGreaterThanOrEqual(2);
-    const deriveDurations = await collectDeriveDurations();
-
-    expect(
-      deriveDurations.length,
-      "exerciseTrip should produce at least 2 derive-trip round-trips (one per added stop)"
-    ).toBeGreaterThanOrEqual(2);
+    const deriveDurations = await waitForDeriveRoundTrips(page, 2);
 
     const p50 = deriveDurations[Math.floor(deriveDurations.length * 0.5)] ?? 0;
     // Relaxed envelope: catches order-of-magnitude regressions in CI without
@@ -133,7 +158,11 @@ async function waitForSettledTripHash(page: Page): Promise<string> {
 
 test.describe("aetrain canonical city ids", () => {
   test("trip hash is written as v2 with canonical ids and survives reload", async ({ page }) => {
+    test.setTimeout(150_000);
     await exerciseTrip(page);
+    // Leg bounds in the hash (`ll=`) derive from the last stop's derive-trip,
+    // which can land after the stop appears and the camera settles.
+    await waitForDeriveRoundTrips(page, 2);
     const hash = await waitForSettledTripHash(page);
     const events = await readDiagnostics(page);
     const init = events.find(
@@ -146,7 +175,8 @@ test.describe("aetrain canonical city ids", () => {
     await page.reload();
     await waitForShell(page);
     await expect(page.locator("#tl .ts")).toHaveCount(2);
-    expect(await page.evaluate(() => window.location.hash)).toBe(hash);
+    await waitForDeriveRoundTrips(page, 1);
+    expect(await waitForSettledTripHash(page)).toBe(hash);
   });
 
   test("a legacy v1 (display names) link is migrated to v2 ids", async ({ page }) => {
