@@ -114,6 +114,10 @@ async function maskedScreenshot(
 }
 
 test.describe("aetrain visual regression", () => {
+  // The waits above (dataset 30s + geometry augmentation 60s + capture) exceed
+  // the global 30s test budget on slow CI runners; size the budget to match.
+  test.describe.configure({ timeout: 150_000 });
+
   test("empty load on desktop renders the unpopulated shell", async ({
     page
   }, testInfo) => {
