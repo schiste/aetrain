@@ -34,11 +34,11 @@ Replace the placeholder paragraph below with your version.
 
 ## Project status
 
-Early Stage 1 build-out, in public. The original legacy prototype now lives at
-`apps/web/prototype/index.html`, and `apps/web/` itself now serves the
-modularized version of that same proof of concept while shared Rust crates and
-generated static datasets take shape underneath it. Expect breaking changes;
-APIs, data contracts, and repo structure are intentionally still moving.
+Early Stage 1 build-out, in public. `apps/web/` is the modularized web app
+(the earlier single-file prototype has been removed), while shared Rust crates
+and generated static datasets take shape underneath it. Expect breaking
+changes; APIs, data contracts, and repo structure are intentionally still
+moving.
 
 The architectural direction is now explicit:
 
@@ -61,14 +61,15 @@ cargo test
 # the runtime debug projection into the web app
 tools/pipeline/run-stage1.sh
 
-# Browse the current modularized web app (any static server works)
-python3 -m http.server --directory apps/web 8080
-# then open http://localhost:8080/
+# Run the web app locally (Vite dev server)
+cd apps/web && npm install && npm run dev
+
+# Web checks: type-check, unit tests, and ESLint
+cd apps/web && npm run typecheck && npm test && npm run lint
 ```
 
-The web app is now split into modules, but it still contains a transitional
-`src/legacy/` implementation while the long-term renderer, worker, and wasm
-boundaries are being introduced. The Stage 1 pipeline now manages:
+The web app is split into modules (`apps/web/src/`), with the routing engine
+running as WebAssembly in a worker. The Stage 1 pipeline manages:
 
 - raw source cache state under `data/cache/`
 - target-scoped canonical artifacts under `data/build/stage1/<target>/canonical/`
@@ -101,6 +102,15 @@ aetrain/
 
 The detailed folder intent is documented in the per-directory `README.md`
 files throughout the repo.
+
+## Data sources and licences
+
+The dataset is built from public sources (GTFS feeds, registry and Wikidata
+data, and supplementary sources). Each source is declared in
+`data/manifests/*.toml` with its licence. The web app's attribution dialog is
+generated from those manifests (`npm run gen:attribution` in `apps/web`). Check
+the dialog or the manifests before reusing the data, since licence terms differ
+by source.
 
 ## Contributing
 

@@ -88,10 +88,12 @@ engine. The planner gateway protocol does not change.
 
 Deliverables:
 
-- Minimal `packages/rust/aetrain-routing` API: `build_graph`, `dijkstra`,
-  `dijkstra_all`, `find_interesting_stops`, `search_cities`. Wire format
+- Minimal `packages/rust/aetrain-routing` API, now the id-keyed `PlannerGraph`:
+  `PlannerGraph::new` (validates ids and coordinates), `shortest_path`,
+  `shortest_path_all`, `find_interesting_stops`, `search_cities`. Wire format
   matches the current JS shapes; we keep the option to migrate to scaled-int
-  artifacts later without breaking the gateway.
+  artifacts later without breaking the gateway. (The earlier `build_graph` and
+  `dijkstra` names were not kept; `CityGraph` has been removed.)
 - `packages/ts/web-bindings/` wraps `wasm-bindgen` output and conforms to
   `engine/planner-protocol.ts`. The worker imports from `web-bindings`,
   never from `legacy/core`.

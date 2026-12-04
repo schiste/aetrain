@@ -194,7 +194,11 @@ Consequence:
   code.
 - TypeScript remains a thin browser integration layer, not the product engine.
 - Future Swift and Kotlin apps should bind to the Rust core instead of
-  reimplementing routing, parsing, or state codecs.
+  reimplementing routing or parsing.
+- The URL state codec is not in Rust today. The live codec is the TypeScript
+  module `apps/web/src/state/planner-url-state.ts`. Moving it into a shared
+  Rust crate is an open option for when a second client needs it, not a
+  current fact.
 - Artifact schemas remain the contract between build-time and runtime.
 
 ## Decision 3: Treat generated artifacts as the public contract
@@ -363,8 +367,9 @@ Browser integration rule:
 - planner queries enter through a dedicated engine gateway
 - UI code should mutate trip state through a store or controller layer, not by
   talking to worker messages or artifact files directly
-- the map renderer should consume planner state through a dedicated surface API,
-  not through per-city Leaflet objects embedded in UI code
+- the map renderer should consume planner state through a dedicated surface API
+  (`apps/web/src/map/canvas-map-surface.ts`), not through per-city map objects
+  embedded in UI code
 
 That ports-and-adapters shape keeps the web shell replaceable and is the same
 shape future native clients should follow over the shared Rust core.
@@ -426,6 +431,30 @@ Important rule:
 
 `city_id` is an Aetrain identifier, not a GTFS identifier and not a Wikidata
 identifier.
+
+ID format (minted in `packages/rust/aetrain-normalize/src/sncf.rs`):
+
+- French cities with an INSEE code: `<slug>-fr-<insee>`
+- All other cities: `<slug>-<country>-<stable hash>` (French cities without an
+  INSEE code use `zz` as the country part), where the hash comes from
+  `packages/rust/aetrain-normalize/src/stable_id.rs` (explicit SipHash-1-3, so
+  IDs do not change with the Rust toolchain). Normalization rejects collisions.
+- Example from the production dataset: `a-coruna-es-ded13bdd`
+
+URL and routing use these IDs throughout. The routing planner
+(`packages/rust/aetrain-routing/src/planner.rs`) is keyed by `city_id`, and
+`PlannerGraph::new` rejects duplicate or empty IDs and non-finite coordinates.
+
+URL trip encoding:
+
+- v2 (current, always written): `t=` is a comma list of canonical `city_id`s.
+- v1 (legacy, read-only): `t=` is a comma list of display names. On read,
+  `resolvePlannerUrlTrip` in `apps/web/src/state/planner-url-state.ts` maps
+  each name to an ID: first an exact unique display name, then a
+  `Name [city-id]` form, then an unambiguous base name. Ambiguous or unknown
+  names are dropped, never guessed. The migration is logged, and the hash is
+  rewritten as v2 after hydration.
+- Editing the hash in an open tab fires `hashchange`, which rehydrates state.
 
 Important consequence:
 
@@ -522,18 +551,24 @@ paths.
 
 Recommended Stage 1 shape:
 
-`#v1;t=paris-fr,lyon-fr,milano-it;fi=5;fp=100;ll=0-240`
+`#v2;t=paris-fr,lyon-fr,milano-it;fi=5;fp=100;ll=0-240`
+
+This is the format the web app writes today (IDs shown are illustrative;
+real IDs carry a hash suffix for non-French cities, see Decision 5).
 
 Meaning:
 
-- `v1`: URL schema version
+- `v2`: URL schema version (`v1` is still read and migrated; see Decision 5)
 - `t`: ordered trip city IDs
 - `fi`: minimum interest
 - `fp`: minimum population threshold
+- `fpm=1`: population threshold was set manually (omitted in auto mode)
 - `ll`: leg duration min-max in minutes
-- `rt`: round-trip flag
-- `ui.*`: additional explicit UI state such as sidebar, active panel, or map
-  framing preferences
+- `ui.q`: search text (omitted when empty)
+- `ui.map`: map view as `zoom/lat/lon` (omitted when not set)
+
+Not implemented yet: a round-trip flag (`rt`) and other `ui.*` keys (sidebar,
+panel) that an earlier draft of this format proposed.
 
 Rules:
 
@@ -586,13 +621,16 @@ Rationale:
 
 ## Decision 12: Dense network layers render on canvas, not per-node SVG
 
-Leaflet remains acceptable for Stage 1, but rendering strategy must change from
-prototype assumptions.
+The web map is a canvas renderer. Leaflet is no longer used, and the prototype
+assumptions it carried are gone. The implementation lives in
+`apps/web/src/map/canvas-map-surface.ts`, with the drawing modules
+(`surface-draw-network.ts`, `surface-draw-cities.ts`, `surface-draw-utils.ts`)
+alongside it.
 
-Recommended layer split:
+Current split:
 
-- Canvas: full network edges, dense city dots
-- SVG/HTML overlay: active route, selected stops, labels, reachable emphasis
+- Canvas: network edges, city dots, route lines, and labels
+- HTML: the hover tooltip (`surface-tooltip.ts`, `surface-tooltip-html.ts`)
 
 Rationale:
 
@@ -629,6 +667,12 @@ Stage 1 should emit an attribution artifact with:
 
 This keeps legal and operational provenance attached to the dataset build.
 
+Current implementation: the web app's attribution dialog
+(`apps/web/src/ui/attribution/`) is generated by
+`apps/web/scripts/gen-attribution.mjs` (`npm run gen:attribution`) from the
+source manifests in `data/manifests/*.toml`. Do not edit the generated
+`sources.ts` by hand.
+
 ## Decision 15: The repository is structured for multiple apps from the start
 
 The repo should assume more than one client surface even if Stage 1 only ships
@@ -659,55 +703,55 @@ No server round-trip is required for the core experience.
 
 ## Stage 1 Repository Shape
 
-Target shape:
+Current layout (as of the `audit-fixes` branch):
 
 ```text
 aetrain/
 ├── ARCHITECTURE.md
 ├── apps/
-│   ├── android/
-│   │   ├── app/
-│   │   ├── bridge/
-│   │   ├── features/
-│   │   └── map/
-│   ├── ios/
-│   │   ├── App/
-│   │   ├── Bridge/
-│   │   ├── Features/
-│   │   └── Map/
-│   ├── web/
-│   │   ├── src/
-│   │   │   ├── app-shell/
-│   │   │   ├── data/
-│   │   │   ├── engine/
-│   │   │   ├── legacy/
-│   │   │   ├── map/
-│   │   │   ├── state/
-│   │   │   ├── ui/
-│   │   │   └── workers/
-│   │   ├── public/
-│   │   │   └── data/
-│   │   └── index.html
-│   └── chatgpt/          # future app surface, optional until needed
+│   ├── android/          # placeholder: README and empty module folders only
+│   ├── ios/              # placeholder: README and empty module folders only
+│   ├── chatgpt/          # placeholder: README only, optional until needed
+│   └── web/
+│       ├── src/
+│       │   ├── app-shell/
+│       │   ├── data/
+│       │   ├── engine/
+│       │   ├── map/          # canvas map surface (canvas-map-surface.ts)
+│       │   ├── state/        # planner store and v1/v2 URL codec (TypeScript)
+│       │   ├── types/
+│       │   ├── ui/           # components, shell, runtime, attribution dialog
+│       │   └── workers/
+│       ├── scripts/      # build-time helpers, e.g. gen-attribution.mjs
+│       ├── e2e/          # Playwright specs and visual-regression snapshots
+│       ├── eslint-rules/ # local lint rules (no-html-injection)
+│       ├── public/
+│       │   ├── _headers  # CSP and security headers (Cloudflare Pages)
+│       │   └── data/production/
+│       └── index.html
 ├── packages/
 │   ├── rust/
-│   │   ├── aetrain-domain/
-│   │   ├── aetrain-routing/
-│   │   ├── aetrain-urlstate/
-│   │   ├── aetrain-normalize/
-│   │   ├── aetrain-dataset/
-│   │   ├── aetrain-pipeline/
-│   │   └── aetrain-wikidata/
+│   │   ├── aetrain-domain/       # canonical city, station, edge model
+│   │   ├── aetrain-routing/      # id-keyed PlannerGraph (planner.rs)
+│   │   ├── aetrain-routing-wasm/ # wasm-bindgen wrapper around aetrain-routing
+│   │   ├── aetrain-normalize/    # normalization; pipeline/ has 29 modules,
+│   │   │                         # stable_id.rs, geo.rs, manifest.rs
+│   │   ├── aetrain-dataset/      # build bundles and runtime artifact contracts
+│   │   ├── aetrain-pipeline/     # CLI entry points for the stages
+│   │   └── aetrain-registry/     # city and station registry, identity, audit
 │   └── ts/
-│       └── web-bindings/ # thin app-facing wrappers around wasm/core bindings
+│       └── web-bindings/         # thin app-facing wrappers around wasm bindings
 ├── data/
-│   ├── manifests/        # source manifests and feed definitions
+│   ├── manifests/        # source manifests (*.toml)
 │   ├── overrides/        # tracked manual overrides with rationale
-│   └── cache/            # build-time cache, usually gitignored
+│   ├── inventory/        # onboarding inventories
+│   └── registry/         # registry fixtures, raw, state, overrides
 ├── docs/
-│   └── architecture/
+│   ├── architecture/
+│   └── bugs/
+├── scripts/              # build-wasm.sh, build-for-pages.sh
 └── tools/
-    ├── pipeline/         # orchestration entry points
+    ├── pipeline/         # run-stage1.sh orchestration entry point
     └── docx_to_md.py
 ```
 
@@ -719,6 +763,12 @@ Notes:
 - `data/overrides/` is mandatory if manual curation exists at all.
 - `tools/pipeline/` orchestrates builds, but the heavy logic should still live
   in the reusable Rust crates.
+- The URL codec and planner store are TypeScript in `apps/web/src/state/`. The
+  Rust crates do not contain a URL codec.
+- Removed: the `aetrain-urlstate` and `aetrain-wikidata` crates, the
+  `apps/web/src/legacy/` JS engine, and the `apps/web/prototype/` page. Wikidata
+  identity and enrichment logic now lives in `aetrain-registry` and
+  `aetrain-normalize`.
 
 ## Stage 1 Non-Goals
 

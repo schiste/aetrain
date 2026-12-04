@@ -53,25 +53,23 @@ This shape keeps Aetrain maintainable across:
 The shared engine and runtime artifact contracts become the product truth. Any
 single UI stays replaceable.
 
-## Current transition status
+## Current status
 
-Today the browser still uses transitional JS modules and a legacy Leaflet-based
-surface, but the intended layering is now:
+The browser runtime is TypeScript with a canvas map renderer and the Rust
+planner compiled to WebAssembly. The layering is:
 
-- `data/planner-dataset-contracts.js`: validates the runtime contract
-- `data/runtime-data.js`: dataset gateway
-- `engine/planner-client.js`: planner gateway
-- `workers/planner.worker.js`: worker adapter
-- `state/planner-store.js`: planner orchestration
-- `state/planner-url-state.js`: readable share-state adapter
-- `map/leaflet-map-surface.js`: scheduled rendering surface with Leaflet as
-  camera/input and canvas layers behind a stable map API
-- `legacy/app.js`: current UI consumer of those boundaries
+- `data/planner-dataset-contracts.ts`: validates the runtime contract
+- `data/runtime-data.ts`: dataset gateway
+- `engine/planner-client.ts`: planner gateway (wasm engine, TS fallback)
+- `workers/planner.worker.ts`: worker adapter
+- `state/planner-store.ts`: planner orchestration, keyed by canonical city IDs
+- `state/planner-url-state.ts`: readable share-state adapter (`#v2;…`)
+- `map/canvas-map-surface.ts`: scheduled canvas rendering surface behind a
+  stable map API
+- `ui/`: the app shell and components consuming those boundaries
 
-That is the migration path toward:
+Still ahead:
 
-- Rust-generated runtime artifacts
-- Rust/WASM planner engine on web
 - platform-native renderers on iOS and Android
 
 ## Non-goals

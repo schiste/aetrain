@@ -2,7 +2,9 @@
 
 The Aetrain web app deploys to Cloudflare Pages at
 `aetrain.pages.dev`. The deploy is git-integrated — every push to
-`main` triggers a build.
+`main` triggers a build. Cloudflare Pages is the only deploy target: no
+GitHub Pages workflow exists in `.github/workflows/`, and GitHub Pages should
+stay disabled for the repository (that setting is not visible from the repo).
 
 ## Build configuration
 
@@ -13,15 +15,28 @@ CF Pages reads the build config in this order:
    where to find the production artifact.
 2. The project `package.json` at repo root (committed) exposes
    `npm run build`, which delegates to
-   `scripts/build-for-pages.sh`. The script installs `wasm-pack`
-   if it's missing, ensures the `wasm32-unknown-unknown` rustup
-   target is present, rebuilds `packages/rust/aetrain-routing-wasm`
-   in release mode, then runs `npm ci && npm run build` inside
-   `apps/web`. CF Pages re-runs the full pipeline on every deploy,
-   so the wasm artifact is always in sync with the routing crate
-   — there is no committed `pkg/` to drift.
+   `scripts/build-for-pages.sh`, which calls `scripts/build-wasm.sh`.
+   That script owns the wasm toolchain: it ensures the
+   `wasm32-unknown-unknown` rustup target is present, installs
+   `wasm-pack` if it's missing, and rebuilds
+   `packages/rust/aetrain-routing-wasm` in release mode. The
+   `wasm-pack` version is pinned by `WASM_PACK_VERSION` in
+   `scripts/build-wasm.sh` (currently `0.15.0`), installed with
+   `cargo install --locked`. Override the variable only when upgrading.
+   Then the script runs `npm ci && npm run build` inside `apps/web`.
+   CF Pages re-runs the full pipeline on every deploy, so the wasm
+   artifact is always in sync with the routing crate. The `pkg/`
+   output is gitignored, so there is no committed copy to drift.
 3. `apps/web/public/_headers` (committed) ships into `dist/` via
-   Vite's static-asset pipeline. It pins:
+   Vite's static-asset pipeline. It sets:
+   - Security headers on every response: a Content-Security-Policy
+     (`script-src 'self' 'wasm-unsafe-eval'`, `worker-src 'self'`,
+     `connect-src 'self'`, `frame-ancestors 'none'`, and no third-party
+     origins), `Strict-Transport-Security`, `X-Content-Type-Options`,
+     `Referrer-Policy`, and a `Permissions-Policy` that disables unused
+     browser features. Fonts are self-hosted, so the policy needs no
+     external origins. Any change to scripts, styles, or fonts must keep
+     the CSP valid.
    - `Content-Type: text/javascript` for any `.ts` URL that ever
      leaks into the deploy (defensive against the original symptom).
    - Long cache for `/assets/*` (vite-fingerprinted).
