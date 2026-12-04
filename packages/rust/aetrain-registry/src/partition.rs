@@ -90,7 +90,7 @@ mod tests {
         RegistryCity, RegistryCityStationMembership, RegistryMeta, RegistryNameVariant,
         RegistryNameVariantKind, RegistryStation, RegistryStatus,
     };
-    use aetrain_domain::{CityId, GeoPoint, StationId};
+    use aetrain_domain::{CityId, StationId};
 
     #[test]
     fn partition_filters_bundle_by_country() {
@@ -107,8 +107,8 @@ mod tests {
                     slug: "paris".to_string(),
                     display_name: "Paris".to_string(),
                     country_code: "FR".to_string(),
-                    identity_point: GeoPoint { lat: 0.0, lon: 0.0 },
-                    map_anchor_point: GeoPoint { lat: 0.0, lon: 0.0 },
+                    identity_point: crate::test_util::point(0.0, 0.0),
+                    map_anchor_point: crate::test_util::point(0.0, 0.0),
                     bbox: None,
                     wikidata_qid: None,
                     population: None,
@@ -120,8 +120,8 @@ mod tests {
                     slug: "baden".to_string(),
                     display_name: "Baden".to_string(),
                     country_code: "CH".to_string(),
-                    identity_point: GeoPoint { lat: 0.0, lon: 0.0 },
-                    map_anchor_point: GeoPoint { lat: 0.0, lon: 0.0 },
+                    identity_point: crate::test_util::point(0.0, 0.0),
+                    map_anchor_point: crate::test_util::point(0.0, 0.0),
                     bbox: None,
                     wikidata_qid: None,
                     population: None,
@@ -134,7 +134,7 @@ mod tests {
                     station_id: StationId::new("station-paris").expect("valid station id"),
                     display_name: "Paris Gare de Lyon".to_string(),
                     country_code: "FR".to_string(),
-                    location: GeoPoint { lat: 0.0, lon: 0.0 },
+                    location: crate::test_util::point(0.0, 0.0),
                     rail_anchor_location: None,
                     station_kind: aetrain_domain::StationKind::MainlineRail,
                     station_scope: aetrain_domain::StationScope::CustomerStation,
@@ -152,7 +152,7 @@ mod tests {
                     station_id: StationId::new("station-baden").expect("valid station id"),
                     display_name: "Baden".to_string(),
                     country_code: "CH".to_string(),
-                    location: GeoPoint { lat: 0.0, lon: 0.0 },
+                    location: crate::test_util::point(0.0, 0.0),
                     rail_anchor_location: None,
                     station_kind: aetrain_domain::StationKind::MainlineRail,
                     station_scope: aetrain_domain::StationScope::CustomerStation,

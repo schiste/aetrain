@@ -36,16 +36,31 @@ pub struct FranceAuthorityBuildSummary {
     pub audit_count: usize,
 }
 
+/// Inputs for [`build_france_authority_registry`].
+pub struct FranceAuthorityBuildInputs<'a> {
+    pub dataset_id: &'a str,
+    pub scope: &'a str,
+    pub generated_at: &'a str,
+    pub insee_input_path: &'a Path,
+    pub sncf_station_input_path: &'a Path,
+    pub wikidata_input_path: &'a Path,
+    pub rules_path: &'a Path,
+    pub output_root: &'a Path,
+}
+
 pub fn build_france_authority_registry(
-    dataset_id: &str,
-    scope: &str,
-    generated_at: &str,
-    insee_input_path: &Path,
-    sncf_station_input_path: &Path,
-    wikidata_input_path: &Path,
-    rules_path: &Path,
-    output_root: &Path,
+    inputs: FranceAuthorityBuildInputs<'_>,
 ) -> Result<FranceAuthorityBuildSummary> {
+    let FranceAuthorityBuildInputs {
+        dataset_id,
+        scope,
+        generated_at,
+        insee_input_path,
+        sncf_station_input_path,
+        wikidata_input_path,
+        rules_path,
+        output_root,
+    } = inputs;
     let layout = RegistryBuildLayout::under(output_root);
     layout.ensure()?;
 
@@ -160,10 +175,10 @@ pub fn build_france_authority_registry(
             identity_point: commune.location,
             map_anchor_point: commune.location,
             bbox: Some(GeoBounds {
-                min_lat: commune.location.lat,
-                min_lon: commune.location.lon,
-                max_lat: commune.location.lat,
-                max_lon: commune.location.lon,
+                min_lat: commune.location.lat(),
+                min_lon: commune.location.lon(),
+                max_lat: commune.location.lat(),
+                max_lon: commune.location.lon(),
             }),
             wikidata_qid: wikidata.map(|observation| observation.qid.clone()),
             population: wikidata.and_then(|observation| observation.population),
@@ -523,22 +538,19 @@ fn stable_station_id(reference: &SncfStationReferenceObservation) -> String {
 
 fn parse_lat_lon_pair(value: &str) -> Option<GeoPoint> {
     let (lat, lon) = value.split_once(',')?;
-    Some(GeoPoint {
-        lat: lat.trim().parse().ok()?,
-        lon: lon.trim().parse().ok()?,
-    })
+    GeoPoint::new(lat.trim().parse().ok()?, lon.trim().parse().ok()?).ok()
 }
 
 fn bounding_box(identity_point: GeoPoint, stations: &[&RegistryStation]) -> GeoBounds {
-    let mut min_lat = identity_point.lat;
-    let mut min_lon = identity_point.lon;
-    let mut max_lat = identity_point.lat;
-    let mut max_lon = identity_point.lon;
+    let mut min_lat = identity_point.lat();
+    let mut min_lon = identity_point.lon();
+    let mut max_lat = identity_point.lat();
+    let mut max_lon = identity_point.lon();
     for station in stations {
-        min_lat = min_lat.min(station.location.lat);
-        min_lon = min_lon.min(station.location.lon);
-        max_lat = max_lat.max(station.location.lat);
-        max_lon = max_lon.max(station.location.lon);
+        min_lat = min_lat.min(station.location.lat());
+        min_lon = min_lon.min(station.location.lon());
+        max_lat = max_lat.max(station.location.lat());
+        max_lon = max_lon.max(station.location.lon());
     }
     GeoBounds {
         min_lat,
@@ -634,17 +646,10 @@ fn slugify(value: &str) -> String {
 mod tests {
     use super::*;
     use crate::read_json;
-    use std::{
-        fs,
-        time::{SystemTime, UNIX_EPOCH},
-    };
+    use std::fs;
 
     fn temp_path(label: &str) -> std::path::PathBuf {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock should be after epoch")
-            .as_nanos();
-        std::env::temp_dir().join(format!("aetrain-registry-fr-authority-{label}-{nanos}"))
+        crate::test_util::unique_temp_path(&format!("aetrain-registry-fr-authority-{label}"))
     }
 
     #[test]
@@ -673,16 +678,16 @@ mod tests {
         fs::write(&rules, "schema_version = 1\n").expect("rules should write");
         let out = workdir.join("out");
 
-        let summary = build_france_authority_registry(
-            "aetrain-registry-fr-authority-test",
-            "fr-authority-test",
-            "2026-05-22T00:00:00Z",
-            &insee,
-            &stations,
-            &wikidata,
-            &rules,
-            &out,
-        )
+        let summary = build_france_authority_registry(FranceAuthorityBuildInputs {
+            dataset_id: "aetrain-registry-fr-authority-test",
+            scope: "fr-authority-test",
+            generated_at: "2026-05-22T00:00:00Z",
+            insee_input_path: &insee,
+            sncf_station_input_path: &stations,
+            wikidata_input_path: &wikidata,
+            rules_path: &rules,
+            output_root: &out,
+        })
         .expect("authority build should succeed");
 
         assert_eq!(summary.city_count, 1);

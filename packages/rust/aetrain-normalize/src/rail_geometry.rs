@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use zip::ZipArchive;
 
+use crate::geo::{derived_point, haversine_meters, try_round_i32, try_round_u32, validate_lat_lon};
+
 const ROUTE_SNAP_DISTANCE_METERS: f64 = 5_000.0;
 const ENDPOINT_SNAP_DISTANCE_METERS: f64 = 350.0;
 const NODE_MERGE_TOLERANCE_METERS: f64 = 120.0;
@@ -162,7 +164,7 @@ impl RailGeometryNetwork {
         &self,
         source_id: impl Into<String>,
         source_sha256: Option<String>,
-    ) -> RailNetworkArtifact {
+    ) -> Result<RailNetworkArtifact> {
         let mut segments = Vec::new();
         for (from_node, edges) in self.adjacency.iter().enumerate() {
             for edge in edges {
@@ -170,14 +172,25 @@ impl RailGeometryNetwork {
                     continue;
                 }
                 segments.push(RailNetworkSegmentRecord {
-                    from_node_index: from_node as u32,
-                    to_node_index: edge.target as u32,
+                    from_node_index: u32::try_from(from_node)
+                        .with_context(|| format!("rail node index {from_node} exceeds u32"))?,
+                    to_node_index: u32::try_from(edge.target)
+                        .with_context(|| format!("rail node index {} exceeds u32", edge.target))?,
                     weight_meters: edge.weight_meters,
                 });
             }
         }
 
-        RailNetworkArtifact {
+        let endpoint_node_indexes = self
+            .endpoint_node_indexes
+            .iter()
+            .map(|index| {
+                u32::try_from(*index)
+                    .with_context(|| format!("rail endpoint node index {index} exceeds u32"))
+            })
+            .collect::<Result<Vec<_>>>()?;
+
+        Ok(RailNetworkArtifact {
             schema_version: 1,
             source_id: source_id.into(),
             source_sha256,
@@ -192,12 +205,8 @@ impl RailGeometryNetwork {
                 .unwrap_or(0),
             nodes: self.nodes.clone(),
             segments,
-            endpoint_node_indexes: self
-                .endpoint_node_indexes
-                .iter()
-                .map(|index| *index as u32)
-                .collect(),
-        }
+            endpoint_node_indexes,
+        })
     }
 
     pub fn from_artifact(artifact: RailNetworkArtifact) -> Result<Self> {
@@ -220,6 +229,12 @@ impl RailGeometryNetwork {
                 artifact.segment_count,
                 artifact.segments.len()
             );
+        }
+
+        for (index, node) in artifact.nodes.iter().enumerate() {
+            validate_lat_lon(node.lat(), node.lon()).with_context(|| {
+                format!("rail network artifact node {index} has invalid coordinates")
+            })?;
         }
 
         let mut adjacency = vec![Vec::<GraphEdge>::new(); artifact.nodes.len()];
@@ -425,7 +440,8 @@ impl RailGeometryNetwork {
                     continue;
                 };
                 for node_index in node_indexes {
-                    let distance = haversine_meters(self.nodes[*node_index], target).round() as u32;
+                    let distance = try_round_u32(haversine_meters(self.nodes[*node_index], target))
+                        .unwrap_or(u32::MAX);
                     if distance <= max_distance_meters {
                         candidates.push((*node_index, distance));
                     }
@@ -831,7 +847,12 @@ fn extract_first_gpkg_from_zip(path: &Path) -> Result<std::path::PathBuf> {
         }
     }
     let member_index = member_index.context("GeoPackage zip does not contain a .gpkg member")?;
-    let member_path = member_path.expect("member path should be captured for .gpkg entry");
+    let member_path = member_path.with_context(|| {
+        format!(
+            "GeoPackage zip {} has .gpkg member index {member_index} without a usable path",
+            path.display()
+        )
+    })?;
     let extracted_path = cached_gpkg_path(path, &member_path);
     if extracted_gpkg_is_fresh(path, &extracted_path)? {
         return Ok(extracted_path);
@@ -873,9 +894,11 @@ fn cached_gpkg_path(zip_path: &Path, member_path: &Path) -> std::path::PathBuf {
         return default_path;
     }
 
-    let member_file_name = member_path
-        .file_name()
-        .expect("GeoPackage member should have a file name");
+    // A member path with a `.gpkg` extension always has a file name; fall back to
+    // the default cache path rather than panicking if that ever fails to hold.
+    let Some(member_file_name) = member_path.file_name() else {
+        return default_path;
+    };
     zip_path.with_file_name(member_file_name)
 }
 
@@ -957,7 +980,7 @@ fn parse_wkb_linestring(
     for _ in 0..count {
         let lon = read_f64(wkb, cursor, little_endian)?;
         let lat = read_f64(wkb, cursor, little_endian)?;
-        points.push(GeoPoint { lat, lon });
+        points.push(validate_lat_lon(lat, lon).context("invalid coordinate in WKB linestring")?);
     }
     Ok(points)
 }
@@ -975,9 +998,10 @@ fn read_u32(bytes: &[u8], cursor: &mut usize, little_endian: bool) -> Result<u32
     if bytes.len().saturating_sub(*cursor) < 4 {
         anyhow::bail!("unexpected end of WKB payload");
     }
-    let chunk: [u8; 4] = bytes[*cursor..*cursor + 4]
-        .try_into()
-        .expect("slice length checked");
+    let chunk: [u8; 4] = bytes
+        .get(*cursor..*cursor + 4)
+        .and_then(|slice| slice.try_into().ok())
+        .context("unexpected end of WKB payload")?;
     *cursor += 4;
     Ok(if little_endian {
         u32::from_le_bytes(chunk)
@@ -990,9 +1014,10 @@ fn read_f64(bytes: &[u8], cursor: &mut usize, little_endian: bool) -> Result<f64
     if bytes.len().saturating_sub(*cursor) < 8 {
         anyhow::bail!("unexpected end of WKB payload");
     }
-    let chunk: [u8; 8] = bytes[*cursor..*cursor + 8]
-        .try_into()
-        .expect("slice length checked");
+    let chunk: [u8; 8] = bytes
+        .get(*cursor..*cursor + 8)
+        .and_then(|slice| slice.try_into().ok())
+        .context("unexpected end of WKB payload")?;
     *cursor += 8;
     Ok(if little_endian {
         f64::from_le_bytes(chunk)
@@ -1023,7 +1048,8 @@ fn parse_linestring_coordinates(value: &Value) -> Option<Vec<GeoPoint>> {
         let pair = coordinate.as_array()?;
         let lon = pair.first()?.as_f64()?;
         let lat = pair.get(1)?.as_f64()?;
-        points.push(GeoPoint { lat, lon });
+        // Out-of-range vertices make the whole feature malformed; skip it like any other.
+        points.push(validate_lat_lon(lat, lon).ok()?);
     }
     if points.len() < 2 {
         return None;
@@ -1177,7 +1203,7 @@ fn add_endpoint_stitch_edges(
                         (*candidate_index, endpoint_index)
                     };
                     if stitched_pairs.insert(pair, ()).is_none() {
-                        let weight_meters = distance.round().max(1.0) as u32;
+                        let weight_meters = try_round_u32(distance.max(1.0)).unwrap_or(u32::MAX);
                         add_directed_edge(adjacency, pair.0, pair.1, weight_meters);
                         add_directed_edge(adjacency, pair.1, pair.0, weight_meters);
                     }
@@ -1356,10 +1382,10 @@ fn closest_endpoint_to_segment(
 
 fn project_to_local_meters(point: GeoPoint, origin: GeoPoint) -> (f64, f64) {
     let meters_per_lat_degree = 111_320.0;
-    let lon_scale = origin.lat.to_radians().cos().abs().max(0.1);
+    let lon_scale = origin.lat().to_radians().cos().abs().max(0.1);
     (
-        (point.lon - origin.lon) * meters_per_lat_degree * lon_scale,
-        (point.lat - origin.lat) * meters_per_lat_degree,
+        (point.lon() - origin.lon()) * meters_per_lat_degree * lon_scale,
+        (point.lat() - origin.lat()) * meters_per_lat_degree,
     )
 }
 
@@ -1368,10 +1394,10 @@ fn dot_2d(left: (f64, f64), right: (f64, f64)) -> f64 {
 }
 
 fn interpolate_geo(from: GeoPoint, to: GeoPoint, fraction: f64) -> GeoPoint {
-    GeoPoint {
-        lat: from.lat + (to.lat - from.lat) * fraction,
-        lon: from.lon + (to.lon - from.lon) * fraction,
-    }
+    derived_point(
+        from.lat() + (to.lat() - from.lat()) * fraction,
+        from.lon() + (to.lon() - from.lon()) * fraction,
+    )
 }
 
 fn add_component_stitch_edges(
@@ -1425,7 +1451,7 @@ fn add_component_stitch_edges(
                         (*candidate_index, node_index)
                     };
                     if stitched_pairs.insert(pair) {
-                        let weight_meters = distance.round().max(1.0) as u32;
+                        let weight_meters = try_round_u32(distance.max(1.0)).unwrap_or(u32::MAX);
                         add_directed_edge(adjacency, pair.0, pair.1, weight_meters);
                         add_directed_edge(adjacency, pair.1, pair.0, weight_meters);
                     }
@@ -1453,17 +1479,26 @@ fn get_or_insert_exact_node(
     index
 }
 
+/// Converts a scaled coordinate to `i32`, saturating explicitly. Every graph point
+/// is validated (`validate_lat_lon`) when loaded, so the scaled values are far
+/// inside the `i32` range and the clamp is only a safety net.
+fn scaled_to_i32(value: f64) -> i32 {
+    value.clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32
+}
+
 fn quantize_point_key(point: GeoPoint) -> (i32, i32) {
     (
-        (point.lat * 100_000.0).round() as i32,
-        (point.lon * 100_000.0).round() as i32,
+        try_round_i32(point.lat() * 100_000.0)
+            .unwrap_or_else(|| scaled_to_i32(point.lat() * 100_000.0)),
+        try_round_i32(point.lon() * 100_000.0)
+            .unwrap_or_else(|| scaled_to_i32(point.lon() * 100_000.0)),
     )
 }
 
 fn quantize_bucket_key(point: GeoPoint) -> (i32, i32) {
     (
-        (point.lat * NODE_BUCKET_SCALE).floor() as i32,
-        (point.lon * NODE_BUCKET_SCALE).floor() as i32,
+        scaled_to_i32((point.lat() * NODE_BUCKET_SCALE).floor()),
+        scaled_to_i32((point.lon() * NODE_BUCKET_SCALE).floor()),
     )
 }
 
@@ -1481,11 +1516,13 @@ fn build_node_bucket_index(nodes: &[GeoPoint]) -> HashMap<(i32, i32), Vec<usize>
 fn bucket_search_radius(target: GeoPoint, max_distance_meters: f64) -> (i32, i32) {
     let meters_per_lat_degree = 111_320.0;
     let lat_radius =
-        ((max_distance_meters / meters_per_lat_degree) * NODE_BUCKET_SCALE).ceil() as i32 + 1;
-    let lon_degree_scale = target.lat.to_radians().cos().abs().max(0.1);
+        scaled_to_i32(((max_distance_meters / meters_per_lat_degree) * NODE_BUCKET_SCALE).ceil())
+            .saturating_add(1);
+    let lon_degree_scale = target.lat().to_radians().cos().abs().max(0.1);
     let meters_per_lon_degree = meters_per_lat_degree * lon_degree_scale;
     let lon_radius =
-        ((max_distance_meters / meters_per_lon_degree) * NODE_BUCKET_SCALE).ceil() as i32 + 1;
+        scaled_to_i32(((max_distance_meters / meters_per_lon_degree) * NODE_BUCKET_SCALE).ceil())
+            .saturating_add(1);
     (lat_radius.max(1), lon_radius.max(1))
 }
 
@@ -1531,7 +1568,7 @@ fn reconstruct_path(previous: &[usize], start: usize, end: usize) -> Vec<usize> 
 }
 
 fn estimate_distance_meters(from: GeoPoint, to: GeoPoint) -> u32 {
-    haversine_meters(from, to).round() as u32
+    try_round_u32(haversine_meters(from, to)).unwrap_or(u32::MAX)
 }
 
 fn polyline_distance_meters(points: &[GeoPoint]) -> u32 {
@@ -1553,10 +1590,10 @@ fn densify_segment(from: GeoPoint, to: GeoPoint) -> Vec<GeoPoint> {
     let mut points = Vec::with_capacity(steps + 1);
     for step in 0..=steps {
         let t = step as f64 / steps as f64;
-        points.push(GeoPoint {
-            lat: from.lat + (to.lat - from.lat) * t,
-            lon: from.lon + (to.lon - from.lon) * t,
-        });
+        points.push(derived_point(
+            from.lat() + (to.lat() - from.lat()) * t,
+            from.lon() + (to.lon() - from.lon()) * t,
+        ));
     }
     points
 }
@@ -1575,30 +1612,11 @@ fn filter_local_snap_candidates(
         .collect()
 }
 
-fn haversine_meters(left: GeoPoint, right: GeoPoint) -> f64 {
-    let earth_radius_m = 6_371_000.0_f64;
-    let lat1 = left.lat.to_radians();
-    let lat2 = right.lat.to_radians();
-    let delta_lat = (right.lat - left.lat).to_radians();
-    let delta_lon = (right.lon - left.lon).to_radians();
-
-    let a =
-        (delta_lat / 2.0).sin().powi(2) + lat1.cos() * lat2.cos() * (delta_lon / 2.0).sin().powi(2);
-    let c = 2.0 * a.sqrt().atan2((1.0 - a).sqrt());
-    earth_radius_m * c
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use rusqlite::Connection;
-    use std::{
-        env, fs,
-        sync::atomic::{AtomicU64, Ordering},
-        time::{SystemTime, UNIX_EPOCH},
-    };
-
-    static TEST_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
+    use std::fs;
 
     #[test]
     fn route_polyline_uses_active_lines_only() {
@@ -1631,18 +1649,12 @@ mod tests {
 
         let route = network
             .route_polyline(
-                GeoPoint {
-                    lat: 48.0,
-                    lon: 2.0,
-                },
-                GeoPoint {
-                    lat: 48.0,
-                    lon: 4.0,
-                },
+                crate::test_util::point(48.0, 2.0),
+                crate::test_util::point(48.0, 4.0),
             )
             .expect("route should exist");
         assert!(route.len() >= 3);
-        assert!(route.iter().any(|point| (point.lon - 3.0).abs() < 0.0001));
+        assert!(route.iter().any(|point| (point.lon() - 3.0).abs() < 0.0001));
 
         let _ = fs::remove_file(path);
     }
@@ -1678,14 +1690,8 @@ mod tests {
 
         let route = network
             .route_polyline(
-                GeoPoint {
-                    lat: 48.0,
-                    lon: 2.0,
-                },
-                GeoPoint {
-                    lat: 48.0,
-                    lon: 4.0,
-                },
+                crate::test_util::point(48.0, 2.0),
+                crate::test_util::point(48.0, 4.0),
             )
             .expect("route should exist through merged node");
         assert!(route.len() >= 3);
@@ -1724,19 +1730,17 @@ mod tests {
 
         let route = network
             .route_polyline(
-                GeoPoint {
-                    lat: 48.0000,
-                    lon: 2.0001,
-                },
-                GeoPoint {
-                    lat: 48.0000,
-                    lon: 2.02975,
-                },
+                crate::test_util::point(48.0000, 2.0001),
+                crate::test_util::point(48.0000, 2.02975),
             )
             .expect("route should use reachable snap candidates");
 
         assert!(route.len() >= 3);
-        assert!(route.iter().any(|point| (point.lon - 2.02).abs() < 0.0002));
+        assert!(
+            route
+                .iter()
+                .any(|point| (point.lon() - 2.02).abs() < 0.0002)
+        );
 
         let _ = fs::remove_file(path);
     }
@@ -1780,25 +1784,19 @@ mod tests {
 
         let route = network
             .route_polyline(
-                GeoPoint {
-                    lat: 47.907891,
-                    lon: 1.904242,
-                },
-                GeoPoint {
-                    lat: 47.819215,
-                    lon: 1.947581,
-                },
+                crate::test_util::point(47.907891, 1.904242),
+                crate::test_util::point(47.819215, 1.947581),
             )
             .expect("route should cross stitched RFN endpoint gap");
 
         assert!(route.len() >= 4);
         assert!(route.iter().any(|point| {
-            (point.lat - 47.914670237997065).abs() < 0.0001
-                && (point.lon - 1.911575763677136).abs() < 0.0001
+            (point.lat() - 47.914670237997065).abs() < 0.0001
+                && (point.lon() - 1.911575763677136).abs() < 0.0001
         }));
         assert!(route.iter().any(|point| {
-            (point.lat - 47.9144978354483).abs() < 0.0001
-                && (point.lon - 1.911902813190106).abs() < 0.0001
+            (point.lat() - 47.9144978354483).abs() < 0.0001
+                && (point.lon() - 1.911902813190106).abs() < 0.0001
         }));
 
         let _ = fs::remove_file(path);
@@ -1843,14 +1841,8 @@ mod tests {
 
         let route = network
             .route_polyline(
-                GeoPoint {
-                    lat: 48.0,
-                    lon: 0.0,
-                },
-                GeoPoint {
-                    lat: 48.00002,
-                    lon: 0.00355,
-                },
+                crate::test_util::point(48.0, 0.0),
+                crate::test_util::point(48.00002, 0.00355),
             )
             .expect("route should cross small interior topology gap");
 
@@ -1896,14 +1888,8 @@ mod tests {
 
         let route = network
             .route_polyline(
-                GeoPoint {
-                    lat: 48.0,
-                    lon: 0.0,
-                },
-                GeoPoint {
-                    lat: 48.00015,
-                    lon: 0.00290,
-                },
+                crate::test_util::point(48.0, 0.0),
+                crate::test_util::point(48.00015, 0.00290),
             )
             .expect("route should cross endpoint-to-line topology gap");
 
@@ -1944,14 +1930,8 @@ mod tests {
         assert!(
             network
                 .route_polyline(
-                    GeoPoint {
-                        lat: 48.0,
-                        lon: 2.0,
-                    },
-                    GeoPoint {
-                        lat: 48.01,
-                        lon: 2.01,
-                    },
+                    crate::test_util::point(48.0, 2.0),
+                    crate::test_util::point(48.01, 2.01),
                 )
                 .is_none()
         );
@@ -1990,14 +1970,8 @@ mod tests {
 
         let route = network
             .route_polyline(
-                GeoPoint {
-                    lat: 48.0,
-                    lon: 2.0,
-                },
-                GeoPoint {
-                    lat: 48.005,
-                    lon: 2.0101,
-                },
+                crate::test_util::point(48.0, 2.0),
+                crate::test_util::point(48.005, 2.0101),
             )
             .expect("route should cross stitched endpoint-to-line gap");
 
@@ -2036,14 +2010,8 @@ mod tests {
             RailGeometryNetwork::load_sncf_rfn_geojson(&path).expect("network should parse");
 
         let diagnostics = network.route_topology_diagnostics(
-            GeoPoint {
-                lat: 48.0,
-                lon: 2.0,
-            },
-            GeoPoint {
-                lat: 48.0,
-                lon: 2.11,
-            },
+            crate::test_util::point(48.0, 2.0),
+            crate::test_util::point(48.0, 2.11),
             20_000,
         );
 
@@ -2071,14 +2039,8 @@ mod tests {
 
         let route = network
             .route_polyline(
-                GeoPoint {
-                    lat: 48.0,
-                    lon: 2.0,
-                },
-                GeoPoint {
-                    lat: 48.0,
-                    lon: 4.0,
-                },
+                crate::test_util::point(48.0, 2.0),
+                crate::test_util::point(48.0, 4.0),
             )
             .expect("rail route should be present");
 
@@ -2086,14 +2048,8 @@ mod tests {
         assert!(
             network
                 .route_polyline(
-                    GeoPoint {
-                        lat: 49.0,
-                        lon: 2.0,
-                    },
-                    GeoPoint {
-                        lat: 49.0,
-                        lon: 3.0,
-                    },
+                    crate::test_util::point(49.0, 2.0),
+                    crate::test_util::point(49.0, 3.0),
                 )
                 .is_none()
         );
@@ -2145,14 +2101,8 @@ mod tests {
 
         let route = merged
             .route_polyline(
-                GeoPoint {
-                    lat: 48.0,
-                    lon: 2.0000,
-                },
-                GeoPoint {
-                    lat: 48.0,
-                    lon: 2.0400,
-                },
+                crate::test_util::point(48.0, 2.0000),
+                crate::test_util::point(48.0, 2.0400),
             )
             .expect("merged route should cross source boundary");
 
@@ -2160,12 +2110,12 @@ mod tests {
         assert!(
             route
                 .iter()
-                .any(|point| (point.lon - 2.0200).abs() < 0.0002)
+                .any(|point| (point.lon() - 2.0200).abs() < 0.0002)
         );
         assert!(
             route
                 .iter()
-                .any(|point| (point.lon - 2.0300).abs() < 0.0002)
+                .any(|point| (point.lon() - 2.0300).abs() < 0.0002)
         );
     }
 
@@ -2190,18 +2140,14 @@ mod tests {
         let network =
             RailGeometryNetwork::load_sncf_rfn_geojson(&path).expect("network should parse");
 
-        let artifact = network.to_artifact("test-rfn", Some("sha256".to_string()));
+        let artifact = network
+            .to_artifact("test-rfn", Some("sha256".to_string()))
+            .expect("artifact should build");
         let restored = RailGeometryNetwork::from_artifact(artifact).expect("artifact should load");
         let route = restored
             .route_polyline(
-                GeoPoint {
-                    lat: 48.0,
-                    lon: 2.0,
-                },
-                GeoPoint {
-                    lat: 48.0,
-                    lon: 2.02,
-                },
+                crate::test_util::point(48.0, 2.0),
+                crate::test_util::point(48.0, 2.02),
             )
             .expect("restored network should route");
 
@@ -2209,7 +2155,7 @@ mod tests {
         assert!(
             route
                 .iter()
-                .any(|point| (point.lon - 2.0100).abs() < 0.0002)
+                .any(|point| (point.lon() - 2.0100).abs() < 0.0002)
         );
 
         let _ = fs::remove_file(path);
@@ -2236,14 +2182,8 @@ mod tests {
         let network =
             RailGeometryNetwork::load_sncf_rfn_geojson(&path).expect("network should parse");
 
-        let candidates = network.nearest_nodes_with_distance(
-            GeoPoint {
-                lat: 46.0350,
-                lon: 7.0050,
-            },
-            5_000,
-            4,
-        );
+        let candidates =
+            network.nearest_nodes_with_distance(crate::test_util::point(46.0350, 7.0050), 5_000, 4);
 
         assert!(!candidates.is_empty());
         assert!(candidates.iter().all(|(_, distance)| *distance <= 5_000));
@@ -2252,24 +2192,14 @@ mod tests {
     }
 
     fn write_test_geojson(contents: &str) -> Result<std::path::PathBuf> {
-        let timestamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("current time should be after epoch")
-            .as_nanos();
-        let counter = TEST_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = env::temp_dir().join(format!("{timestamp}-{counter}-aetrain-rfn-test.geojson"));
+        let path = crate::test_util::unique_temp_path("aetrain-rfn-test").with_extension("geojson");
         fs::write(&path, contents)
             .with_context(|| format!("failed to write {}", path.display()))?;
         Ok(path)
     }
 
     fn write_test_gpkg() -> Result<std::path::PathBuf> {
-        let timestamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("current time should be after epoch")
-            .as_nanos();
-        let counter = TEST_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = env::temp_dir().join(format!("{timestamp}-{counter}-aetrain-rail-test.gpkg"));
+        let path = crate::test_util::unique_temp_path("aetrain-rail-test").with_extension("gpkg");
         let connection = Connection::open(&path)
             .with_context(|| format!("failed to create {}", path.display()))?;
         connection.execute_batch(

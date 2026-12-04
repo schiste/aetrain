@@ -67,15 +67,16 @@ fn average_station_location(stations: &[&Station]) -> GeoPoint {
     let count = stations.len().max(1) as f64;
     let lat = stations
         .iter()
-        .map(|station| station.location.lat)
+        .map(|station| station.location.lat())
         .sum::<f64>()
         / count;
     let lon = stations
         .iter()
-        .map(|station| station.location.lon)
+        .map(|station| station.location.lon())
         .sum::<f64>()
         / count;
-    GeoPoint { lat, lon }
+    GeoPoint::new(lat.clamp(-90.0, 90.0), lon.clamp(-180.0, 180.0))
+        .unwrap_or_else(|_| GeoPoint::new(0.0, 0.0).expect("the origin is a valid coordinate"))
 }
 
 #[cfg(test)]
@@ -90,7 +91,7 @@ mod tests {
                 station_id: StationId::new("station-a").expect("valid station id"),
                 city_id: CityId::new("paris-fr").expect("valid city id"),
                 display_name: "A".to_string(),
-                location: GeoPoint { lat: 1.0, lon: 2.0 },
+                location: crate::test_util::point(1.0, 2.0),
                 rail_anchor_location: None,
                 station_kind: StationKind::MainlineRail,
                 station_scope: StationScope::CustomerStation,
@@ -107,7 +108,7 @@ mod tests {
                 station_id: StationId::new("station-b").expect("valid station id"),
                 city_id: CityId::new("paris-fr").expect("valid city id"),
                 display_name: "B".to_string(),
-                location: GeoPoint { lat: 3.0, lon: 4.0 },
+                location: crate::test_util::point(3.0, 4.0),
                 rail_anchor_location: None,
                 station_kind: StationKind::SuburbanRail,
                 station_scope: StationScope::StationPart,
@@ -131,7 +132,7 @@ mod tests {
         );
         assert_eq!(
             artifact.complexes[0].location,
-            GeoPoint { lat: 2.0, lon: 3.0 }
+            crate::test_util::point(2.0, 3.0)
         );
     }
 }

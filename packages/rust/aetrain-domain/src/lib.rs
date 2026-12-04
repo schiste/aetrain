@@ -106,12 +106,75 @@ impl<'de> Deserialize<'de> for StationId {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct GeoPoint {
+/// Invalid geographic coordinate.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GeoPointError {
     pub lat: f64,
     pub lon: f64,
 }
 
+impl fmt::Display for GeoPointError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "invalid geo point (lat {}, lon {}): must be finite, lat in [-90, 90], lon in [-180, 180]",
+            self.lat, self.lon
+        )
+    }
+}
+
+impl Error for GeoPointError {}
+
+/// A WGS84 coordinate. Fields are private: construct with [`GeoPoint::new`]
+/// (validates the range); `Deserialize` validates too. Read via
+/// [`GeoPoint::lat`] / [`GeoPoint::lon`].
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "RawGeoPoint")]
+pub struct GeoPoint {
+    lat: f64,
+    lon: f64,
+}
+
+#[derive(Deserialize)]
+struct RawGeoPoint {
+    lat: f64,
+    lon: f64,
+}
+
+impl GeoPoint {
+    pub fn lat(&self) -> f64 {
+        self.lat
+    }
+
+    pub fn lon(&self) -> f64 {
+        self.lon
+    }
+
+    pub fn new(lat: f64, lon: f64) -> Result<Self, GeoPointError> {
+        if lat.is_finite()
+            && lon.is_finite()
+            && (-90.0..=90.0).contains(&lat)
+            && (-180.0..=180.0).contains(&lon)
+        {
+            Ok(Self { lat, lon })
+        } else {
+            Err(GeoPointError { lat, lon })
+        }
+    }
+}
+
+impl TryFrom<RawGeoPoint> for GeoPoint {
+    type Error = GeoPointError;
+
+    fn try_from(raw: RawGeoPoint) -> Result<Self, Self::Error> {
+        Self::new(raw.lat, raw.lon)
+    }
+}
+
+/// Transport mode of an edge. `ServiceKind::Ferry` (mode) and
+/// `ServiceClass::Ferry` (product class) are intentionally distinct axes and
+/// are both persisted in the runtime mode flags and in existing artifacts, so
+/// they are not merged: a ferry edge carries `Ferry` in both fields.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ServiceKind {
@@ -119,6 +182,8 @@ pub enum ServiceKind {
     Ferry,
 }
 
+/// Product class of an edge (see [`ServiceKind`] for why `Ferry` appears in
+/// both enums).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ServiceClass {
@@ -234,6 +299,21 @@ pub struct Station {
     pub source_refs: Vec<SourceRef>,
 }
 
+pub const SOURCE_CONFIDENCE_MAX: u8 = 100;
+
+fn deserialize_source_confidence<'de, D>(deserializer: D) -> Result<u8, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = u8::deserialize(deserializer)?;
+    if value > SOURCE_CONFIDENCE_MAX {
+        return Err(serde::de::Error::custom(format!(
+            "source_confidence {value} out of range 0..={SOURCE_CONFIDENCE_MAX}"
+        )));
+    }
+    Ok(value)
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TravelEdge {
     pub from_city_id: CityId,
@@ -242,6 +322,8 @@ pub struct TravelEdge {
     pub service_kind: ServiceKind,
     pub service_class: ServiceClass,
     pub change_count_estimate: Option<u8>,
+    /// Confidence percentage, 0..=100. Enforced on deserialize.
+    #[serde(deserialize_with = "deserialize_source_confidence")]
     pub source_confidence: u8,
     pub provenance: Vec<String>,
 }
@@ -263,5 +345,45 @@ mod tests {
             err.to_string(),
             "station_id Paris Nord: must contain only lowercase ascii letters, digits, and hyphens"
         );
+    }
+
+    #[test]
+    fn geo_point_new_validates_range_and_finiteness() {
+        assert!(GeoPoint::new(48.85, 2.35).is_ok());
+        assert!(GeoPoint::new(90.0, -180.0).is_ok());
+        for (lat, lon) in [
+            (f64::NAN, 0.0),
+            (0.0, f64::INFINITY),
+            (90.1, 0.0),
+            (0.0, -180.1),
+        ] {
+            assert!(GeoPoint::new(lat, lon).is_err(), "{lat},{lon}");
+        }
+    }
+
+    #[test]
+    fn geo_point_deserialize_validates() {
+        let ok: GeoPoint = serde_json::from_str(r#"{"lat":1.5,"lon":2.5}"#).unwrap();
+        assert_eq!(ok, GeoPoint::new(1.5, 2.5).unwrap());
+        assert!(serde_json::from_str::<GeoPoint>(r#"{"lat":91,"lon":0}"#).is_err());
+        assert!(serde_json::from_str::<GeoPoint>(r#"{"lat":0,"lon":181}"#).is_err());
+        // Round trip.
+        let json = serde_json::to_string(&ok).unwrap();
+        assert_eq!(serde_json::from_str::<GeoPoint>(&json).unwrap(), ok);
+    }
+
+    fn edge_json(confidence: u32) -> String {
+        format!(
+            r#"{{"from_city_id":"a","to_city_id":"b","duration_min":10,"service_kind":"rail","service_class":"intercity","change_count_estimate":null,"source_confidence":{confidence},"provenance":[]}}"#
+        )
+    }
+
+    #[test]
+    fn source_confidence_is_bounded_to_100() {
+        assert!(serde_json::from_str::<TravelEdge>(&edge_json(0)).is_ok());
+        assert!(serde_json::from_str::<TravelEdge>(&edge_json(100)).is_ok());
+        let err = serde_json::from_str::<TravelEdge>(&edge_json(101)).unwrap_err();
+        assert!(err.to_string().contains("source_confidence"));
+        assert!(serde_json::from_str::<TravelEdge>(&edge_json(300)).is_err());
     }
 }

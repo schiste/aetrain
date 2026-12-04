@@ -7,8 +7,6 @@ members = [
   "packages/rust/aetrain-registry",
   "packages/rust/aetrain-routing",
   "packages/rust/aetrain-routing-wasm",
-  "packages/rust/aetrain-urlstate",
-  "packages/rust/aetrain-wikidata",
 ]
 resolver = "2"
 
@@ -21,6 +19,11 @@ version = "0.1.0"
 # Optimised release profile for the wasm-pack output. Lives at the
 # workspace root because Cargo ignores `[profile.*]` declared in
 # non-root member crates.
+#
+# Panic strategy: `panic` is intentionally left at the default (unwind) for
+# native targets. On wasm32-unknown-unknown panics cannot unwind and always
+# abort/trap, so no `panic = "abort"` is needed for the wasm size budget; see
+# the note in packages/rust/aetrain-routing-wasm/src/lib.rs.
 [profile.release]
 opt-level = "z"
 lto = true

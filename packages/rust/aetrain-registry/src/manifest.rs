@@ -208,7 +208,7 @@ impl RegistrySourceDefinition {
     pub fn effective_authority_role(&self) -> RegistryAuthorityRole {
         self.authority_role
             .clone()
-            .unwrap_or_else(|| match self.entity_kind {
+            .unwrap_or(match self.entity_kind {
                 RegistryEntityKind::MunicipalityRegistry => {
                     RegistryAuthorityRole::MunicipalityIdentity
                 }
@@ -222,16 +222,14 @@ impl RegistrySourceDefinition {
     }
 
     pub fn effective_trust_tier(&self) -> RegistryTrustTier {
-        self.trust_tier
-            .clone()
-            .unwrap_or_else(|| match self.provider {
-                RegistryProvider::EurostatGisco
-                | RegistryProvider::NationalGeographicAuthority
-                | RegistryProvider::NationalStatisticalOffice
-                | RegistryProvider::NationalTransportAuthority => RegistryTrustTier::Official,
-                RegistryProvider::Wikidata => RegistryTrustTier::LinkedOpenData,
-                RegistryProvider::Osm => RegistryTrustTier::Community,
-            })
+        self.trust_tier.clone().unwrap_or(match self.provider {
+            RegistryProvider::EurostatGisco
+            | RegistryProvider::NationalGeographicAuthority
+            | RegistryProvider::NationalStatisticalOffice
+            | RegistryProvider::NationalTransportAuthority => RegistryTrustTier::Official,
+            RegistryProvider::Wikidata => RegistryTrustTier::LinkedOpenData,
+            RegistryProvider::Osm => RegistryTrustTier::Community,
+        })
     }
 }
 

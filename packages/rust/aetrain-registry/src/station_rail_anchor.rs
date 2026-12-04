@@ -48,10 +48,10 @@ fn rounded_distance_m(left: GeoPoint, right: GeoPoint) -> u32 {
 
 fn haversine_m(left: GeoPoint, right: GeoPoint) -> f64 {
     const EARTH_RADIUS_M: f64 = 6_371_000.0;
-    let lat1 = left.lat.to_radians();
-    let lat2 = right.lat.to_radians();
-    let dlat = (right.lat - left.lat).to_radians();
-    let dlon = (right.lon - left.lon).to_radians();
+    let lat1 = left.lat().to_radians();
+    let lat2 = right.lat().to_radians();
+    let dlat = (right.lat() - left.lat()).to_radians();
+    let dlon = (right.lon() - left.lon()).to_radians();
     let a = (dlat / 2.0).sin().powi(2) + lat1.cos() * lat2.cos() * (dlon / 2.0).sin().powi(2);
     let c = 2.0 * a.sqrt().atan2((1.0 - a).sqrt());
     EARTH_RADIUS_M * c
@@ -68,14 +68,8 @@ mod tests {
             station_id: StationId::new("station-a").expect("valid station id"),
             city_id: CityId::new("paris-fr").expect("valid city id"),
             display_name: "A".to_string(),
-            location: GeoPoint {
-                lat: 48.0,
-                lon: 2.0,
-            },
-            rail_anchor_location: Some(GeoPoint {
-                lat: 48.0001,
-                lon: 2.0001,
-            }),
+            location: crate::test_util::point(48.0, 2.0),
+            rail_anchor_location: Some(crate::test_util::point(48.0001, 2.0001)),
             station_kind: StationKind::MainlineRail,
             station_scope: StationScope::CustomerStation,
             station_complex_id: None,

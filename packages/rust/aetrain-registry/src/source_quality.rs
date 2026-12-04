@@ -270,7 +270,7 @@ mod tests {
         ExternalRecordRef, RegistryAccessStrategy, RegistryEntityKind, RegistryRefreshStrategy,
         RegistryStatus, RegistryTargetDefinition,
     };
-    use aetrain_domain::{CityId, GeoPoint};
+    use aetrain_domain::CityId;
 
     #[test]
     fn source_coverage_report_counts_trust_tiers() {
@@ -370,8 +370,8 @@ mod tests {
             slug: "paris".to_string(),
             display_name: "Paris".to_string(),
             country_code: "FR".to_string(),
-            identity_point: GeoPoint { lat: 0.0, lon: 0.0 },
-            map_anchor_point: GeoPoint { lat: 0.0, lon: 0.0 },
+            identity_point: crate::test_util::point(0.0, 0.0),
+            map_anchor_point: crate::test_util::point(0.0, 0.0),
             bbox: None,
             wikidata_qid: Some("Q90".to_string()),
             population: Some(2_145_906),

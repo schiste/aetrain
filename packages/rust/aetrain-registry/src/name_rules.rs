@@ -62,13 +62,8 @@ pub fn apply_name_rules(
 
         match rule.action {
             NameRuleAction::StripSuffix => {
-                if current.ends_with(&rule.match_value) {
-                    let stripped = current
-                        .strip_suffix(&rule.match_value)
-                        .expect("suffix presence already checked")
-                        .trim()
-                        .to_string();
-                    current = stripped;
+                if let Some(stripped) = current.strip_suffix(&rule.match_value) {
+                    current = stripped.trim().to_string();
                 }
             }
             NameRuleAction::ExpandAbbreviation => {

@@ -15,10 +15,10 @@ deunicode = "1.6"
 hex = "0.4"
 regex = "1.12"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
-rusqlite = { version = "0.31", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.10"
 time = { version = "0.3", features = ["formatting", "macros"] }
 toml = "0.8"
-zip = { version = "2.4", default-features = false, features = ["deflate"] }
+zip = { version = "9.9", default-features = false, features = ["deflate"] }

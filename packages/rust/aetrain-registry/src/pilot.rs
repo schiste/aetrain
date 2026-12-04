@@ -134,10 +134,7 @@ pub fn build_pilot_registry(
             station_id: station_id.clone(),
             display_name: display_name.clone(),
             country_code: country_code.clone(),
-            location: GeoPoint {
-                lat: observation.location.lat,
-                lon: observation.location.lon,
-            },
+            location: observation.location,
             rail_anchor_location: None,
             station_kind: aetrain_domain::StationKind::MainlineRail,
             station_scope: aetrain_domain::StationScope::CustomerStation,
@@ -154,8 +151,7 @@ pub fn build_pilot_registry(
 
         let city_hint = observation
             .city_hint
-            .as_ref()
-            .map(|value| value.as_str())
+            .as_deref()
             .unwrap_or(display_name.as_str());
         let cleaned_hint = apply_name_rules(
             city_hint,
@@ -336,15 +332,15 @@ fn normalize_population(population: Option<u64>) -> Option<u64> {
 }
 
 fn bounding_box(identity_point: GeoPoint, stations: &[&RegistryStation]) -> GeoBounds {
-    let mut min_lat = identity_point.lat;
-    let mut min_lon = identity_point.lon;
-    let mut max_lat = identity_point.lat;
-    let mut max_lon = identity_point.lon;
+    let mut min_lat = identity_point.lat();
+    let mut min_lon = identity_point.lon();
+    let mut max_lat = identity_point.lat();
+    let mut max_lon = identity_point.lon();
     for station in stations {
-        min_lat = min_lat.min(station.location.lat);
-        min_lon = min_lon.min(station.location.lon);
-        max_lat = max_lat.max(station.location.lat);
-        max_lon = max_lon.max(station.location.lon);
+        min_lat = min_lat.min(station.location.lat());
+        min_lon = min_lon.min(station.location.lon());
+        max_lat = max_lat.max(station.location.lat());
+        max_lon = max_lon.max(station.location.lon());
     }
     GeoBounds {
         min_lat,
@@ -357,18 +353,10 @@ fn bounding_box(identity_point: GeoPoint, stations: &[&RegistryStation]) -> GeoB
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{
-        fs,
-        path::PathBuf,
-        time::{SystemTime, UNIX_EPOCH},
-    };
+    use std::{fs, path::PathBuf};
 
     fn temp_path(label: &str) -> PathBuf {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock should be after epoch")
-            .as_nanos();
-        std::env::temp_dir().join(format!("aetrain-registry-pilot-{label}-{nanos}"))
+        crate::test_util::unique_temp_path(&format!("aetrain-registry-pilot-{label}"))
     }
 
     #[test]
@@ -387,10 +375,7 @@ mod tests {
                 label: "Paris".to_string(),
                 aliases: vec!["City of Light".to_string()],
                 country_code: Some("FR".to_string()),
-                location: Some(GeoPoint {
-                    lat: 48.8566,
-                    lon: 2.3522,
-                }),
+                location: Some(crate::test_util::point(48.8566, 2.3522)),
                 population: Some(2_145_906),
             }],
         )
@@ -403,10 +388,7 @@ mod tests {
                 display_name: Some("Paris Gare de Lyon".to_string()),
                 city_hint: Some("Paris".to_string()),
                 country_code: Some("FR".to_string()),
-                location: GeoPoint {
-                    lat: 48.8436635,
-                    lon: 2.3744869,
-                },
+                location: crate::test_util::point(48.8436635, 2.3744869),
                 tags: vec![("railway".to_string(), "station".to_string())],
                 relations: Vec::new(),
             }],

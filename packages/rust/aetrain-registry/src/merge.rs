@@ -65,7 +65,7 @@ pub fn merge_registry_cities(cities: &[RegistryCity]) -> MergedRegistryCities {
 mod tests {
     use super::*;
     use crate::RegistryStatus;
-    use aetrain_domain::{CityId, GeoPoint};
+    use aetrain_domain::CityId;
 
     fn city(city_id: &str, display_name: &str, country_code: &str) -> RegistryCity {
         RegistryCity {
@@ -73,8 +73,8 @@ mod tests {
             slug: display_name.to_ascii_lowercase(),
             display_name: display_name.to_string(),
             country_code: country_code.to_string(),
-            identity_point: GeoPoint { lat: 0.0, lon: 0.0 },
-            map_anchor_point: GeoPoint { lat: 0.0, lon: 0.0 },
+            identity_point: crate::test_util::point(0.0, 0.0),
+            map_anchor_point: crate::test_util::point(0.0, 0.0),
             bbox: None,
             wikidata_qid: None,
             population: None,

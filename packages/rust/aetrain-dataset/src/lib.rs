@@ -283,6 +283,10 @@ pub enum RuntimeGraphError {
         expected: usize,
         actual: usize,
     },
+    /// `edge_offsets[0]` must be 0 (CSR layout starts at the first edge).
+    FirstOffsetNonZero {
+        actual: u32,
+    },
     OffsetOutOfOrder {
         index: usize,
         previous: u32,
@@ -293,9 +297,45 @@ pub enum RuntimeGraphError {
         target: u32,
         city_count: usize,
     },
+    /// A duration in minutes does not fit the on-disk `u16` representation.
+    DurationOverflow {
+        edge_index: usize,
+        minutes: u32,
+    },
 }
 
 impl RuntimeGraph {
+    /// Converts a duration in minutes into the `u16` runtime representation,
+    /// failing instead of saturating or truncating.
+    pub fn checked_duration_min(edge_index: usize, minutes: u32) -> Result<u16, RuntimeGraphError> {
+        u16::try_from(minutes).map_err(|_| RuntimeGraphError::DurationOverflow {
+            edge_index,
+            minutes,
+        })
+    }
+
+    /// Builds a graph from `u32` durations, failing if any does not fit `u16`.
+    /// This is the single entry point producers should use to populate
+    /// `edge_durations_min`.
+    pub fn try_from_parts(
+        edge_offsets: Vec<u32>,
+        edge_targets: Vec<u32>,
+        durations_min: &[u32],
+        edge_mode_flags: Vec<u8>,
+    ) -> Result<Self, RuntimeGraphError> {
+        let edge_durations_min = durations_min
+            .iter()
+            .enumerate()
+            .map(|(index, minutes)| Self::checked_duration_min(index, *minutes))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self {
+            edge_offsets,
+            edge_targets,
+            edge_durations_min,
+            edge_mode_flags,
+        })
+    }
+
     pub fn edge_count(&self) -> usize {
         self.edge_targets.len()
     }
@@ -317,6 +357,13 @@ impl RuntimeGraph {
                 targets: self.edge_targets.len(),
                 durations: self.edge_durations_min.len(),
                 mode_flags: self.edge_mode_flags.len(),
+            });
+        }
+
+        let first_offset = self.edge_offsets.first().copied().unwrap_or_default();
+        if first_offset != 0 {
+            return Err(RuntimeGraphError::FirstOffsetNonZero {
+                actual: first_offset,
             });
         }
 
@@ -704,6 +751,76 @@ mod tests {
                 from_city_index: 0,
                 to_city_index: 2,
                 city_count: 2,
+            }
+        );
+    }
+
+    fn graph(offsets: Vec<u32>, targets: Vec<u32>) -> RuntimeGraph {
+        let n = targets.len();
+        RuntimeGraph {
+            edge_offsets: offsets,
+            edge_targets: targets,
+            edge_durations_min: vec![10; n],
+            edge_mode_flags: vec![1; n],
+        }
+    }
+
+    #[test]
+    fn runtime_graph_rejects_non_zero_first_offset() {
+        let error = graph(vec![1, 2, 2], vec![1, 0])
+            .validate(2)
+            .expect_err("first offset must be zero");
+        assert_eq!(error, RuntimeGraphError::FirstOffsetNonZero { actual: 1 });
+    }
+
+    #[test]
+    fn runtime_graph_rejects_non_monotonic_offsets_even_with_valid_ends() {
+        let error = graph(vec![0, 2, 1, 2], vec![1, 2])
+            .validate(3)
+            .expect_err("offsets must be monotonic");
+        assert_eq!(
+            error,
+            RuntimeGraphError::OffsetOutOfOrder {
+                index: 2,
+                previous: 2,
+                current: 1
+            }
+        );
+    }
+
+    #[test]
+    fn runtime_graph_accepts_empty_and_valid_graphs() {
+        graph(vec![0], vec![]).validate(0).expect("empty graph");
+        graph(vec![0, 1, 2], vec![1, 0])
+            .validate(2)
+            .expect("valid graph");
+    }
+
+    #[test]
+    fn checked_duration_accepts_u16_max_and_rejects_overflow() {
+        assert_eq!(RuntimeGraph::checked_duration_min(0, 65_535), Ok(65_535));
+        assert_eq!(
+            RuntimeGraph::checked_duration_min(7, 65_536),
+            Err(RuntimeGraphError::DurationOverflow {
+                edge_index: 7,
+                minutes: 65_536
+            })
+        );
+    }
+
+    #[test]
+    fn try_from_parts_reports_the_overflowing_edge() {
+        let ok = RuntimeGraph::try_from_parts(vec![0, 1, 2], vec![1, 0], &[5, 65_535], vec![1, 1])
+            .expect("fits u16");
+        assert_eq!(ok.edge_durations_min, vec![5, 65_535]);
+
+        let err = RuntimeGraph::try_from_parts(vec![0, 1, 2], vec![1, 0], &[5, 70_000], vec![1, 1])
+            .expect_err("overflow");
+        assert_eq!(
+            err,
+            RuntimeGraphError::DurationOverflow {
+                edge_index: 1,
+                minutes: 70_000
             }
         );
     }

@@ -1,12 +1,18 @@
 mod fetch;
+mod geo;
 mod manifest;
 mod pipeline;
 mod rail_geometry;
 mod sncf;
+mod stable_id;
+#[cfg(test)]
+mod test_util;
 
 pub use fetch::{
-    FetchStatus, FetchedSource, SourceStateRecord, SourceStateRegistry, fetch_sources,
-    load_source_state_registry, resolve_cached_sources,
+    DEFAULT_LOCK_FILE, DEFAULT_MAX_DOWNLOAD_BYTES, FetchOptions, FetchStatus, FetchedSource,
+    SourceLockEntry, SourceStateRecord, SourceStateRegistry, SourcesLock, fetch_sources,
+    fetch_sources_with_options, load_source_state_registry, resolve_cached_sources,
+    verify_against_lock, verify_cached_sources,
 };
 pub use manifest::{
     CorridorGeometryAuthorityDefinition, CountryGeometryAuthorityDefinition, DirectoryListingStep,
@@ -23,7 +29,7 @@ pub use pipeline::{
 };
 pub use sncf::{
     BasicGtfsBuildOutput, BasicGtfsBuildSummary, DEFAULT_DUPLICATE_DISTANCE_METERS,
-    DuplicateCityCandidate, DuplicateCityReport, RejectedCityCandidateRecord,
+    DuplicateCityCandidate, DuplicateCityReport, GtfsBasicBuildInputs, RejectedCityCandidateRecord,
     RejectedCityCandidateReport, RejectedCityCandidateResolution, SncfBuildOutput,
     SncfBuildSummary, StationMappingRecord, StationMappingReport, StationMappingStrategy,
     build_gtfs_basic_dataset, build_gtfs_basic_dataset_with_loaded_rail_geometry,

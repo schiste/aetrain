@@ -5,16 +5,22 @@ use std::{
 };
 
 use aetrain_normalize::{
-    FetchStatus, FetchedSource, ManualOverrideRegistry, PipelineArtifactManifest, SourceManifest,
-    TargetDefinition, build_pipeline_target, fetch_sources, resolve_cached_sources,
-    sync_web_debug_artifacts,
+    DEFAULT_LOCK_FILE, FetchOptions, FetchStatus, FetchedSource, ManualOverrideRegistry,
+    PipelineArtifactManifest, SourceManifest, TargetDefinition, build_pipeline_target,
+    fetch_sources_with_options, resolve_cached_sources, sync_web_debug_artifacts,
+    verify_cached_sources,
 };
 use anyhow::{Context, Result, bail};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 fn main() -> Result<()> {
-    let args = Args::parse(env::args().skip(1).collect())?;
-    run(args)
+    match Args::parse(env::args().skip(1).collect())? {
+        ParseOutcome::Help => {
+            print!("{}", help_text());
+            Ok(())
+        }
+        ParseOutcome::Run(args) => run(args),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,7 +30,15 @@ enum Command {
     Build,
 }
 
-#[derive(Debug)]
+/// Result of argument parsing. `parse` never exits the process; `main`
+/// decides what to do with `Help`.
+#[derive(Debug, PartialEq, Eq)]
+enum ParseOutcome {
+    Run(Args),
+    Help,
+}
+
+#[derive(Debug, PartialEq, Eq)]
 struct Args {
     command: Command,
     manifest_path: PathBuf,
@@ -34,80 +48,66 @@ struct Args {
     target_ids: Vec<String>,
     sync_web_debug: Option<PathBuf>,
     force: bool,
+    locked: bool,
 }
 
 impl Args {
-    fn parse(args: Vec<String>) -> Result<Self> {
-        let mut command = Command::Run;
-        let mut manifest_path = PathBuf::from("data/manifests/stage1.sources.toml");
-        let mut overrides_path = PathBuf::from("data/overrides/city-overrides.toml");
-        let mut cache_root = PathBuf::from("data/cache");
-        let mut output_root = PathBuf::from("data/build/stage1");
-        let mut target_ids = Vec::new();
-        let mut sync_web_debug = None;
-        let mut force = false;
+    /// Returns the value following a flag, advancing `index` past it.
+    fn value<'a>(args: &'a [String], index: &mut usize, flag: &str) -> Result<&'a str> {
+        *index += 1;
+        args.get(*index)
+            .map(String::as_str)
+            .with_context(|| format!("missing value for {flag}"))
+    }
+
+    fn parse(args: Vec<String>) -> Result<ParseOutcome> {
+        let mut parsed = Self {
+            command: Command::Run,
+            manifest_path: PathBuf::from("data/manifests/stage1.sources.toml"),
+            overrides_path: PathBuf::from("data/overrides/city-overrides.toml"),
+            cache_root: PathBuf::from("data/cache"),
+            output_root: PathBuf::from("data/build/stage1"),
+            target_ids: Vec::new(),
+            sync_web_debug: None,
+            force: false,
+            locked: false,
+        };
 
         let mut index = 0usize;
         while index < args.len() {
-            match args[index].as_str() {
-                "run" => command = Command::Run,
-                "fetch" => command = Command::Fetch,
-                "build" => command = Command::Build,
+            let flag = args[index].as_str();
+            match flag {
+                "run" => parsed.command = Command::Run,
+                "fetch" => parsed.command = Command::Fetch,
+                "build" => parsed.command = Command::Build,
                 "--manifest" => {
-                    index += 1;
-                    manifest_path =
-                        PathBuf::from(args.get(index).context("missing value for --manifest")?);
+                    parsed.manifest_path = PathBuf::from(Self::value(&args, &mut index, flag)?)
                 }
                 "--overrides" => {
-                    index += 1;
-                    overrides_path =
-                        PathBuf::from(args.get(index).context("missing value for --overrides")?);
+                    parsed.overrides_path = PathBuf::from(Self::value(&args, &mut index, flag)?)
                 }
                 "--cache-root" => {
-                    index += 1;
-                    cache_root =
-                        PathBuf::from(args.get(index).context("missing value for --cache-root")?);
+                    parsed.cache_root = PathBuf::from(Self::value(&args, &mut index, flag)?)
                 }
                 "--output-root" => {
-                    index += 1;
-                    output_root =
-                        PathBuf::from(args.get(index).context("missing value for --output-root")?);
+                    parsed.output_root = PathBuf::from(Self::value(&args, &mut index, flag)?)
                 }
-                "--target" => {
-                    index += 1;
-                    target_ids.push(
-                        args.get(index)
-                            .context("missing value for --target")?
-                            .to_string(),
-                    );
-                }
+                "--target" => parsed
+                    .target_ids
+                    .push(Self::value(&args, &mut index, flag)?.to_string()),
                 "--sync-web-debug" => {
-                    index += 1;
-                    sync_web_debug = Some(PathBuf::from(
-                        args.get(index)
-                            .context("missing value for --sync-web-debug")?,
-                    ));
+                    parsed.sync_web_debug =
+                        Some(PathBuf::from(Self::value(&args, &mut index, flag)?))
                 }
-                "--force" => force = true,
-                "--help" | "-h" => {
-                    print_help();
-                    std::process::exit(0);
-                }
+                "--force" => parsed.force = true,
+                "--locked" => parsed.locked = true,
+                "--help" | "-h" => return Ok(ParseOutcome::Help),
                 other => bail!("unknown argument: {other}"),
             }
             index += 1;
         }
 
-        Ok(Self {
-            command,
-            manifest_path,
-            overrides_path,
-            cache_root,
-            output_root,
-            target_ids,
-            sync_web_debug,
-            force,
-        })
+        Ok(ParseOutcome::Run(parsed))
     }
 }
 
@@ -117,13 +117,20 @@ fn run(args: Args) -> Result<()> {
     match args.command {
         Command::Fetch => {
             let scoped_manifest = fetch_manifest_scope(&manifest, &args.target_ids)?;
-            let fetched = fetch_sources(&scoped_manifest, &args.cache_root, args.force)?;
+            let fetched = fetch_sources_with_options(
+                &scoped_manifest,
+                &args.cache_root,
+                &fetch_options(&args),
+            )?;
             print_fetch_summary(&args.manifest_path, &fetched);
             Ok(())
         }
         Command::Build => {
             let scoped_manifest = build_manifest_scope(&manifest, &args.target_ids)?;
             let fetched = resolve_cached_sources(&scoped_manifest, &args.cache_root)?;
+            if args.locked {
+                verify_cached_sources(&fetched, &lock_path(&args))?;
+            }
             let artifacts = build_targets(&manifest, &args, &fetched)?;
             print_fetch_summary(&args.manifest_path, &fetched);
             print_build_summary(&artifacts);
@@ -138,12 +145,36 @@ fn run(args: Args) -> Result<()> {
             // fetch saw zero sources, returned an empty Vec, and the
             // subsequent build step then died with "missing source".
             let scoped_manifest = fetch_manifest_scope(&manifest, &args.target_ids)?;
-            let fetched = fetch_sources(&scoped_manifest, &args.cache_root, args.force)?;
+            let fetched = fetch_sources_with_options(
+                &scoped_manifest,
+                &args.cache_root,
+                &fetch_options(&args),
+            )?;
             let artifacts = build_targets(&manifest, &args, &fetched)?;
             print_fetch_summary(&args.manifest_path, &fetched);
             print_build_summary(&artifacts);
             Ok(())
         }
+    }
+}
+
+/// Options for fetching; `--locked` makes the fetch verify pins and the lock file.
+fn fetch_options(args: &Args) -> FetchOptions {
+    FetchOptions {
+        force: args.force,
+        locked: args.locked,
+        ..Default::default()
+    }
+}
+
+/// Lock file next to the manifest (`sources.lock.toml`).
+fn lock_path(args: &Args) -> PathBuf {
+    let default = PathBuf::from(DEFAULT_LOCK_FILE);
+    match args.manifest_path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => {
+            dir.join(default.file_name().expect("lock file name"))
+        }
+        _ => default,
     }
 }
 
@@ -320,20 +351,146 @@ fn print_build_summary(artifacts: &[PipelineArtifactManifest]) {
     }
 }
 
-fn print_help() {
-    println!("Usage:");
-    println!("  cargo run -p aetrain-pipeline -- [run|fetch|build] [options]");
-    println!();
-    println!("Options:");
-    println!(
-        "  --manifest PATH         Manifest file (default: data/manifests/stage1.sources.toml)"
-    );
-    println!(
-        "  --overrides PATH        Override file (default: data/overrides/city-overrides.toml)"
-    );
-    println!("  --cache-root DIR        Raw source cache directory (default: data/cache)");
-    println!("  --output-root DIR       Build artifact root (default: data/build/stage1)");
-    println!("  --target TARGET_ID      Target to build (repeatable)");
-    println!("  --sync-web-debug DIR    Copy runtime/web-debug artifacts into DIR after build");
-    println!("  --force                 Force source re-download during fetch/run");
+fn help_text() -> String {
+    [
+        "Usage:",
+        "  cargo run -p aetrain-pipeline -- [run|fetch|build] [options]",
+        "",
+        "Options:",
+        "  --manifest PATH         Manifest file (default: data/manifests/stage1.sources.toml)",
+        "  --overrides PATH        Override file (default: data/overrides/city-overrides.toml)",
+        "  --cache-root DIR        Raw source cache directory (default: data/cache)",
+        "  --output-root DIR       Build artifact root (default: data/build/stage1)",
+        "  --target TARGET_ID      Target to build (repeatable)",
+        "  --sync-web-debug DIR    Copy runtime/web-debug artifacts into DIR after build",
+        "  --force                 Force source re-download during fetch/run",
+        "  --locked                Require sha256 pins on every source and verify them (and",
+        "                          data/manifests/sources.lock.toml) during fetch/run/build;",
+        "                          never rewrites the lock file",
+        "  -h, --help              Print this help",
+        "",
+    ]
+    .join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<ParseOutcome> {
+        Args::parse(args.iter().map(|s| s.to_string()).collect())
+    }
+
+    fn parse_args(args: &[&str]) -> Args {
+        match parse(args).expect("parse ok") {
+            ParseOutcome::Run(args) => args,
+            ParseOutcome::Help => panic!("unexpected help"),
+        }
+    }
+
+    #[test]
+    fn defaults_when_no_arguments() {
+        let args = parse_args(&[]);
+        assert_eq!(args.command, Command::Run);
+        assert_eq!(
+            args.manifest_path,
+            PathBuf::from("data/manifests/stage1.sources.toml")
+        );
+        assert_eq!(args.cache_root, PathBuf::from("data/cache"));
+        assert_eq!(args.output_root, PathBuf::from("data/build/stage1"));
+        assert!(args.target_ids.is_empty());
+        assert_eq!(args.sync_web_debug, None);
+        assert!(!args.force);
+        assert!(!args.locked);
+    }
+
+    #[test]
+    fn parses_commands() {
+        assert_eq!(parse_args(&["fetch"]).command, Command::Fetch);
+        assert_eq!(parse_args(&["build"]).command, Command::Build);
+        assert_eq!(parse_args(&["run"]).command, Command::Run);
+    }
+
+    #[test]
+    fn parses_all_options() {
+        let args = parse_args(&[
+            "build",
+            "--manifest",
+            "m.toml",
+            "--overrides",
+            "o.toml",
+            "--cache-root",
+            "cache",
+            "--output-root",
+            "out",
+            "--target",
+            "a",
+            "--target",
+            "b",
+            "--sync-web-debug",
+            "web",
+            "--force",
+            "--locked",
+        ]);
+        assert_eq!(args.command, Command::Build);
+        assert_eq!(args.manifest_path, PathBuf::from("m.toml"));
+        assert_eq!(args.overrides_path, PathBuf::from("o.toml"));
+        assert_eq!(args.cache_root, PathBuf::from("cache"));
+        assert_eq!(args.output_root, PathBuf::from("out"));
+        assert_eq!(args.target_ids, vec!["a", "b"]);
+        assert_eq!(args.sync_web_debug, Some(PathBuf::from("web")));
+        assert!(args.force);
+        assert!(args.locked);
+    }
+
+    #[test]
+    fn help_flags_return_help_without_exiting() {
+        assert_eq!(parse(&["--help"]).unwrap(), ParseOutcome::Help);
+        assert_eq!(parse(&["-h"]).unwrap(), ParseOutcome::Help);
+        assert_eq!(
+            parse(&["fetch", "--force", "--help"]).unwrap(),
+            ParseOutcome::Help
+        );
+        assert!(help_text().contains("--manifest"));
+    }
+
+    #[test]
+    fn locked_flag_feeds_fetch_options() {
+        let args = parse_args(&["fetch", "--locked"]);
+        assert!(args.locked);
+        let options = fetch_options(&args);
+        assert!(options.locked);
+        assert!(!options.force);
+        assert!(!fetch_options(&parse_args(&["fetch"])).locked);
+        assert!(help_text().contains("--locked"));
+    }
+
+    #[test]
+    fn lock_path_follows_manifest_directory() {
+        let args = parse_args(&["build", "--manifest", "x/y/m.toml"]);
+        assert_eq!(lock_path(&args), PathBuf::from("x/y/sources.lock.toml"));
+        let args = parse_args(&["build", "--manifest", "m.toml"]);
+        assert_eq!(lock_path(&args), PathBuf::from(DEFAULT_LOCK_FILE));
+    }
+
+    #[test]
+    fn unknown_flag_is_an_error() {
+        let err = parse(&["--bogus"]).unwrap_err();
+        assert!(err.to_string().contains("unknown argument: --bogus"));
+    }
+
+    #[test]
+    fn missing_values_are_errors() {
+        for flag in [
+            "--manifest",
+            "--overrides",
+            "--cache-root",
+            "--output-root",
+            "--target",
+            "--sync-web-debug",
+        ] {
+            let err = parse(&[flag]).unwrap_err();
+            assert_eq!(err.to_string(), format!("missing value for {flag}"));
+        }
+    }
 }

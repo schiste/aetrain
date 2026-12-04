@@ -109,10 +109,10 @@ pub fn build_wikidata_city_slice(
             identity_point: location,
             map_anchor_point: location,
             bbox: Some(GeoBounds {
-                min_lat: location.lat,
-                min_lon: location.lon,
-                max_lat: location.lat,
-                max_lon: location.lon,
+                min_lat: location.lat(),
+                min_lon: location.lon(),
+                max_lat: location.lat(),
+                max_lon: location.lon(),
             }),
             wikidata_qid: Some(observation.qid.clone()),
             population: observation.population.filter(|value| *value >= 20_000),
@@ -239,17 +239,10 @@ fn slugify(value: &str) -> String {
 mod tests {
     use super::*;
     use crate::read_json;
-    use std::{
-        fs,
-        time::{SystemTime, UNIX_EPOCH},
-    };
+    use std::fs;
 
     fn temp_path(label: &str) -> std::path::PathBuf {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock should be after epoch")
-            .as_nanos();
-        std::env::temp_dir().join(format!("aetrain-registry-slice-{label}-{nanos}"))
+        crate::test_util::unique_temp_path(&format!("aetrain-registry-slice-{label}"))
     }
 
     #[test]

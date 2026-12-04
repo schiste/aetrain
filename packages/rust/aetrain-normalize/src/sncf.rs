@@ -1,7 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs::File,
-    hash::{Hash, Hasher},
     path::Path,
 };
 
@@ -13,11 +12,17 @@ use aetrain_dataset::{
 use aetrain_domain::{
     City, CityId, GeoPoint, ServiceClass, ServiceKind, SourceRef, Station, StationId, TravelEdge,
 };
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use csv::{ByteRecord, ReaderBuilder, StringRecord, Trim};
 use deunicode::deunicode;
 use serde::{Deserialize, Serialize};
 use zip::ZipArchive;
+
+use crate::geo::{
+    IngestDropStats, derived_point, haversine_meters, try_round_i32, try_round_u32,
+    validate_lat_lon,
+};
+use crate::stable_id::stable_hash;
 
 use crate::{
     GeometryAuthorityLoader, IssueSeverity, ManualOverrideRegistry, NormalizationIssue,
@@ -63,6 +68,12 @@ pub struct SncfBuildSummary {
     pub replacement_bus_pattern_count: usize,
     pub duplicate_count: usize,
     pub issue_count: usize,
+    /// Station reference rows skipped (invalid coordinates).
+    #[serde(default)]
+    pub station_reference_drops: IngestDropStats,
+    /// GTFS stop rows skipped or collapsed during ingestion.
+    #[serde(default)]
+    pub gtfs_stop_drops: IngestDropStats,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -91,6 +102,9 @@ pub struct BasicGtfsBuildSummary {
     pub replacement_bus_pattern_count: usize,
     pub duplicate_count: usize,
     pub issue_count: usize,
+    /// GTFS stop rows skipped or collapsed during ingestion.
+    #[serde(default)]
+    pub gtfs_stop_drops: IngestDropStats,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -209,7 +223,7 @@ struct CityCluster {
     display_name_priorities: HashMap<String, u8>,
     preferred_display_name: Option<String>,
     preferred_display_name_priority: u8,
-    aliases: HashSet<String>,
+    aliases: BTreeSet<String>,
     lat_sum: f64,
     lon_sum: f64,
     count: usize,
@@ -225,9 +239,9 @@ enum CityEligibility {
 
 #[derive(Clone, Debug, Default)]
 struct CityEligibilityResolution {
-    remap: HashMap<String, String>,
-    rename_display_name: HashMap<String, String>,
-    drop_cluster_keys: HashSet<String>,
+    remap: BTreeMap<String, String>,
+    rename_display_name: BTreeMap<String, String>,
+    drop_cluster_keys: BTreeSet<String>,
     report: RejectedCityCandidateReport,
 }
 
@@ -367,8 +381,8 @@ pub fn build_sncf_dataset(
     source_snapshots: Vec<SourceSnapshot>,
     overrides: &ManualOverrideRegistry,
 ) -> Result<SncfBuildOutput> {
-    let station_references = load_station_references(stations_csv_path)?;
-    let (gtfs_stations, stop_to_station_key) = load_gtfs_stations(gtfs_path)?;
+    let (station_references, station_reference_drops) = load_station_references(stations_csv_path)?;
+    let (gtfs_stations, stop_to_station_key, gtfs_stop_drops) = load_gtfs_stations(gtfs_path)?;
     let all_gtfs_stations = gtfs_stations.clone();
     let trip_descriptors = load_trip_descriptors_from_gtfs(gtfs_path, gtfs_source_id)?;
     let shapes_by_id = load_gtfs_shapes_from_gtfs(gtfs_path)?;
@@ -462,6 +476,8 @@ pub fn build_sncf_dataset(
             .count(),
         duplicate_count: duplicates.candidates.len(),
         issue_count: issues.len(),
+        station_reference_drops,
+        gtfs_stop_drops,
     };
 
     Ok(SncfBuildOutput {
@@ -500,30 +516,37 @@ pub fn build_gtfs_basic_dataset(
     overrides: &ManualOverrideRegistry,
 ) -> Result<BasicGtfsBuildOutput> {
     build_gtfs_basic_dataset_with_rail_geometry(
-        gtfs_path,
-        gtfs_source_id,
-        country_code,
+        GtfsBasicBuildInputs {
+            gtfs_path,
+            gtfs_source_id,
+            country_code,
+            dataset_version,
+            generated_at,
+            source_snapshots,
+            overrides,
+        },
         None,
         None,
         None,
-        dataset_version,
-        generated_at,
-        source_snapshots,
-        overrides,
     )
 }
 
+/// Common inputs for the GTFS-only basic dataset builders.
+pub struct GtfsBasicBuildInputs<'a> {
+    pub gtfs_path: &'a Path,
+    pub gtfs_source_id: &'a str,
+    pub country_code: &'a str,
+    pub dataset_version: &'a str,
+    pub generated_at: &'a str,
+    pub source_snapshots: Vec<SourceSnapshot>,
+    pub overrides: &'a ManualOverrideRegistry,
+}
+
 pub fn build_gtfs_basic_dataset_with_rail_geometry(
-    gtfs_path: &Path,
-    gtfs_source_id: &str,
-    country_code: &str,
+    inputs: GtfsBasicBuildInputs<'_>,
     rail_geometry_path: Option<&Path>,
     rail_geometry_loader: Option<GeometryAuthorityLoader>,
     rail_geometry_source_id: Option<&str>,
-    dataset_version: &str,
-    generated_at: &str,
-    source_snapshots: Vec<SourceSnapshot>,
-    overrides: &ManualOverrideRegistry,
 ) -> Result<BasicGtfsBuildOutput> {
     let rail_geometry_network = rail_geometry_path
         .zip(rail_geometry_loader.as_ref())
@@ -537,30 +560,27 @@ pub fn build_gtfs_basic_dataset_with_rail_geometry(
         })
         .transpose()?;
     build_gtfs_basic_dataset_with_loaded_rail_geometry(
-        gtfs_path,
-        gtfs_source_id,
-        country_code,
+        inputs,
         rail_geometry_network.as_ref(),
         rail_geometry_source_id,
-        dataset_version,
-        generated_at,
-        source_snapshots,
-        overrides,
     )
 }
 
 pub fn build_gtfs_basic_dataset_with_loaded_rail_geometry(
-    gtfs_path: &Path,
-    gtfs_source_id: &str,
-    country_code: &str,
+    inputs: GtfsBasicBuildInputs<'_>,
     rail_geometry_network: Option<&RailGeometryNetwork>,
     rail_geometry_source_id: Option<&str>,
-    dataset_version: &str,
-    generated_at: &str,
-    source_snapshots: Vec<SourceSnapshot>,
-    overrides: &ManualOverrideRegistry,
 ) -> Result<BasicGtfsBuildOutput> {
-    let (gtfs_stations, stop_to_station_key) = load_gtfs_stations(gtfs_path)?;
+    let GtfsBasicBuildInputs {
+        gtfs_path,
+        gtfs_source_id,
+        country_code,
+        dataset_version,
+        generated_at,
+        source_snapshots,
+        overrides,
+    } = inputs;
+    let (gtfs_stations, stop_to_station_key, gtfs_stop_drops) = load_gtfs_stations(gtfs_path)?;
     let all_gtfs_stations = gtfs_stations.clone();
     let trip_descriptors = load_trip_descriptors_from_gtfs(gtfs_path, gtfs_source_id)?;
     let shapes_by_id = load_gtfs_shapes_from_gtfs(gtfs_path)?;
@@ -644,6 +664,7 @@ pub fn build_gtfs_basic_dataset_with_loaded_rail_geometry(
             .count(),
         duplicate_count: duplicates.candidates.len(),
         issue_count: issues.len(),
+        gtfs_stop_drops,
     };
 
     Ok(BasicGtfsBuildOutput {
@@ -672,7 +693,7 @@ pub fn bundle_from_basic_output(output: &BasicGtfsBuildOutput) -> DatasetBundle 
     }
 }
 
-fn load_station_references(path: &Path) -> Result<Vec<ReferenceStation>> {
+fn load_station_references(path: &Path) -> Result<(Vec<ReferenceStation>, IngestDropStats)> {
     let mut reader = ReaderBuilder::new()
         .flexible(true)
         .trim(Trim::All)
@@ -701,6 +722,7 @@ fn load_station_references(path: &Path) -> Result<Vec<ReferenceStation>> {
     let id_idx = required_index_of("id")?;
 
     let mut rows = Vec::new();
+    let mut drops = IngestDropStats::default();
     for record in reader.records() {
         let record = record.context("failed to read station reference record")?;
         let display_name = record.get(name_idx).unwrap_or("").trim();
@@ -709,7 +731,8 @@ fn load_station_references(path: &Path) -> Result<Vec<ReferenceStation>> {
             continue;
         }
 
-        let Some(location) = parse_lat_lon_pair(position) else {
+        let Ok(location) = parse_lat_lon_pair(position) else {
+            drops.invalid_coordinate_count += 1;
             continue;
         };
         rows.push(ReferenceStation {
@@ -722,10 +745,16 @@ fn load_station_references(path: &Path) -> Result<Vec<ReferenceStation>> {
         });
     }
 
-    Ok(rows)
+    Ok((rows, drops))
 }
 
-fn load_gtfs_stations(path: &Path) -> Result<(Vec<GtfsStationArea>, HashMap<String, String>)> {
+type LoadedGtfsStations = (
+    Vec<GtfsStationArea>,
+    HashMap<String, String>,
+    IngestDropStats,
+);
+
+fn load_gtfs_stations(path: &Path) -> Result<LoadedGtfsStations> {
     let file = File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
     let mut archive = ZipArchive::new(file).context("failed to open GTFS archive")?;
     let stops_entry = resolve_gtfs_archive_member_name(&mut archive, "stops.txt")
@@ -737,6 +766,7 @@ fn load_gtfs_stations(path: &Path) -> Result<(Vec<GtfsStationArea>, HashMap<Stri
 
     let mut stop_to_station_key = HashMap::new();
     let mut areas = BTreeMap::<String, GtfsStationArea>::new();
+    let mut drops = IngestDropStats::default();
 
     for row in reader.deserialize::<GtfsStopRow>() {
         let row = row.context("failed to parse GTFS stop")?;
@@ -756,23 +786,34 @@ fn load_gtfs_stations(path: &Path) -> Result<(Vec<GtfsStationArea>, HashMap<Stri
 
         let display_name = row.stop_name.trim().to_string();
         if is_placeholder_station_name(&display_name) {
+            drops.placeholder_station_name_count += 1;
             continue;
         }
+
+        let Ok(location) = validate_lat_lon(row.stop_lat, row.stop_lon) else {
+            drops.invalid_coordinate_count += 1;
+            continue;
+        };
 
         let candidate = GtfsStationArea {
             station_key: station_key.clone(),
             display_name,
-            location: GeoPoint {
-                lat: row.stop_lat,
-                lon: row.stop_lon,
-            },
+            location,
             uic_code: extract_digit_sequences(&stop_id).into_iter().next(),
         };
 
-        areas.entry(station_key).or_insert(candidate);
+        match areas.entry(station_key) {
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                slot.insert(candidate);
+            }
+            std::collections::btree_map::Entry::Occupied(slot) => {
+                // First occurrence wins; record the key so the collapse is visible.
+                drops.record_duplicate_station_key(slot.key());
+            }
+        }
     }
 
-    Ok((areas.into_values().collect(), stop_to_station_key))
+    Ok((areas.into_values().collect(), stop_to_station_key, drops))
 }
 
 type NormalizeStationsResult = (
@@ -944,7 +985,7 @@ fn normalize_stations(
             display_name_priorities: HashMap::new(),
             preferred_display_name: None,
             preferred_display_name_priority: 0,
-            aliases: HashSet::new(),
+            aliases: BTreeSet::new(),
             lat_sum: 0.0,
             lon_sum: 0.0,
             count: 0,
@@ -971,200 +1012,29 @@ fn normalize_stations(
             record_preferred_display_name(cluster, &reference.display_name, segment_priority);
         }
         cluster.aliases.insert(station.display_name.clone());
-        cluster.lat_sum += station.location.lat;
-        cluster.lon_sum += station.location.lon;
+        cluster.lat_sum += station.location.lat();
+        cluster.lon_sum += station.location.lon();
         cluster.count += 1;
     }
 
-    let eligibility_resolution =
-        resolve_gtfs_basic_ineligible_clusters(&clusters, gtfs_source_id, issues);
-    if !eligibility_resolution.remap.is_empty() {
-        for station in &mut pending_stations {
-            if let Some(parent_cluster_key) = eligibility_resolution.remap.get(&station.cluster_key)
-            {
-                station.cluster_key = parent_cluster_key.clone();
-            }
-        }
+    let eligibility_resolution = apply_cluster_eligibility_resolution(
+        &mut clusters,
+        &mut pending_stations,
+        gtfs_source_id,
+        issues,
+    )?;
 
-        let mut merged_children = HashSet::new();
-        for (child_cluster_key, parent_cluster_key) in &eligibility_resolution.remap {
-            if child_cluster_key == parent_cluster_key {
-                continue;
-            }
-            let Some(child_cluster) = clusters.get(child_cluster_key).cloned() else {
-                continue;
-            };
-            let parent_cluster = clusters
-                .get_mut(parent_cluster_key)
-                .expect("demoted GTFS-basic parent cluster should exist");
-            merge_preferred_display_name(parent_cluster, &child_cluster);
-            parent_cluster
-                .station_keys
-                .extend(child_cluster.station_keys);
-            parent_cluster.station_ids.extend(child_cluster.station_ids);
-            parent_cluster
-                .display_names
-                .extend(child_cluster.display_names);
-            merge_display_name_priorities(
-                &mut parent_cluster.display_name_priorities,
-                child_cluster.display_name_priorities,
-            );
-            parent_cluster.aliases.extend(child_cluster.aliases);
-            parent_cluster.lat_sum += child_cluster.lat_sum;
-            parent_cluster.lon_sum += child_cluster.lon_sum;
-            parent_cluster.count += child_cluster.count;
-            merged_children.insert(child_cluster_key.clone());
-        }
-        for child_cluster_key in merged_children {
-            clusters.remove(&child_cluster_key);
-        }
-    }
+    let ClusterCities {
+        cities,
+        aliases,
+        city_id_by_cluster,
+        station_key_to_city,
+    } = build_cities_from_clusters(&clusters, |cluster_key, slug, cluster| {
+        stable_city_id(cluster_key, slug, cluster.code_insee.as_deref())
+    })?;
 
-    if !eligibility_resolution.drop_cluster_keys.is_empty() {
-        pending_stations.retain(|station| {
-            !eligibility_resolution
-                .drop_cluster_keys
-                .contains(&station.cluster_key)
-        });
-        for cluster_key in &eligibility_resolution.drop_cluster_keys {
-            clusters.remove(cluster_key);
-        }
-    }
-
-    for (cluster_key, display_name) in &eligibility_resolution.rename_display_name {
-        let Some(cluster) = clusters.get_mut(cluster_key) else {
-            continue;
-        };
-        for existing_name in &cluster.display_names {
-            cluster.aliases.insert(existing_name.clone());
-        }
-        cluster.display_names = vec![display_name.clone()];
-        cluster.display_name_priorities.clear();
-        record_display_name_priority(&mut cluster.display_name_priorities, display_name, u8::MAX);
-        record_preferred_display_name(cluster, display_name, u8::MAX);
-        cluster.aliases.insert(display_name.clone());
-    }
-
-    let mut cities = Vec::new();
-    let mut city_id_by_cluster = HashMap::new();
-    let mut station_key_to_city = HashMap::new();
-    let mut aliases = Vec::new();
-    let mut alias_keys = HashSet::new();
-
-    for (cluster_key, cluster) in &clusters {
-        let display_name = derive_city_display_name_for_cluster(cluster);
-        let slug = slugify(&display_name);
-        let city_id = if let Some(manual_city_id) = &cluster.manual_city_id {
-            manual_city_id.clone()
-        } else {
-            CityId::new(stable_city_id(
-                cluster_key,
-                &slug,
-                cluster.code_insee.as_deref(),
-            ))
-            .context("failed to build stable city id")?
-        };
-        let location = GeoPoint {
-            lat: cluster.lat_sum / cluster.count as f64,
-            lon: cluster.lon_sum / cluster.count as f64,
-        };
-
-        let mut station_ids = cluster.station_ids.clone();
-        station_ids.sort();
-        station_ids.dedup();
-
-        let mut city_aliases = cluster
-            .aliases
-            .iter()
-            .filter(|alias| normalize_name(alias) != normalize_name(&display_name))
-            .cloned()
-            .collect::<Vec<_>>();
-        city_aliases.sort();
-
-        for alias in &city_aliases {
-            let alias_key = normalize_name(alias);
-            if alias_keys.insert((alias_key.clone(), city_id.clone())) {
-                aliases.push(AliasRecord {
-                    alias: alias_key,
-                    city_id: city_id.clone(),
-                });
-            }
-        }
-
-        if alias_keys.insert((normalize_name(&display_name), city_id.clone())) {
-            aliases.push(AliasRecord {
-                alias: normalize_name(&display_name),
-                city_id: city_id.clone(),
-            });
-        }
-
-        for station_key in &cluster.station_keys {
-            station_key_to_city.insert(station_key.clone(), city_id.clone());
-        }
-        city_id_by_cluster.insert(cluster_key.clone(), city_id.clone());
-        cities.push(City {
-            city_id,
-            slug,
-            display_name,
-            country_code: cluster.country_code.clone(),
-            location,
-            wikidata_qid: None,
-            population: None,
-            interest_score: None,
-            station_ids,
-            aliases: city_aliases,
-        });
-    }
-
-    cities.sort_by(|left, right| left.city_id.cmp(&right.city_id));
-    aliases.sort_by(|left, right| {
-        left.alias
-            .cmp(&right.alias)
-            .then_with(|| left.city_id.cmp(&right.city_id))
-    });
-
-    let mut station_mappings = Vec::<StationMappingRecord>::new();
-    let mut stations = pending_stations
-        .into_iter()
-        .map(|station| {
-            let city_id = city_id_by_cluster
-                .get(&station.cluster_key)
-                .expect("cluster should resolve to a city")
-                .clone();
-            station_mappings.push(StationMappingRecord {
-                station_key: station.station_key.clone(),
-                station_id: station.station_id.clone(),
-                city_id: city_id.clone(),
-                city_cluster_key: station.cluster_key.clone(),
-                station_display_name: station.display_name.clone(),
-                mapping_strategy: station.mapping_strategy.clone(),
-                confidence: station.confidence,
-                matched_reference_id: station.matched_reference_id.clone(),
-                matched_reference_name: station.matched_reference_name.clone(),
-                override_id: station.override_id.clone(),
-                source_refs: station.source_refs.clone(),
-            });
-            Station {
-                station_id: station.station_id,
-                city_id,
-                display_name: station.display_name,
-                location: station.location,
-                rail_anchor_location: None,
-                station_kind: aetrain_domain::StationKind::MainlineRail,
-                station_scope: aetrain_domain::StationScope::CustomerStation,
-                station_complex_id: None,
-                wikidata_qid: None,
-                uic_code: station.uic_code,
-                aliases: Vec::new(),
-                operators: vec!["SNCF".to_string()],
-                networks: Vec::new(),
-                prominence: None,
-                source_refs: station.source_refs,
-            }
-        })
-        .collect::<Vec<_>>();
-    stations.sort_by(|left, right| left.station_id.cmp(&right.station_id));
-    station_mappings.sort_by(|left, right| left.station_id.cmp(&right.station_id));
+    let (stations, station_mappings) =
+        build_stations_from_pending(pending_stations, &city_id_by_cluster)?;
 
     for override_entry in &overrides.city_overrides {
         if !applied_override_ids.contains(&override_entry.id) {
@@ -1184,9 +1054,7 @@ fn normalize_stations(
     Ok((
         cities,
         stations,
-        StationMappingReport {
-            records: station_mappings,
-        },
+        station_mappings,
         eligibility_resolution.report,
         aliases,
         station_key_to_city,
@@ -1283,7 +1151,7 @@ fn normalize_gtfs_only_stations(
             display_name_priorities: HashMap::new(),
             preferred_display_name: None,
             preferred_display_name_priority: 0,
-            aliases: HashSet::new(),
+            aliases: BTreeSet::new(),
             lat_sum: 0.0,
             lon_sum: 0.0,
             count: 0,
@@ -1300,201 +1168,34 @@ fn normalize_gtfs_only_stations(
             0,
         );
         cluster.aliases.insert(station.display_name.clone());
-        cluster.lat_sum += station.location.lat;
-        cluster.lon_sum += station.location.lon;
+        cluster.lat_sum += station.location.lat();
+        cluster.lon_sum += station.location.lon();
         cluster.count += 1;
     }
 
-    let eligibility_resolution =
-        resolve_gtfs_basic_ineligible_clusters(&clusters, gtfs_source_id, issues);
-    if !eligibility_resolution.remap.is_empty() {
-        for station in &mut pending_stations {
-            if let Some(parent_cluster_key) = eligibility_resolution.remap.get(&station.cluster_key)
-            {
-                station.cluster_key = parent_cluster_key.clone();
-            }
-        }
+    let eligibility_resolution = apply_cluster_eligibility_resolution(
+        &mut clusters,
+        &mut pending_stations,
+        gtfs_source_id,
+        issues,
+    )?;
 
-        let mut merged_children = HashSet::new();
-        for (child_cluster_key, parent_cluster_key) in &eligibility_resolution.remap {
-            if child_cluster_key == parent_cluster_key {
-                continue;
-            }
-            let Some(child_cluster) = clusters.get(child_cluster_key).cloned() else {
-                continue;
-            };
-            let parent_cluster = clusters
-                .get_mut(parent_cluster_key)
-                .expect("demoted GTFS-basic parent cluster should exist");
-            merge_preferred_display_name(parent_cluster, &child_cluster);
-            parent_cluster
-                .station_keys
-                .extend(child_cluster.station_keys);
-            parent_cluster.station_ids.extend(child_cluster.station_ids);
-            parent_cluster
-                .display_names
-                .extend(child_cluster.display_names);
-            merge_display_name_priorities(
-                &mut parent_cluster.display_name_priorities,
-                child_cluster.display_name_priorities,
-            );
-            parent_cluster.aliases.extend(child_cluster.aliases);
-            parent_cluster.lat_sum += child_cluster.lat_sum;
-            parent_cluster.lon_sum += child_cluster.lon_sum;
-            parent_cluster.count += child_cluster.count;
-            merged_children.insert(child_cluster_key.clone());
-        }
-        for child_cluster_key in merged_children {
-            clusters.remove(&child_cluster_key);
-        }
-    }
-
-    if !eligibility_resolution.drop_cluster_keys.is_empty() {
-        pending_stations.retain(|station| {
-            !eligibility_resolution
-                .drop_cluster_keys
-                .contains(&station.cluster_key)
-        });
-        for cluster_key in &eligibility_resolution.drop_cluster_keys {
-            clusters.remove(cluster_key);
-        }
-    }
-
-    for (cluster_key, display_name) in &eligibility_resolution.rename_display_name {
-        let Some(cluster) = clusters.get_mut(cluster_key) else {
-            continue;
-        };
-        for existing_name in &cluster.display_names {
-            cluster.aliases.insert(existing_name.clone());
-        }
-        cluster.display_names = vec![display_name.clone()];
-        cluster.display_name_priorities.clear();
-        record_display_name_priority(&mut cluster.display_name_priorities, display_name, u8::MAX);
-        record_preferred_display_name(cluster, display_name, u8::MAX);
-        cluster.aliases.insert(display_name.clone());
-    }
-
-    let mut cities = Vec::new();
-    let mut city_id_by_cluster = HashMap::new();
-    let mut station_key_to_city = HashMap::new();
-    let mut aliases = Vec::new();
-    let mut alias_keys = HashSet::new();
-
-    for (cluster_key, cluster) in &clusters {
-        let display_name = derive_city_display_name_for_cluster(cluster);
-        let slug = slugify(&display_name);
-        let city_id = if let Some(manual_city_id) = &cluster.manual_city_id {
-            manual_city_id.clone()
-        } else {
-            CityId::new(stable_city_id_with_country(
-                cluster_key,
-                &slug,
-                &cluster.country_code,
-                cluster.code_insee.as_deref(),
-            ))
-            .context("failed to build stable city id")?
-        };
-        let location = GeoPoint {
-            lat: cluster.lat_sum / cluster.count as f64,
-            lon: cluster.lon_sum / cluster.count as f64,
-        };
-
-        let mut station_ids = cluster.station_ids.clone();
-        station_ids.sort();
-        station_ids.dedup();
-
-        let mut city_aliases = cluster
-            .aliases
-            .iter()
-            .filter(|alias| normalize_name(alias) != normalize_name(&display_name))
-            .cloned()
-            .collect::<Vec<_>>();
-        city_aliases.sort();
-
-        for alias in &city_aliases {
-            let alias_key = normalize_name(alias);
-            if alias_keys.insert((alias_key.clone(), city_id.clone())) {
-                aliases.push(AliasRecord {
-                    alias: alias_key,
-                    city_id: city_id.clone(),
-                });
-            }
-        }
-
-        if alias_keys.insert((normalize_name(&display_name), city_id.clone())) {
-            aliases.push(AliasRecord {
-                alias: normalize_name(&display_name),
-                city_id: city_id.clone(),
-            });
-        }
-
-        for station_key in &cluster.station_keys {
-            station_key_to_city.insert(station_key.clone(), city_id.clone());
-        }
-        city_id_by_cluster.insert(cluster_key.clone(), city_id.clone());
-        cities.push(City {
-            city_id,
+    let ClusterCities {
+        cities,
+        aliases,
+        city_id_by_cluster,
+        station_key_to_city,
+    } = build_cities_from_clusters(&clusters, |cluster_key, slug, cluster| {
+        stable_city_id_with_country(
+            cluster_key,
             slug,
-            display_name,
-            country_code: cluster.country_code.clone(),
-            location,
-            wikidata_qid: None,
-            population: None,
-            interest_score: None,
-            station_ids,
-            aliases: city_aliases,
-        });
-    }
+            &cluster.country_code,
+            cluster.code_insee.as_deref(),
+        )
+    })?;
 
-    cities.sort_by(|left, right| left.city_id.cmp(&right.city_id));
-    aliases.sort_by(|left, right| {
-        left.alias
-            .cmp(&right.alias)
-            .then_with(|| left.city_id.cmp(&right.city_id))
-    });
-
-    let mut station_mappings = Vec::<StationMappingRecord>::new();
-    let mut stations = pending_stations
-        .into_iter()
-        .map(|station| {
-            let city_id = city_id_by_cluster
-                .get(&station.cluster_key)
-                .expect("cluster should resolve to a city")
-                .clone();
-            station_mappings.push(StationMappingRecord {
-                station_key: station.station_key.clone(),
-                station_id: station.station_id.clone(),
-                city_id: city_id.clone(),
-                city_cluster_key: station.cluster_key.clone(),
-                station_display_name: station.display_name.clone(),
-                mapping_strategy: station.mapping_strategy.clone(),
-                confidence: station.confidence,
-                matched_reference_id: None,
-                matched_reference_name: None,
-                override_id: station.override_id.clone(),
-                source_refs: station.source_refs.clone(),
-            });
-            Station {
-                station_id: station.station_id,
-                city_id,
-                display_name: station.display_name,
-                location: station.location,
-                rail_anchor_location: None,
-                station_kind: aetrain_domain::StationKind::MainlineRail,
-                station_scope: aetrain_domain::StationScope::CustomerStation,
-                station_complex_id: None,
-                wikidata_qid: None,
-                uic_code: station.uic_code,
-                aliases: Vec::new(),
-                operators: vec!["SNCF".to_string()],
-                networks: Vec::new(),
-                prominence: None,
-                source_refs: station.source_refs,
-            }
-        })
-        .collect::<Vec<_>>();
-    stations.sort_by(|left, right| left.station_id.cmp(&right.station_id));
-    station_mappings.sort_by(|left, right| left.station_id.cmp(&right.station_id));
+    let (stations, station_mappings) =
+        build_stations_from_pending(pending_stations, &city_id_by_cluster)?;
 
     for override_entry in &overrides.city_overrides {
         if !applied_override_ids.contains(&override_entry.id) {
@@ -1513,9 +1214,7 @@ fn normalize_gtfs_only_stations(
     Ok((
         cities,
         stations,
-        StationMappingReport {
-            records: station_mappings,
-        },
+        station_mappings,
         eligibility_resolution.report,
         aliases,
         station_key_to_city,
@@ -1650,7 +1349,7 @@ fn build_city_edges(
                         previous.city_id,
                         city_id,
                         gtfs_source_id,
-                        (haversine_meters(previous.location, location) / 1_000.0).round() as u32,
+                        (haversine_meters(previous.location, location) / 1_000.0).round(),
                         duration_min
                     ),
                 });
@@ -1805,7 +1504,10 @@ fn build_edge_geometry(
         let max_geometry_distance_meters =
             max_plausible_route_geometry_meters(haversine_meters(from_location, to_location))
                 .ceil()
-                .min(u32::MAX as f64) as u32;
+                .min(f64::from(u32::MAX));
+        // Saturate explicitly (non-finite input falls back to "unbounded").
+        let max_geometry_distance_meters =
+            try_round_u32(max_geometry_distance_meters).unwrap_or(u32::MAX);
         let start_candidates = ctx
             .station_snap_candidates
             .and_then(|snap_candidates| snap_candidates.get(from_station_key));
@@ -1926,11 +1628,13 @@ fn route_geometry_metrics(
         .map(|window| haversine_meters(window[0], window[1]))
         .sum::<f64>();
     let direct_meters = haversine_meters(from_location, to_location);
-    let detour_ratio_x100 =
-        (direct_meters > 0.0).then(|| ((geometry_meters / direct_meters) * 100.0).round() as u32);
+    let detour_ratio_x100 = (direct_meters > 0.0)
+        .then(|| try_round_u32((geometry_meters / direct_meters) * 100.0))
+        .flatten();
     let implied_speed_kmh = duration_min.and_then(|minutes| {
         (minutes > 0 && geometry_meters > 0.0)
-            .then(|| ((geometry_meters / 1000.0) / (minutes as f64 / 60.0)).round() as u32)
+            .then(|| try_round_u32((geometry_meters / 1000.0) / (minutes as f64 / 60.0)))
+            .flatten()
     });
 
     RouteGeometryMetrics {
@@ -1942,7 +1646,7 @@ fn route_geometry_metrics(
 }
 
 fn meters_to_km_u32(meters: f64) -> u32 {
-    (meters / 1000.0).round() as u32
+    try_round_u32(meters / 1000.0).unwrap_or(u32::MAX)
 }
 
 fn build_rejected_geometry_metrics_provenance(metrics: &RouteGeometryMetrics) -> String {
@@ -2068,8 +1772,8 @@ fn nearest_shape_point_index(
 
 fn scale_geo_point_e5(point: GeoPoint) -> Result<PolylinePointE5> {
     Ok(PolylinePointE5 {
-        lat_e5: scale_coord_e5(point.lat)?,
-        lon_e5: scale_coord_e5(point.lon)?,
+        lat_e5: scale_coord_e5(point.lat())?,
+        lon_e5: scale_coord_e5(point.lon())?,
     })
 }
 
@@ -2077,7 +1781,8 @@ fn scale_coord_e5(value: f64) -> Result<i32> {
     if !value.is_finite() {
         return Err(anyhow::anyhow!("coordinate must be finite"));
     }
-    Ok((value * 100_000.0).round() as i32)
+    try_round_i32(value * 100_000.0)
+        .with_context(|| format!("coordinate {value} does not fit the E5 i32 range"))
 }
 
 fn load_allowed_routes_for_source(
@@ -2206,13 +1911,12 @@ fn load_gtfs_shapes_from_gtfs(gtfs_path: &Path) -> Result<HashMap<String, Vec<Ge
     let mut shapes_by_id = HashMap::<String, Vec<(u32, GeoPoint)>>::new();
     for row in reader.deserialize::<GtfsShapeRow>() {
         let row = row.context("failed to parse GTFS shape row")?;
-        shapes_by_id.entry(row.shape_id).or_default().push((
-            row.shape_pt_sequence,
-            GeoPoint {
-                lat: row.shape_pt_lat,
-                lon: row.shape_pt_lon,
-            },
-        ));
+        let point = validate_lat_lon(row.shape_pt_lat, row.shape_pt_lon)
+            .with_context(|| format!("invalid GTFS shape point in shape {}", row.shape_id))?;
+        shapes_by_id
+            .entry(row.shape_id)
+            .or_default()
+            .push((row.shape_pt_sequence, point));
     }
 
     Ok(shapes_by_id
@@ -2306,7 +2010,7 @@ fn build_gtfs_service_patterns(
         .by_name(&stop_times_entry)
         .context("missing stop_times.txt in GTFS archive")?;
     let mut reader = ReaderBuilder::new().trim(Trim::All).from_reader(stop_times);
-    let mut stops_by_trip = HashMap::<String, Vec<RawServiceStop>>::new();
+    let mut stops_by_trip = BTreeMap::<String, Vec<RawServiceStop>>::new();
 
     for row in reader.deserialize::<GtfsStopTimeRow>() {
         let row = row.context("failed to parse GTFS stop time")?;
@@ -2563,8 +2267,8 @@ fn service_pattern_record(
                 station_id: stop.station_id.clone(),
                 city_id: stop.city_id.clone(),
                 display_name: stop.display_name.clone(),
-                lat_e5: scale_coord_e5(stop.location.lat)?,
-                lon_e5: scale_coord_e5(stop.location.lon)?,
+                lat_e5: scale_coord_e5(stop.location.lat())?,
+                lon_e5: scale_coord_e5(stop.location.lon())?,
                 arrival_seconds: stop.arrival_seconds,
                 departure_seconds: stop.departure_seconds,
             })
@@ -2608,21 +2312,19 @@ fn summarize_pattern_calendar(
             continue;
         };
         service_date_count = service_date_count.saturating_add(summary.date_count);
-        if let Some(date) = summary.first_date.as_deref() {
-            if first_service_date
+        if let Some(date) = summary.first_date.as_deref()
+            && first_service_date
                 .as_deref()
                 .is_none_or(|existing| date < existing)
-            {
-                first_service_date = Some(date.to_string());
-            }
+        {
+            first_service_date = Some(date.to_string());
         }
-        if let Some(date) = summary.last_date.as_deref() {
-            if last_service_date
+        if let Some(date) = summary.last_date.as_deref()
+            && last_service_date
                 .as_deref()
                 .is_none_or(|existing| date > existing)
-            {
-                last_service_date = Some(date.to_string());
-            }
+        {
+            last_service_date = Some(date.to_string());
         }
     }
     (service_date_count, first_service_date, last_service_date)
@@ -2742,7 +2444,7 @@ fn resolve_gtfs_archive_member_name(
         let Ok(entry) = archive.by_index(index) else {
             continue;
         };
-        let entry_name = entry.name().to_string();
+        let entry_name = String::from_utf8_lossy(entry.name_raw()).into_owned();
         if entry_name == logical_name || entry_name.ends_with(&suffix) {
             return Some(entry_name);
         }
@@ -2849,13 +2551,13 @@ fn assign_gtfs_basic_cluster_keys(
     for (stem, mut stations) in grouped {
         stations.sort_by(|left, right| {
             left.location
-                .lat
-                .partial_cmp(&right.location.lat)
+                .lat()
+                .partial_cmp(&right.location.lat())
                 .unwrap_or(std::cmp::Ordering::Equal)
                 .then_with(|| {
                     left.location
-                        .lon
-                        .partial_cmp(&right.location.lon)
+                        .lon()
+                        .partial_cmp(&right.location.lon())
                         .unwrap_or(std::cmp::Ordering::Equal)
                 })
                 .then_with(|| left.station_key.cmp(&right.station_key))
@@ -2962,10 +2664,10 @@ fn merge_preferred_display_name(target: &mut CityCluster, source: &CityCluster) 
 }
 
 fn derive_city_display_name_for_cluster(cluster: &CityCluster) -> String {
-    if cluster.preferred_display_name_priority > 0 {
-        if let Some(display_name) = &cluster.preferred_display_name {
-            return display_name.clone();
-        }
+    if cluster.preferred_display_name_priority > 0
+        && let Some(display_name) = &cluster.preferred_display_name
+    {
+        return display_name.clone();
     }
 
     let highest_priority = cluster
@@ -3077,6 +2779,288 @@ fn derive_city_display_name(names: &[String]) -> String {
     "Unknown".to_string()
 }
 
+/// Applies the eligibility resolution (merge/drop/rename of demoted clusters)
+/// shared by the reference-based and GTFS-only station normalizers.
+fn apply_cluster_eligibility_resolution(
+    clusters: &mut BTreeMap<String, CityCluster>,
+    pending_stations: &mut Vec<PendingStation>,
+    gtfs_source_id: &str,
+    issues: &mut Vec<NormalizationIssue>,
+) -> Result<CityEligibilityResolution> {
+    let eligibility_resolution =
+        resolve_gtfs_basic_ineligible_clusters(clusters, gtfs_source_id, issues);
+    if !eligibility_resolution.remap.is_empty() {
+        for station in &mut *pending_stations {
+            if let Some(parent_cluster_key) = eligibility_resolution.remap.get(&station.cluster_key)
+            {
+                station.cluster_key = parent_cluster_key.clone();
+            }
+        }
+
+        let mut merged_children = HashSet::new();
+        for (child_cluster_key, parent_cluster_key) in &eligibility_resolution.remap {
+            if child_cluster_key == parent_cluster_key {
+                continue;
+            }
+            let Some(child_cluster) = clusters.get(child_cluster_key).cloned() else {
+                continue;
+            };
+            let parent_cluster = clusters.get_mut(parent_cluster_key).with_context(|| {
+                format!(
+                    "demoted GTFS-basic cluster {child_cluster_key} resolved to missing parent cluster {parent_cluster_key} (source {gtfs_source_id})"
+                )
+            })?;
+            merge_preferred_display_name(parent_cluster, &child_cluster);
+            parent_cluster
+                .station_keys
+                .extend(child_cluster.station_keys);
+            parent_cluster.station_ids.extend(child_cluster.station_ids);
+            parent_cluster
+                .display_names
+                .extend(child_cluster.display_names);
+            merge_display_name_priorities(
+                &mut parent_cluster.display_name_priorities,
+                child_cluster.display_name_priorities,
+            );
+            parent_cluster.aliases.extend(child_cluster.aliases);
+            parent_cluster.lat_sum += child_cluster.lat_sum;
+            parent_cluster.lon_sum += child_cluster.lon_sum;
+            parent_cluster.count += child_cluster.count;
+            merged_children.insert(child_cluster_key.clone());
+        }
+        for child_cluster_key in merged_children {
+            clusters.remove(&child_cluster_key);
+        }
+    }
+
+    if !eligibility_resolution.drop_cluster_keys.is_empty() {
+        pending_stations.retain(|station| {
+            !eligibility_resolution
+                .drop_cluster_keys
+                .contains(&station.cluster_key)
+        });
+        for cluster_key in &eligibility_resolution.drop_cluster_keys {
+            clusters.remove(cluster_key);
+        }
+    }
+
+    for (cluster_key, display_name) in &eligibility_resolution.rename_display_name {
+        let Some(cluster) = clusters.get_mut(cluster_key) else {
+            continue;
+        };
+        for existing_name in &cluster.display_names {
+            cluster.aliases.insert(existing_name.clone());
+        }
+        cluster.display_names = vec![display_name.clone()];
+        cluster.display_name_priorities.clear();
+        record_display_name_priority(&mut cluster.display_name_priorities, display_name, u8::MAX);
+        record_preferred_display_name(cluster, display_name, u8::MAX);
+        cluster.aliases.insert(display_name.clone());
+    }
+
+    Ok(eligibility_resolution)
+}
+
+struct ClusterCities {
+    cities: Vec<City>,
+    aliases: Vec<AliasRecord>,
+    city_id_by_cluster: HashMap<String, CityId>,
+    station_key_to_city: HashMap<String, CityId>,
+}
+
+/// Records which cluster owns a city ID and fails if a second, different
+/// cluster key maps to the same ID (hash collision or slug/INSEE clash), so
+/// two cities are never merged silently. Manual-override IDs are exempt from
+/// manual-vs-manual comparisons because overrides may intentionally target
+/// the same city.
+fn register_city_id(
+    owners: &mut BTreeMap<String, (String, bool)>,
+    city_id: &CityId,
+    cluster_key: &str,
+    minted: bool,
+) -> Result<()> {
+    match owners.get(city_id.as_str()) {
+        Some((existing_key, existing_minted)) if existing_key != cluster_key => {
+            if *existing_minted || minted {
+                let (first, second) = if existing_key.as_str() <= cluster_key {
+                    (existing_key.as_str(), cluster_key)
+                } else {
+                    (cluster_key, existing_key.as_str())
+                };
+                bail!(
+                    "city id collision: cluster keys {first:?} and {second:?} both map to city id {}",
+                    city_id.as_str()
+                );
+            }
+        }
+        Some(_) => {}
+        None => {
+            owners.insert(
+                city_id.as_str().to_string(),
+                (cluster_key.to_string(), minted),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Builds cities and aliases from clusters, shared by both station normalizers.
+/// `mint_city_id` produces the ID for clusters without a manual override.
+fn build_cities_from_clusters(
+    clusters: &BTreeMap<String, CityCluster>,
+    mint_city_id: impl Fn(&str, &str, &CityCluster) -> String,
+) -> Result<ClusterCities> {
+    let mut cities = Vec::new();
+    let mut city_id_owners = BTreeMap::<String, (String, bool)>::new();
+    let mut city_id_by_cluster = HashMap::new();
+    let mut station_key_to_city = HashMap::new();
+    let mut aliases = Vec::new();
+    let mut alias_keys = HashSet::new();
+
+    for (cluster_key, cluster) in clusters {
+        let display_name = derive_city_display_name_for_cluster(cluster);
+        let slug = slugify(&display_name);
+        let city_id = if let Some(manual_city_id) = &cluster.manual_city_id {
+            manual_city_id.clone()
+        } else {
+            CityId::new(mint_city_id(cluster_key, &slug, cluster))
+                .context("failed to build stable city id")?
+        };
+        register_city_id(
+            &mut city_id_owners,
+            &city_id,
+            cluster_key,
+            cluster.manual_city_id.is_none(),
+        )?;
+        let location = derived_point(
+            cluster.lat_sum / cluster.count as f64,
+            cluster.lon_sum / cluster.count as f64,
+        );
+
+        let mut station_ids = cluster.station_ids.clone();
+        station_ids.sort();
+        station_ids.dedup();
+
+        let mut city_aliases = cluster
+            .aliases
+            .iter()
+            .filter(|alias| normalize_name(alias) != normalize_name(&display_name))
+            .cloned()
+            .collect::<Vec<_>>();
+        city_aliases.sort();
+
+        for alias in &city_aliases {
+            let alias_key = normalize_name(alias);
+            if alias_keys.insert((alias_key.clone(), city_id.clone())) {
+                aliases.push(AliasRecord {
+                    alias: alias_key,
+                    city_id: city_id.clone(),
+                });
+            }
+        }
+
+        if alias_keys.insert((normalize_name(&display_name), city_id.clone())) {
+            aliases.push(AliasRecord {
+                alias: normalize_name(&display_name),
+                city_id: city_id.clone(),
+            });
+        }
+
+        for station_key in &cluster.station_keys {
+            station_key_to_city.insert(station_key.clone(), city_id.clone());
+        }
+        city_id_by_cluster.insert(cluster_key.clone(), city_id.clone());
+        cities.push(City {
+            city_id,
+            slug,
+            display_name,
+            country_code: cluster.country_code.clone(),
+            location,
+            wikidata_qid: None,
+            population: None,
+            interest_score: None,
+            station_ids,
+            aliases: city_aliases,
+        });
+    }
+
+    cities.sort_by(|left, right| left.city_id.cmp(&right.city_id));
+    aliases.sort_by(|left, right| {
+        left.alias
+            .cmp(&right.alias)
+            .then_with(|| left.city_id.cmp(&right.city_id))
+    });
+
+    Ok(ClusterCities {
+        cities,
+        aliases,
+        city_id_by_cluster,
+        station_key_to_city,
+    })
+}
+
+/// Turns pending stations into final stations plus their mapping records.
+fn build_stations_from_pending(
+    pending_stations: Vec<PendingStation>,
+    city_id_by_cluster: &HashMap<String, CityId>,
+) -> Result<(Vec<Station>, StationMappingReport)> {
+    let mut station_mappings = Vec::<StationMappingRecord>::new();
+    let mut stations = pending_stations
+        .into_iter()
+        .map(|station| -> Result<Station> {
+            let city_id = city_id_by_cluster
+                .get(&station.cluster_key)
+                .with_context(|| {
+                    format!(
+                        "station {} (key {}) references cluster {:?} that did not resolve to a city",
+                        station.station_id.as_str(),
+                        station.station_key,
+                        station.cluster_key
+                    )
+                })?
+                .clone();
+            station_mappings.push(StationMappingRecord {
+                station_key: station.station_key.clone(),
+                station_id: station.station_id.clone(),
+                city_id: city_id.clone(),
+                city_cluster_key: station.cluster_key.clone(),
+                station_display_name: station.display_name.clone(),
+                mapping_strategy: station.mapping_strategy.clone(),
+                confidence: station.confidence,
+                matched_reference_id: station.matched_reference_id.clone(),
+                matched_reference_name: station.matched_reference_name.clone(),
+                override_id: station.override_id.clone(),
+                source_refs: station.source_refs.clone(),
+            });
+            Ok(Station {
+                station_id: station.station_id,
+                city_id,
+                display_name: station.display_name,
+                location: station.location,
+                rail_anchor_location: None,
+                station_kind: aetrain_domain::StationKind::MainlineRail,
+                station_scope: aetrain_domain::StationScope::CustomerStation,
+                station_complex_id: None,
+                wikidata_qid: None,
+                uic_code: station.uic_code,
+                aliases: Vec::new(),
+                operators: vec!["SNCF".to_string()],
+                networks: Vec::new(),
+                prominence: None,
+                source_refs: station.source_refs,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    stations.sort_by(|left, right| left.station_id.cmp(&right.station_id));
+    station_mappings.sort_by(|left, right| left.station_id.cmp(&right.station_id));
+    Ok((
+        stations,
+        StationMappingReport {
+            records: station_mappings,
+        },
+    ))
+}
+
 fn resolve_gtfs_basic_ineligible_clusters(
     clusters: &BTreeMap<String, CityCluster>,
     source_id: &str,
@@ -3086,10 +3070,10 @@ fn resolve_gtfs_basic_ineligible_clusters(
         .iter()
         .map(|(cluster_key, cluster)| {
             let display_name = derive_city_display_name(&cluster.display_names);
-            let location = GeoPoint {
-                lat: cluster.lat_sum / cluster.count as f64,
-                lon: cluster.lon_sum / cluster.count as f64,
-            };
+            let location = derived_point(
+                cluster.lat_sum / cluster.count as f64,
+                cluster.lon_sum / cluster.count as f64,
+            );
             let eligibility = if cluster.manual_city_id.is_some() {
                 CityEligibility::Eligible
             } else {
@@ -3750,8 +3734,10 @@ fn detect_duplicate_cities(
             for right_index in (left_index + 1)..group.len() {
                 let left = group[left_index];
                 let right = group[right_index];
+                // An unmeasurable distance is never within the duplicate threshold.
                 let distance_meters =
-                    haversine_meters(left.location, right.location).round() as u32;
+                    try_round_u32(haversine_meters(left.location, right.location))
+                        .unwrap_or(u32::MAX);
                 if distance_meters <= threshold_meters {
                     candidates.push(DuplicateCityCandidate {
                         left_city_id: left.city_id.clone(),
@@ -3781,11 +3767,21 @@ fn parse_gtfs_time(input: &str) -> Option<u32> {
     Some(hours * 3600 + minutes * 60 + seconds)
 }
 
-fn parse_lat_lon_pair(input: &str) -> Option<GeoPoint> {
+fn parse_lat_lon_pair(input: &str) -> Result<GeoPoint> {
     let mut parts = input.split(',');
-    let lat = parts.next()?.trim().parse::<f64>().ok()?;
-    let lon = parts.next()?.trim().parse::<f64>().ok()?;
-    Some(GeoPoint { lat, lon })
+    let lat = parts
+        .next()
+        .context("missing latitude")?
+        .trim()
+        .parse::<f64>()
+        .context("invalid latitude")?;
+    let lon = parts
+        .next()
+        .context("missing longitude")?
+        .trim()
+        .parse::<f64>()
+        .context("invalid longitude")?;
+    validate_lat_lon(lat, lon)
 }
 
 fn normalize_header(header: &str) -> String {
@@ -3852,6 +3848,13 @@ fn extract_digit_sequences(input: &str) -> Vec<String> {
     values
 }
 
+/// Coordinate in thousandths of a degree for fallback keys. Station locations are
+/// validated at ingestion, so the `None` branch is unreachable in practice.
+fn milli_degrees_key(degrees: f64) -> String {
+    try_round_i32(degrees * 1_000.0)
+        .map_or_else(|| "invalid".to_string(), |value| value.to_string())
+}
+
 fn fallback_cluster_key(station: &GtfsStationArea) -> String {
     let base = slugify(&station.display_name);
     if let Some(uic) = &station.uic_code {
@@ -3859,8 +3862,8 @@ fn fallback_cluster_key(station: &GtfsStationArea) -> String {
     } else {
         format!(
             "fallback-{base}-{}-{}",
-            (station.location.lat * 1_000.0).round() as i32,
-            (station.location.lon * 1_000.0).round() as i32
+            milli_degrees_key(station.location.lat()),
+            milli_degrees_key(station.location.lon())
         )
     }
 }
@@ -3899,30 +3902,11 @@ fn stable_city_id_with_country(
     format!("{slug}-{country_slug}-{}", stable_hash(cluster_key))
 }
 
-fn stable_hash(input: &str) -> String {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    input.hash(&mut hasher);
-    format!("{:08x}", (hasher.finish() & 0xffff_ffff) as u32)
-}
-
 fn non_empty(value: Option<&str>) -> Option<String> {
     value
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(ToString::to_string)
-}
-
-fn haversine_meters(left: GeoPoint, right: GeoPoint) -> f64 {
-    let earth_radius_m = 6_371_000.0_f64;
-    let lat1 = left.lat.to_radians();
-    let lat2 = right.lat.to_radians();
-    let delta_lat = (right.lat - left.lat).to_radians();
-    let delta_lon = (right.lon - left.lon).to_radians();
-
-    let a =
-        (delta_lat / 2.0).sin().powi(2) + lat1.cos() * lat2.cos() * (delta_lon / 2.0).sin().powi(2);
-    let c = 2.0 * a.sqrt().atan2((1.0 - a).sqrt());
-    earth_radius_m * c
 }
 
 fn is_supported_rail_route_type(route_type: i16) -> bool {
@@ -3985,11 +3969,53 @@ impl<T> Pipe for T {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_cluster(name: &str) -> CityCluster {
+        CityCluster {
+            code_insee: None,
+            country_code: "DE".to_string(),
+            manual_city_id: None,
+            station_keys: vec![format!("{name}-station")],
+            station_ids: Vec::new(),
+            display_names: vec![name.to_string()],
+            display_name_priorities: HashMap::new(),
+            preferred_display_name: None,
+            preferred_display_name_priority: 0,
+            aliases: Default::default(),
+            lat_sum: 50.0,
+            lon_sum: 8.0,
+            count: 1,
+        }
+    }
+
+    #[test]
+    fn city_id_collision_between_cluster_keys_is_an_error() {
+        let mut clusters = BTreeMap::new();
+        clusters.insert("key-b".to_string(), test_cluster("Bonn"));
+        clusters.insert("key-a".to_string(), test_cluster("Aachen"));
+        let error = build_cities_from_clusters(&clusters, |_, _, _| "same-id-de-00000000".into())
+            .err()
+            .expect("colliding ids must be rejected")
+            .to_string();
+        assert!(error.contains("\"key-a\""), "{error}");
+        assert!(error.contains("\"key-b\""), "{error}");
+        assert!(error.contains("same-id-de-00000000"), "{error}");
+    }
+
+    #[test]
+    fn distinct_cluster_keys_build_distinct_cities() {
+        let mut clusters = BTreeMap::new();
+        clusters.insert("key-a".to_string(), test_cluster("Aachen"));
+        clusters.insert("key-b".to_string(), test_cluster("Bonn"));
+        let built = build_cities_from_clusters(&clusters, |key, slug, cluster| {
+            stable_city_id_with_country(key, slug, &cluster.country_code, None)
+        })
+        .expect("distinct ids should build");
+        assert_eq!(built.cities.len(), 2);
+    }
+
     use crate::{ManualCityOverride, ManualOverrideRegistry};
-    use std::{
-        env, fs,
-        time::{SystemTime, UNIX_EPOCH},
-    };
+    use std::fs;
     use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
     #[test]
@@ -4038,10 +4064,7 @@ mod tests {
                 slug: "saint-denis".to_string(),
                 display_name: "Saint-Denis".to_string(),
                 country_code: "FR".to_string(),
-                location: GeoPoint {
-                    lat: 48.9362,
-                    lon: 2.3574,
-                },
+                location: crate::test_util::point(48.9362, 2.3574),
                 wikidata_qid: None,
                 population: None,
                 interest_score: None,
@@ -4053,10 +4076,7 @@ mod tests {
                 slug: "saint-denis".to_string(),
                 display_name: "Saint-Denis".to_string(),
                 country_code: "ZZ".to_string(),
-                location: GeoPoint {
-                    lat: 48.9450,
-                    lon: 2.3580,
-                },
+                location: crate::test_util::point(48.9450, 2.3580),
                 wikidata_qid: None,
                 population: None,
                 interest_score: None,
@@ -4081,10 +4101,7 @@ mod tests {
         let gtfs_stations = vec![GtfsStationArea {
             station_key: "StopArea:OCE8727100".to_string(),
             display_name: "Paris Nord".to_string(),
-            location: GeoPoint {
-                lat: 48.8809,
-                lon: 2.3553,
-            },
+            location: crate::test_util::point(48.8809, 2.3553),
             uic_code: Some("8727100".to_string()),
         }];
         let references = vec![ReferenceStation {
@@ -4092,10 +4109,7 @@ mod tests {
             display_name: "Paris Nord".to_string(),
             segment_drg: Some("A".to_string()),
             code_insee: Some("75056".to_string()),
-            location: GeoPoint {
-                lat: 48.8809,
-                lon: 2.3553,
-            },
+            location: crate::test_util::point(48.8809, 2.3553),
             uic_codes: vec!["8727100".to_string()],
         }];
         let overrides = ManualOverrideRegistry {
@@ -4148,19 +4162,13 @@ mod tests {
             GtfsStationArea {
                 station_key: "StopArea:OCE87213058".to_string(),
                 display_name: "Haguenau".to_string(),
-                location: GeoPoint {
-                    lat: 48.813486,
-                    lon: 7.782757,
-                },
+                location: crate::test_util::point(48.813486, 7.782757),
                 uic_code: Some("87213058".to_string()),
             },
             GtfsStationArea {
                 station_key: "StopArea:OCE87213603".to_string(),
                 display_name: "Marienthal".to_string(),
-                location: GeoPoint {
-                    lat: 48.781868,
-                    lon: 7.823352,
-                },
+                location: crate::test_util::point(48.781868, 7.823352),
                 uic_code: Some("87213603".to_string()),
             },
         ];
@@ -4170,10 +4178,7 @@ mod tests {
                 display_name: "Haguenau".to_string(),
                 segment_drg: Some("B".to_string()),
                 code_insee: Some("67180".to_string()),
-                location: GeoPoint {
-                    lat: 48.8134498,
-                    lon: 7.7827255,
-                },
+                location: crate::test_util::point(48.8134498, 7.7827255),
                 uic_codes: vec!["87213058".to_string()],
             },
             ReferenceStation {
@@ -4181,10 +4186,7 @@ mod tests {
                 display_name: "Marienthal".to_string(),
                 segment_drg: Some("C".to_string()),
                 code_insee: Some("67180".to_string()),
-                location: GeoPoint {
-                    lat: 48.781863,
-                    lon: 7.8231894,
-                },
+                location: crate::test_util::point(48.781863, 7.8231894),
                 uic_codes: vec!["87213603".to_string()],
             },
         ];
@@ -4252,6 +4254,106 @@ mod tests {
             error
                 .to_string()
                 .contains("override conflict for sncf-fr-gtfs:StopArea:OCE8727100")
+        );
+    }
+
+    #[test]
+    fn gtfs_stop_ingestion_counts_dropped_rows() {
+        let zip_path = write_test_gtfs_zip(
+            "aetrain-gtfs-drops-test.zip",
+            &[(
+                "stops.txt",
+                "stop_id,stop_name,stop_lat,stop_lon,location_type,parent_station\n\
+A,Paris Nord,48.8809,2.3553,1,\n\
+B,Bad Latitude,95.0,2.0,1,\n\
+C,Bad Longitude,48.0,181.0,1,\n\
+D,Bus 12,48.1,2.1,1,\n\
+A1,Paris Nord Quai,48.8810,2.3554,0,A\n\
+A,Paris Nord Again,48.9,2.4,1,\n",
+            )],
+        )
+        .expect("test GTFS zip should be created");
+
+        let (stations, stop_map, drops) = load_gtfs_stations(&zip_path).expect("stops should load");
+        assert_eq!(stations.len(), 1);
+        assert_eq!(stations[0].display_name, "Paris Nord");
+        assert_eq!(stop_map.get("A1").map(String::as_str), Some("A"));
+        assert_eq!(drops.invalid_coordinate_count, 2);
+        assert_eq!(drops.placeholder_station_name_count, 1);
+        assert_eq!(drops.duplicate_station_key_count, 2);
+        assert!(drops.duplicate_station_keys.contains("A"));
+
+        let _ = fs::remove_file(zip_path);
+    }
+
+    #[test]
+    fn parse_lat_lon_pair_rejects_out_of_range_values() {
+        assert!(parse_lat_lon_pair("48.85, 2.35").is_ok());
+        assert!(parse_lat_lon_pair("91.0,2.0").is_err());
+        assert!(parse_lat_lon_pair("48.0,200.0").is_err());
+        assert!(parse_lat_lon_pair("NaN,2.0").is_err());
+        assert!(parse_lat_lon_pair("48.0").is_err());
+    }
+
+    #[test]
+    fn gtfs_basic_build_is_deterministic() {
+        let entries: [(&str, &str); 4] = [
+            (
+                "stops.txt",
+                "stop_id,stop_name,stop_lat,stop_lon,location_type,parent_station\n\
+StopArea:PARISNORD,Paris Nord,48.8809,2.3553,1,\n\
+StopArea:PARISEST,Paris Est,48.8769,2.3591,1,\n\
+StopArea:LYONPD,Lyon Part Dieu,45.7600,4.8600,1,\n",
+            ),
+            ("routes.txt", "route_id,route_type\nR1,2\n"),
+            ("trips.txt", "route_id,trip_id\nR1,T1\n"),
+            (
+                "stop_times.txt",
+                "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n\
+T1,08:00:00,08:05:00,StopArea:PARISNORD,1\n\
+T1,08:10:00,08:15:00,StopArea:PARISEST,2\n\
+T1,10:00:00,10:05:00,StopArea:LYONPD,3\n",
+            ),
+        ];
+        let run = |name: &str| {
+            let zip_path = write_test_gtfs_zip(name, &entries).expect("zip should be created");
+            let output = build_gtfs_basic_dataset(
+                &zip_path,
+                "sncf-fr-gtfs",
+                "FR",
+                "test-version",
+                "2026-05-08T18:00:00Z",
+                Vec::new(),
+                &ManualOverrideRegistry::default(),
+            )
+            .expect("gtfs basic dataset should build");
+            let _ = fs::remove_file(zip_path);
+            serde_json::to_vec(&output).expect("output should serialize")
+        };
+        let first = run("aetrain-determinism-a.zip");
+        assert_eq!(first, run("aetrain-determinism-b.zip"));
+
+        // HashMap iteration order is randomised per process, so two builds in one
+        // process cannot expose an ordering leak. Comparing against a checked-in
+        // golden file does: a leak makes the output differ between CI runs.
+        // Regenerate with `UPDATE_GOLDEN=1 cargo test -p aetrain-normalize`.
+        let value: serde_json::Value =
+            serde_json::from_slice(&first).expect("output should be JSON");
+        let mut actual = serde_json::to_string_pretty(&value).expect("pretty JSON");
+        actual.push('\n');
+        let golden_path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/gtfs_basic_golden.json");
+        if std::env::var_os("UPDATE_GOLDEN").is_some() {
+            fs::create_dir_all(golden_path.parent().expect("parent")).expect("create dir");
+            fs::write(&golden_path, &actual).expect("write golden");
+        }
+        let expected = fs::read_to_string(&golden_path)
+            .expect("golden file missing; run with UPDATE_GOLDEN=1 to create it");
+        assert_eq!(
+            actual,
+            expected,
+            "GTFS-basic output differs from {}; if intentional, regenerate with UPDATE_GOLDEN=1",
+            golden_path.display()
         );
     }
 
@@ -4848,10 +4950,7 @@ T1,08:00:00,08:05:00,StopArea:GOLDAU,1\n",
 
     #[test]
     fn urban_parent_resolution_avoids_distant_generic_city_fallbacks() {
-        let child_location = GeoPoint {
-            lat: 52.1500,
-            lon: 8.6300,
-        };
+        let child_location = crate::test_util::point(52.1500, 8.6300);
         let cluster_details = vec![
             (
                 "child".to_string(),
@@ -4865,20 +4964,14 @@ T1,08:00:00,08:05:00,StopArea:GOLDAU,1\n",
             (
                 "generic-d".to_string(),
                 "D".to_string(),
-                GeoPoint {
-                    lat: 52.1505,
-                    lon: 8.6310,
-                },
+                crate::test_util::point(52.1505, 8.6310),
                 CityEligibility::Eligible,
                 25,
             ),
             (
                 "bielefeld".to_string(),
                 "Bielefeld".to_string(),
-                GeoPoint {
-                    lat: 52.0302,
-                    lon: 8.5325,
-                },
+                crate::test_util::point(52.0302, 8.5325),
                 CityEligibility::Eligible,
                 40,
             ),
@@ -4920,19 +5013,13 @@ T1,08:00:00,08:05:00,StopArea:GOLDAU,1\n",
             GtfsStationArea {
                 station_key: "s1".to_string(),
                 display_name: "Bad Gastein Bahnhof".to_string(),
-                location: GeoPoint {
-                    lat: 47.116,
-                    lon: 13.134,
-                },
+                location: crate::test_util::point(47.116, 13.134),
                 uic_code: None,
             },
             GtfsStationArea {
                 station_key: "s2".to_string(),
                 display_name: "Bad Hofgastein Bahnhof".to_string(),
-                location: GeoPoint {
-                    lat: 47.172,
-                    lon: 13.100,
-                },
+                location: crate::test_util::point(47.172, 13.100),
                 uic_code: None,
             },
         ];
@@ -4954,19 +5041,13 @@ T1,08:00:00,08:05:00,StopArea:GOLDAU,1\n",
             GtfsStationArea {
                 station_key: "s1".to_string(),
                 display_name: "S+U Westhafen (Berlin)".to_string(),
-                location: GeoPoint {
-                    lat: 52.5350,
-                    lon: 13.3440,
-                },
+                location: crate::test_util::point(52.5350, 13.3440),
                 uic_code: None,
             },
             GtfsStationArea {
                 station_key: "s2".to_string(),
                 display_name: "S+U Gesundbrunnen Bhf (Berlin)".to_string(),
-                location: GeoPoint {
-                    lat: 52.5493,
-                    lon: 13.3884,
-                },
+                location: crate::test_util::point(52.5493, 13.3884),
                 uic_code: None,
             },
         ];
@@ -5462,25 +5543,13 @@ ref-lyon-part-dieu,Lyon Part Dieu,\"45.7604,4.8599\",69123,8772319\n",
     #[test]
     fn rejects_impossible_direct_edge_speeds() {
         assert!(direct_edge_speed_is_physically_impossible(
-            GeoPoint {
-                lat: 47.0,
-                lon: 2.0,
-            },
-            GeoPoint {
-                lat: 48.0,
-                lon: 2.0,
-            },
+            crate::test_util::point(47.0, 2.0),
+            crate::test_util::point(48.0, 2.0),
             10,
         ));
         assert!(!direct_edge_speed_is_physically_impossible(
-            GeoPoint {
-                lat: 47.0,
-                lon: 2.0,
-            },
-            GeoPoint {
-                lat: 47.1,
-                lon: 2.0,
-            },
+            crate::test_util::point(47.0, 2.0),
+            crate::test_util::point(47.1, 2.0),
             10,
         ));
     }
@@ -5496,11 +5565,7 @@ ref-lyon-part-dieu,Lyon Part Dieu,\"45.7604,4.8599\",69123,8772319\n",
         file_name: &str,
         entries: &[(&str, &str)],
     ) -> Result<std::path::PathBuf> {
-        let timestamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("current time should be after epoch")
-            .as_nanos();
-        let path = env::temp_dir().join(format!("{timestamp}-{file_name}"));
+        let path = crate::test_util::unique_temp_path(file_name);
         let file = fs::File::create(&path)
             .with_context(|| format!("failed to create {}", path.display()))?;
         let mut writer = ZipWriter::new(file);
@@ -5520,11 +5585,7 @@ ref-lyon-part-dieu,Lyon Part Dieu,\"45.7604,4.8599\",69123,8772319\n",
     }
 
     fn write_text_file(file_name: &str, contents: &str) -> Result<std::path::PathBuf> {
-        let timestamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("current time should be after epoch")
-            .as_nanos();
-        let path = env::temp_dir().join(format!("{timestamp}-{file_name}"));
+        let path = crate::test_util::unique_temp_path(file_name);
         fs::write(&path, contents)
             .with_context(|| format!("failed to write {}", path.display()))?;
         Ok(path)

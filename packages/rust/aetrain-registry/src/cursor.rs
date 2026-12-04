@@ -43,17 +43,11 @@ pub fn save_cursor(path: &Path, cursor: &RegistrySourceCursor) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{
-        path::PathBuf,
-        time::{SystemTime, UNIX_EPOCH},
-    };
+    use std::path::PathBuf;
 
     fn temp_path(label: &str) -> PathBuf {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock should be after epoch")
-            .as_nanos();
-        std::env::temp_dir().join(format!("aetrain-registry-cursor-{label}-{nanos}.json"))
+        crate::test_util::unique_temp_path(&format!("aetrain-registry-cursor-{label}"))
+            .with_extension("json")
     }
 
     #[test]

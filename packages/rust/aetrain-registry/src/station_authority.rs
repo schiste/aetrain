@@ -207,7 +207,7 @@ fn sorted_unique(values: &[String]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aetrain_domain::{CityId, GeoPoint, SourceRef, StationId};
+    use aetrain_domain::{CityId, SourceRef, StationId};
 
     #[test]
     fn builds_authority_refs_and_invalid_qid_evidence() {
@@ -215,7 +215,7 @@ mod tests {
             station_id: StationId::new("station-uic-87271007").expect("valid station id"),
             city_id: CityId::new("paris-fr").expect("valid city id"),
             display_name: "Paris Gare de Lyon".to_string(),
-            location: GeoPoint { lat: 0.0, lon: 0.0 },
+            location: crate::test_util::point(0.0, 0.0),
             rail_anchor_location: None,
             station_kind: StationKind::MainlineRail,
             station_scope: StationScope::CustomerStation,

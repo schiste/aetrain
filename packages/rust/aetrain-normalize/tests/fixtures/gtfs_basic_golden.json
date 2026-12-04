@@ -1,0 +1,335 @@
+{
+  "aliases": [
+    {
+      "alias": "lyon part dieu",
+      "city_id": "lyon-part-dieu-zz-cde67bde"
+    },
+    {
+      "alias": "paris",
+      "city_id": "paris-zz-1709ca4f"
+    },
+    {
+      "alias": "paris est",
+      "city_id": "paris-zz-1709ca4f"
+    },
+    {
+      "alias": "paris nord",
+      "city_id": "paris-zz-1709ca4f"
+    }
+  ],
+  "cities": [
+    {
+      "aliases": [],
+      "city_id": "lyon-part-dieu-zz-cde67bde",
+      "country_code": "FR",
+      "display_name": "Lyon Part Dieu",
+      "interest_score": null,
+      "location": {
+        "lat": 45.76,
+        "lon": 4.86
+      },
+      "population": null,
+      "slug": "lyon-part-dieu",
+      "station_ids": [
+        "station-sncf-fr-gtfs-19441286"
+      ],
+      "wikidata_qid": null
+    },
+    {
+      "aliases": [
+        "Paris Est",
+        "Paris Nord"
+      ],
+      "city_id": "paris-zz-1709ca4f",
+      "country_code": "FR",
+      "display_name": "Paris",
+      "interest_score": null,
+      "location": {
+        "lat": 48.8789,
+        "lon": 2.3572
+      },
+      "population": null,
+      "slug": "paris",
+      "station_ids": [
+        "station-sncf-fr-gtfs-04584ddf",
+        "station-sncf-fr-gtfs-7984fac1"
+      ],
+      "wikidata_qid": null
+    }
+  ],
+  "duplicates": {
+    "candidates": [],
+    "generated_at": "2026-05-08T18:00:00Z",
+    "threshold_meters": 25000
+  },
+  "edge_geometries": {
+    "geometries": [
+      {
+        "from_city_id": "paris-zz-1709ca4f",
+        "points": [
+          {
+            "lat_e5": 4887690,
+            "lon_e5": 235910
+          },
+          {
+            "lat_e5": 4576000,
+            "lon_e5": 486000
+          }
+        ],
+        "provenance": [
+          "sncf-fr-gtfs:R1"
+        ],
+        "source": "straight_line_fallback",
+        "to_city_id": "lyon-part-dieu-zz-cde67bde"
+      }
+    ]
+  },
+  "edges": [
+    {
+      "change_count_estimate": 0,
+      "duration_min": 105,
+      "from_city_id": "paris-zz-1709ca4f",
+      "provenance": [
+        "sncf-fr-gtfs:R1"
+      ],
+      "service_class": "regional",
+      "service_kind": "rail",
+      "source_confidence": 60,
+      "to_city_id": "lyon-part-dieu-zz-cde67bde"
+    }
+  ],
+  "issues": [],
+  "meta": {
+    "attribution_path": "attribution.json",
+    "dataset_version": "test-version",
+    "generated_at": "2026-05-08T18:00:00Z",
+    "schema_version": 1,
+    "source_snapshots": []
+  },
+  "rejected_city_candidates": {
+    "records": []
+  },
+  "services": {
+    "patterns": [
+      {
+        "direct_journey_pair_count": 2,
+        "first_service_date": null,
+        "headsigns": [],
+        "last_service_date": null,
+        "mapped_city_count": 2,
+        "mode": "rail",
+        "pattern_id": "service-sncf-fr-gtfs-a93a158b",
+        "replacement_bus": false,
+        "route_id": "R1",
+        "route_type": 2,
+        "sample_trip_ids": [
+          "T1"
+        ],
+        "service_date_count": 0,
+        "service_ids": [],
+        "source_id": "sncf-fr-gtfs",
+        "stop_count": 3,
+        "stops": [
+          {
+            "arrival_seconds": 28800,
+            "city_id": "paris-zz-1709ca4f",
+            "departure_seconds": 29100,
+            "display_name": "Paris Nord",
+            "lat_e5": 4888090,
+            "lon_e5": 235530,
+            "source_stop_id": "StopArea:PARISNORD",
+            "station_id": "station-sncf-fr-gtfs-04584ddf",
+            "station_key": "StopArea:PARISNORD",
+            "stop_index": 0,
+            "stop_sequence": 1
+          },
+          {
+            "arrival_seconds": 29400,
+            "city_id": "paris-zz-1709ca4f",
+            "departure_seconds": 29700,
+            "display_name": "Paris Est",
+            "lat_e5": 4887690,
+            "lon_e5": 235910,
+            "source_stop_id": "StopArea:PARISEST",
+            "station_id": "station-sncf-fr-gtfs-7984fac1",
+            "station_key": "StopArea:PARISEST",
+            "stop_index": 1,
+            "stop_sequence": 2
+          },
+          {
+            "arrival_seconds": 36000,
+            "city_id": "lyon-part-dieu-zz-cde67bde",
+            "departure_seconds": 36300,
+            "display_name": "Lyon Part Dieu",
+            "lat_e5": 4576000,
+            "lon_e5": 486000,
+            "source_stop_id": "StopArea:LYONPD",
+            "station_id": "station-sncf-fr-gtfs-19441286",
+            "station_key": "StopArea:LYONPD",
+            "stop_index": 2,
+            "stop_sequence": 3
+          }
+        ],
+        "trip_count": 1
+      }
+    ],
+    "schema_version": 1
+  },
+  "station_mappings": {
+    "records": [
+      {
+        "city_cluster_key": "gtfs-basic-fr-paris-0",
+        "city_id": "paris-zz-1709ca4f",
+        "confidence": 60,
+        "mapping_strategy": "gtfs_stem_cluster",
+        "matched_reference_id": null,
+        "matched_reference_name": null,
+        "override_id": null,
+        "source_refs": [
+          {
+            "raw_id": "StopArea:PARISNORD",
+            "source_id": "sncf-fr-gtfs"
+          }
+        ],
+        "station_display_name": "Paris Nord",
+        "station_id": "station-sncf-fr-gtfs-04584ddf",
+        "station_key": "StopArea:PARISNORD"
+      },
+      {
+        "city_cluster_key": "gtfs-basic-fr-lyon-part-dieu-0",
+        "city_id": "lyon-part-dieu-zz-cde67bde",
+        "confidence": 60,
+        "mapping_strategy": "gtfs_stem_cluster",
+        "matched_reference_id": null,
+        "matched_reference_name": null,
+        "override_id": null,
+        "source_refs": [
+          {
+            "raw_id": "StopArea:LYONPD",
+            "source_id": "sncf-fr-gtfs"
+          }
+        ],
+        "station_display_name": "Lyon Part Dieu",
+        "station_id": "station-sncf-fr-gtfs-19441286",
+        "station_key": "StopArea:LYONPD"
+      },
+      {
+        "city_cluster_key": "gtfs-basic-fr-paris-0",
+        "city_id": "paris-zz-1709ca4f",
+        "confidence": 60,
+        "mapping_strategy": "gtfs_stem_cluster",
+        "matched_reference_id": null,
+        "matched_reference_name": null,
+        "override_id": null,
+        "source_refs": [
+          {
+            "raw_id": "StopArea:PARISEST",
+            "source_id": "sncf-fr-gtfs"
+          }
+        ],
+        "station_display_name": "Paris Est",
+        "station_id": "station-sncf-fr-gtfs-7984fac1",
+        "station_key": "StopArea:PARISEST"
+      }
+    ]
+  },
+  "stations": [
+    {
+      "aliases": [],
+      "city_id": "paris-zz-1709ca4f",
+      "display_name": "Paris Nord",
+      "location": {
+        "lat": 48.8809,
+        "lon": 2.3553
+      },
+      "networks": [],
+      "operators": [
+        "SNCF"
+      ],
+      "prominence": null,
+      "rail_anchor_location": null,
+      "source_refs": [
+        {
+          "raw_id": "StopArea:PARISNORD",
+          "source_id": "sncf-fr-gtfs"
+        }
+      ],
+      "station_complex_id": null,
+      "station_id": "station-sncf-fr-gtfs-04584ddf",
+      "station_kind": "mainline_rail",
+      "station_scope": "customer_station",
+      "uic_code": null,
+      "wikidata_qid": null
+    },
+    {
+      "aliases": [],
+      "city_id": "lyon-part-dieu-zz-cde67bde",
+      "display_name": "Lyon Part Dieu",
+      "location": {
+        "lat": 45.76,
+        "lon": 4.86
+      },
+      "networks": [],
+      "operators": [
+        "SNCF"
+      ],
+      "prominence": null,
+      "rail_anchor_location": null,
+      "source_refs": [
+        {
+          "raw_id": "StopArea:LYONPD",
+          "source_id": "sncf-fr-gtfs"
+        }
+      ],
+      "station_complex_id": null,
+      "station_id": "station-sncf-fr-gtfs-19441286",
+      "station_kind": "mainline_rail",
+      "station_scope": "customer_station",
+      "uic_code": null,
+      "wikidata_qid": null
+    },
+    {
+      "aliases": [],
+      "city_id": "paris-zz-1709ca4f",
+      "display_name": "Paris Est",
+      "location": {
+        "lat": 48.8769,
+        "lon": 2.3591
+      },
+      "networks": [],
+      "operators": [
+        "SNCF"
+      ],
+      "prominence": null,
+      "rail_anchor_location": null,
+      "source_refs": [
+        {
+          "raw_id": "StopArea:PARISEST",
+          "source_id": "sncf-fr-gtfs"
+        }
+      ],
+      "station_complex_id": null,
+      "station_id": "station-sncf-fr-gtfs-7984fac1",
+      "station_kind": "mainline_rail",
+      "station_scope": "customer_station",
+      "uic_code": null,
+      "wikidata_qid": null
+    }
+  ],
+  "summary": {
+    "city_count": 2,
+    "duplicate_count": 0,
+    "edge_count": 1,
+    "gtfs_station_count": 3,
+    "gtfs_stop_drops": {
+      "duplicate_station_key_count": 0,
+      "duplicate_station_keys": [],
+      "invalid_coordinate_count": 0,
+      "placeholder_station_name_count": 0
+    },
+    "issue_count": 0,
+    "replacement_bus_pattern_count": 0,
+    "service_pattern_count": 1,
+    "station_count": 3
+  }
+}

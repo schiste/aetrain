@@ -68,6 +68,11 @@ pub struct SourceDefinition {
     pub include_service_classes: Vec<ServiceClass>,
     #[serde(default)]
     pub notes: Option<String>,
+    /// Optional pinned SHA-256 (64 hex digits) of the downloaded file. When set, a
+    /// mismatch after download is a hard error. Required for every active source
+    /// when fetching in locked mode.
+    #[serde(default)]
+    pub sha256: Option<String>,
 }
 
 impl SourceDefinition {
@@ -482,6 +487,7 @@ mod tests {
                 ServiceClass::Ferry,
             ],
             notes: Some("Fastest-travel-time only".to_string()),
+            sha256: None,
         };
 
         assert!(source.is_stage_one_compatible());
@@ -507,6 +513,7 @@ mod tests {
             role: None,
             include_service_classes: vec![ServiceClass::Regional],
             notes: None,
+            sha256: None,
         };
 
         assert_eq!(source.resolved_file_name(), "from-manifest.zip");
@@ -533,6 +540,7 @@ mod tests {
             role: Some("enrichment".to_string()),
             include_service_classes: Vec::new(),
             notes: None,
+            sha256: None,
         };
 
         assert!(source.is_stage_one_compatible());
@@ -558,6 +566,7 @@ mod tests {
             role: Some("schedule".to_string()),
             include_service_classes: vec![ServiceClass::Regional],
             notes: None,
+            sha256: None,
         };
 
         assert_eq!(

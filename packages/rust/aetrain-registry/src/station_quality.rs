@@ -128,14 +128,14 @@ pub fn audit_station_quality(
                 ));
             }
 
-            if let Some(station_complex_id) = station.station_complex_id.as_deref() {
-                if !complex_ids.contains(station_complex_id) {
-                    flags.push(flag(
-                        StationQualityFlagKind::EmptyStationComplex,
-                        StationQualitySeverity::Warning,
-                        format!("station references unresolved complex {station_complex_id}"),
-                    ));
-                }
+            if let Some(station_complex_id) = station.station_complex_id.as_deref()
+                && !complex_ids.contains(station_complex_id)
+            {
+                flags.push(flag(
+                    StationQualityFlagKind::EmptyStationComplex,
+                    StationQualitySeverity::Warning,
+                    format!("station references unresolved complex {station_complex_id}"),
+                ));
             }
 
             if flags.is_empty() {
@@ -204,7 +204,7 @@ fn flag(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aetrain_domain::{CityId, GeoPoint, StationId, StationKind, StationScope};
+    use aetrain_domain::{CityId, StationId, StationKind, StationScope};
 
     #[test]
     fn duplicate_station_qids_are_quality_errors() {
@@ -214,7 +214,7 @@ mod tests {
             slug: "paris".to_string(),
             display_name: "Paris".to_string(),
             country_code: "FR".to_string(),
-            location: GeoPoint { lat: 0.0, lon: 0.0 },
+            location: crate::test_util::point(0.0, 0.0),
             wikidata_qid: None,
             population: None,
             interest_score: None,
@@ -247,7 +247,7 @@ mod tests {
             station_id: StationId::new(id).expect("valid station id"),
             city_id: city_id.clone(),
             display_name: id.to_string(),
-            location: GeoPoint { lat: 0.0, lon: 0.0 },
+            location: crate::test_util::point(0.0, 0.0),
             rail_anchor_location: None,
             station_kind: StationKind::MainlineRail,
             station_scope: StationScope::CustomerStation,

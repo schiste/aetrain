@@ -89,3 +89,58 @@ stores both:
 
 That makes change detection and audit trails explicit when a catalog rotates
 resource URLs over time.
+
+## Upstream pinning and the lock file
+
+Each `[[source]]` may declare an optional `sha256` field: the lowercase hex
+SHA-256 (64 digits) of the file the source is expected to download.
+
+```toml
+[[source]]
+id = "sncf-fr-gtfs"
+url = "https://example.org/gtfs.zip"
+sha256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+```
+
+- When `sha256` is present, a mismatch after download is a hard error that
+  names the source; the bad file is discarded and never enters the cache. A
+  cached copy whose recorded digest differs from the pin is re-downloaded and
+  re-verified rather than reused.
+- `data/manifests/sources.lock.toml` records `source_id`, `url` (the resolved
+  download URL), `sha256`, `fetched_at`, `etag` and `last_modified` for every
+  source after each successful fetch. It is refreshed automatically when the
+  `data/manifests` directory exists relative to the working directory; commit
+  it so changes to upstream data show up in review.
+- Locked mode (`FetchOptions { locked: true, .. }`, exposed by
+  `fetch_sources_with_options`) errors before any network access if an active
+  source has no `sha256`, then verifies every fetched file against both the
+  pin and the lock file. It never rewrites the lock file. Intended for CI and
+  release builds. CLI usage:
+
+  ```sh
+  cargo run -p aetrain-pipeline -- fetch --locked   # also: run --locked
+  cargo run -p aetrain-pipeline -- build --locked
+  ```
+
+  With `fetch`/`run`, `--locked` calls `fetch_sources_with_options` with
+  `locked: true`. With `build` (which reuses the cache without network
+  access), `--locked` re-hashes each cached file and checks it against the
+  manifest `sha256` pin and the `sources.lock.toml` next to the manifest
+  (`verify_cached_sources`), failing on any mismatch or unpinned source.
+- Downloads are capped (`FetchOptions::max_download_bytes`, default 4 GiB),
+  retried up to 3 attempts with exponential backoff (2s, 4s) on transient
+  errors (connection failures, timeouts, HTTP 5xx/408/429, truncated bodies),
+  and bounded by a 2 hour per-request timeout. Client errors (4xx), payload
+  validation failures, size-cap violations and hash mismatches are never
+  retried.
+
+## Ingestion drop accounting
+
+GTFS and station-reference ingestion skip rows that cannot be used. The skips
+are counted and reported (build counters and the `ingest_drop_report` section
+of the quality report): `gtfs_invalid_coordinate_row_count`,
+`station_reference_invalid_coordinate_count`,
+`gtfs_placeholder_station_name_count` and `gtfs_duplicate_station_key_count`
+(first occurrence wins; includes ordinary child stops that share a parent
+station). Coordinates must be finite with latitude in [-90, 90] and longitude
+in [-180, 180].

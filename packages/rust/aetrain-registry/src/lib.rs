@@ -22,6 +22,8 @@ mod station_complex;
 mod station_match;
 mod station_quality;
 mod station_rail_anchor;
+#[cfg(test)]
+mod test_util;
 mod wikidata;
 mod wikidata_station;
 
@@ -43,7 +45,9 @@ pub use country_inference::{
 pub use cursor::{
     RegistryCursorMode, RegistrySourceCursor, RegistrySourceCursorState, load_cursor, save_cursor,
 };
-pub use fr_authority::{FranceAuthorityBuildSummary, build_france_authority_registry};
+pub use fr_authority::{
+    FranceAuthorityBuildInputs, FranceAuthorityBuildSummary, build_france_authority_registry,
+};
 pub use incremental::{IncrementalPlan, build_incremental_plan};
 pub use insee::InseeCommuneObservation;
 pub use manifest::{
