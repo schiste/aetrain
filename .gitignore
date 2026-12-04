@@ -28,7 +28,6 @@ node_modules/
 .venv/
 __pycache__/
 *.pyc
-Cargo.lock
 
 # --- Build output -------------------------------------------------------------
 dist/
@@ -48,3 +47,6 @@ data/cache/
 data/build/
 .playwright-mcp/
 output/playwright/
+
+# --- Local tool state -----------------------------------------------------------
+.aethyme/

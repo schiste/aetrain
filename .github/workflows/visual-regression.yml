@@ -6,6 +6,10 @@ name: Visual Regression
 # rendering stays stable; baselines committed in
 # apps/web/e2e/visual-regression.spec.ts-snapshots/ are platform-suffixed
 # and must be regenerated on the same OS.
+#
+# To regenerate baselines, run this workflow manually with
+# `update_snapshots` set to true. The regenerated snapshots are uploaded as
+# the `linux-snapshots` artifact (the job does not fail in that mode).
 
 on:
   push:
@@ -14,6 +18,12 @@ on:
     paths:
       - "apps/web/**"
       - ".github/workflows/visual-regression.yml"
+  workflow_dispatch:
+    inputs:
+      update_snapshots:
+        description: "Regenerate visual-regression baselines and upload them as an artifact"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -26,13 +36,14 @@ jobs:
   visual:
     name: Visual regression (Playwright snapshots)
     runs-on: ubuntu-22.04
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: apps/web
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
           cache: npm
@@ -54,7 +65,7 @@ jobs:
 
       - name: Cache Playwright browsers
         id: pw-cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('apps/web/package-lock.json') }}
@@ -68,11 +79,28 @@ jobs:
         run: npx playwright install-deps chromium
 
       - name: Playwright (visual regression only)
+        if: ${{ !inputs.update_snapshots }}
         run: npx playwright test e2e/visual-regression.spec.ts
+
+      - name: Playwright (regenerate snapshots)
+        if: ${{ inputs.update_snapshots == true }}
+        # Snapshot regeneration is a maintenance action: do not fail the job
+        # on the pixel diffs it is meant to overwrite.
+        continue-on-error: true
+        run: npx playwright test e2e/visual-regression.spec.ts --update-snapshots
+
+      - name: Upload regenerated snapshots
+        if: ${{ inputs.update_snapshots == true }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: linux-snapshots
+          path: apps/web/e2e/visual-regression.spec.ts-snapshots/
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Upload Playwright report on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: visual-regression-report
           path: |

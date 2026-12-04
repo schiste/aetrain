@@ -12,7 +12,7 @@
 #   - .github/workflows/visual-regression.yml (before the web build)
 #
 # Steps:
-#   1. Ensure wasm-pack is on PATH (install precompiled binary if missing).
+#   1. Ensure wasm-pack is on PATH (cargo install pinned WASM_PACK_VERSION if missing).
 #   2. Ensure the wasm32-unknown-unknown rustup target is installed.
 #   3. Build the wasm crate (release) so apps/web can import the pkg/.
 #
@@ -69,13 +69,18 @@ fi
 # build-time env var, but that hand-off has proven unreliable for this
 # project, so we bootstrap rustup ourselves if it isn't on PATH. GitHub-hosted
 # runners and dev boxes already have rustup, so this branch is a no-op there.
+# The toolchain is NOT hard-coded here: the bootstrap uses `--default-toolchain
+# none` and rustup then resolves the channel (and components) from
+# rust-toolchain.toml at the repo root, which is the cwd from here on. This
+# keeps the wasm build on the same compiler as the rest of the workspace.
 if ! command -v rustup >/dev/null 2>&1; then
-  log "rustup not found — installing toolchain via rustup.rs (--profile minimal)"
-  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-    | sh -s -- -y --default-toolchain stable --profile minimal --no-modify-path
+  log "rustup not found — installing rustup via rustup.rs (--profile minimal, no default toolchain)"
+  curl --proto '=https' --tlsv1.2 -sSf --fail https://sh.rustup.rs \
+    | sh -s -- -y --default-toolchain none --profile minimal --no-modify-path
   export PATH="${HOME}/.cargo/bin:${PATH}"
   log "rustup installed: $(command -v rustup)"
 fi
+log "active toolchain (from rust-toolchain.toml): $(rustup show active-toolchain 2>/dev/null || echo '<unresolved>')"
 
 # `rustup target add` is idempotent — it prints "already installed" and exits 0
 # when the target is present, so we can call it unconditionally.
@@ -83,19 +88,29 @@ log "ensuring wasm32-unknown-unknown rustup target is installed"
 rustup target add wasm32-unknown-unknown >/dev/null
 
 # ---- 2. wasm-pack -----------------------------------------------------------
-# Must run after rustup is on PATH: the precompiled wasm-pack installer
-# (wasm-pack-init) refuses to run without a detectable Rust installation.
-if command -v wasm-pack >/dev/null 2>&1; then
-  log "wasm-pack already installed: $(command -v wasm-pack)"
-else
-  log "wasm-pack not found on PATH — installing precompiled binary"
-  # The official installer drops the binary under ~/.cargo/bin when CARGO_HOME
-  # is unset, which matches both rustup's default and CF Pages' build image.
-  curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
+# Pinned to an explicit version so CI and the Cloudflare Pages build produce
+# the same output regardless of when they run. The default matches the version
+# used on dev machines; override with WASM_PACK_VERSION=x.y.z when upgrading.
+# We build it with `cargo install --locked` rather than the rustwasm.github.io
+# init.sh installer: that script always fetches the latest release and has no
+# version argument, so it cannot be pinned. The trade-off is a source build on
+# a cold cache (a few minutes), which is acceptable for a once-per-runner step.
+WASM_PACK_VERSION="${WASM_PACK_VERSION:-0.15.0}"
+installed_pack_version() { wasm-pack --version 2>/dev/null | awk '{print $2}'; }
 
-  # Make sure the freshly-installed binary is reachable for the rest of this
-  # script. We don't permanently mutate PATH — the installer's location is the
-  # same one rustup advertises, so subsequent shells pick it up naturally.
+if command -v wasm-pack >/dev/null 2>&1; then
+  current="$(installed_pack_version)"
+  if [ "${current}" = "${WASM_PACK_VERSION}" ]; then
+    log "wasm-pack ${current} already installed: $(command -v wasm-pack)"
+  else
+    log "WARNING: wasm-pack ${current:-<unknown>} on PATH, expected ${WASM_PACK_VERSION}; using the PATH binary"
+  fi
+else
+  log "wasm-pack not found on PATH — cargo install wasm-pack@${WASM_PACK_VERSION} (--locked)"
+  cargo install wasm-pack --locked --version "${WASM_PACK_VERSION}"
+
+  # cargo install drops the binary in ~/.cargo/bin (CARGO_HOME default), which
+  # is the same location rustup advertises, so subsequent steps pick it up.
   if [ -x "${HOME}/.cargo/bin/wasm-pack" ]; then
     export PATH="${HOME}/.cargo/bin:${PATH}"
   fi
@@ -104,7 +119,7 @@ else
     log "ERROR: wasm-pack install did not produce a usable binary"
     exit 1
   fi
-  log "wasm-pack installed: $(command -v wasm-pack)"
+  log "wasm-pack installed: $(command -v wasm-pack) ($(installed_pack_version))"
 fi
 
 # ---- 3. wasm-pack build -----------------------------------------------------

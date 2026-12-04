@@ -60,9 +60,12 @@ appointed representative at an online or offline event.
 ## Enforcement
 
 Instances of abusive, harassing, or otherwise unacceptable behavior may be
-reported to the community leaders responsible for enforcement by contacting the
-repository owner privately through their published GitHub profile contact
-details. All complaints will be reviewed and investigated promptly and fairly.
+reported to the community leaders responsible for enforcement through GitHub
+Security Advisories at https://github.com/schiste/aetrain/security/advisories/new
+(private report). Do not describe the conduct in a public issue. If you prefer
+not to use the advisory form, open a minimal public issue asking for a private
+contact channel, without including any details of the incident. All complaints
+will be reviewed and investigated promptly and fairly.
 
 All community leaders are obligated to respect the privacy and security of the
 reporter of any incident.

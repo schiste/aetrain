@@ -21,17 +21,18 @@ jobs:
   rust:
     name: Rust workspace (cargo test)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Cache cargo registry and target/
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: cargo-${{ runner.os }}-${{ hashFiles('**/Cargo.toml', 'rust-toolchain.toml') }}
+          key: cargo-${{ runner.os }}-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
           restore-keys: |
             cargo-${{ runner.os }}-
 
@@ -43,22 +44,52 @@ jobs:
       - name: cargo fmt --check
         run: cargo fmt --all -- --check
 
-      - name: cargo clippy (warn-only for now)
-        run: cargo clippy --workspace --all-targets
+      - name: cargo clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: cargo test
         run: cargo test --workspace
 
+  audit:
+    name: Dependency audit (cargo audit, npm audit)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked --version 0.23.0
+
+      - name: cargo audit
+        run: cargo audit
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+
+      - name: Install web dependencies
+        working-directory: apps/web
+        run: npm ci
+
+      - name: npm audit (production dependencies, high and above)
+        working-directory: apps/web
+        run: npm audit --omit=dev --audit-level=high
+
   web-static:
     name: Web (typecheck, unit tests, build)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: apps/web
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
           cache: npm
@@ -89,21 +120,23 @@ jobs:
       - name: Bundle size budget (initial JS gzipped <= 80 KB)
         run: |
           set -euo pipefail
-          INITIAL_JS=$(ls dist/assets/index-*.js | head -n 1)
-          if [ -z "$INITIAL_JS" ]; then
-            echo "::error::Could not locate initial JS bundle in dist/assets/"
+          shopt -s nullglob
+          files=(dist/assets/index-*.js)
+          if [ "${#files[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly one initial JS bundle matching dist/assets/index-*.js, found ${#files[@]}"
             exit 1
           fi
+          INITIAL_JS="${files[0]}"
           GZ_BYTES=$(gzip -c "$INITIAL_JS" | wc -c | tr -d ' ')
           BUDGET_BYTES=$((80 * 1024))
-          echo "Initial JS gzipped: ${GZ_BYTES} bytes (budget ${BUDGET_BYTES})"
+          echo "Initial JS (${INITIAL_JS}) gzipped: ${GZ_BYTES} bytes (budget ${BUDGET_BYTES})"
           if [ "$GZ_BYTES" -gt "$BUDGET_BYTES" ]; then
             echo "::error::Initial JS gzipped (${GZ_BYTES} B) exceeds budget (${BUDGET_BYTES} B). See docs/architecture/performance-budgets.md."
             exit 1
           fi
 
       - name: Upload dist artifacts (for downstream e2e job)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: web-dist
           path: apps/web/dist
@@ -112,6 +145,7 @@ jobs:
   web-e2e:
     name: Web (Playwright smoke)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     needs: web-static
     defaults:
       run:
@@ -121,9 +155,9 @@ jobs:
       matrix:
         project: [desktop-chromium, mobile-chromium]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
           cache: npm
@@ -133,14 +167,14 @@ jobs:
         run: npm ci
 
       - name: Restore prebuilt dist
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: web-dist
           path: apps/web/dist
 
       - name: Cache Playwright browsers
         id: pw-cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('apps/web/package-lock.json') }}
@@ -162,7 +196,7 @@ jobs:
 
       - name: Upload Playwright report on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: playwright-report-${{ matrix.project }}
           path: |

@@ -4,18 +4,15 @@
 
 Please do not report security issues in public GitHub issues or discussions.
 
-For the canonical GitHub repository, use GitHub's private vulnerability
-reporting flow:
+Report vulnerabilities privately through GitHub Security Advisories:
 
-1. Open the repository's `Security` tab.
-2. Choose `Report a vulnerability`.
-3. Include reproduction steps, impact, and any suggested mitigation.
+https://github.com/schiste/aetrain/security/advisories/new
 
-If private reporting is not yet enabled on the repository you found, do not
-open a public issue. Contact the maintainer privately before disclosure.
+Include reproduction steps, impact, and any suggested mitigation. Do not open
+public issues for vulnerabilities.
 
-We will acknowledge new reports as soon as practical and aim to follow up with
-triage status, impact assessment, and any remediation timeline once confirmed.
+We aim to acknowledge new reports within 7 days and will follow up with triage
+status, impact assessment, and any remediation timeline once confirmed.
 
 ## Supported Versions
 
