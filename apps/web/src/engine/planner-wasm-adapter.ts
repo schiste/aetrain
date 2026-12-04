@@ -11,8 +11,8 @@
 //
 // The adapter owns:
 //   * mapping our PlannerCity / RoutePair shapes onto PlannerNodeInput /
-//     PlannerEdgeInput (plus the routeData longest-prefix parser)
-//   * an edge-geometry index keyed by canonical "from to" pairs (stored in
+//     PlannerEdgeInput (plus the routeData key parser)
+//   * an edge-geometry index keyed by canonical "fromId toId" pairs (stored in
 //     both directions so a path traversal can look up the segment regardless
 //     of edge orientation)
 //   * stitching the pair-by-pair WASM path back into a deduplicated
@@ -22,7 +22,11 @@
 //     these PlannerModel fields directly keep working
 
 import { createDiagnostics, summarizeError } from "../app-shell/diagnostics.ts";
-import { decodeRawEdgeGeometriesByName } from "../data/production-adapter.ts";
+import {
+  decodeRawEdgeGeometriesById,
+  geometryKey
+} from "../data/production-adapter.ts";
+import { makeRouteKey, parseRouteKey } from "../data/route-keys.ts";
 import type {
   GeoPoint,
   PlannerArtifacts,
@@ -58,6 +62,7 @@ interface DerivedEdge {
   minutes: number;
   key: string;
   geometry?: GeoPoint[];
+  isStubGeometry: boolean;
 }
 
 export async function createWasmPlannerModel(
@@ -70,20 +75,24 @@ export async function createWasmPlannerModel(
   // Derive the canonical edge list once: prefer routePairs (geometry-bearing)
   // and fall back to routeData (string-keyed, no geometry). Mirrors
   // planner-core.ts' buildPlannerGraph branch logic.
-  const cityMap: Record<string, PlannerCity> = Object.fromEntries(
-    cities.map((city) => [city.name, city])
-  );
-  const cityIndexByName = new Map<string, number>(
-    cities.map((city, index) => [city.name, index])
-  );
+  const cityMap: Record<string, PlannerCity> = Object.create(null) as Record<
+    string,
+    PlannerCity
+  >;
+  const cityIndexById = new Map<string, number>();
+  cities.forEach((city, index) => {
+    cityMap[city.id] = city;
+    cityIndexById.set(city.id, index);
+  });
+  // Duplicate ids / bad coordinates are rejected by the Rust constructor
+  // (PlannerError) and surface as a thrown Error from createWasmPlannerEngine.
   const { derivedEdges, invalidFromInput } = deriveEdges(
-    cities,
     routeData,
-    options.routePairs,
-    cityMap
+    options.routePairs
   );
 
   const wasmNodes: PlannerNodeInput[] = cities.map((city) => ({
+    id: city.id,
     name: city.name,
     lat: city.lat,
     lon: city.lon,
@@ -111,7 +120,7 @@ export async function createWasmPlannerModel(
   }
 
   // Build the full PlannerEdge / PlannerAdjacencyEntry views the legacy
-  // PlannerModel surface promises. Edges that point at unknown city names
+  // PlannerModel surface promises. Edges that point at unknown city ids
   // were already siphoned into invalidFromInput; we still cross-check against
   // the WASM view to surface any extra invalid keys (self-loops the JS path
   // would silently drop, for example).
@@ -123,10 +132,10 @@ export async function createWasmPlannerModel(
   const edgeGeometryIndex = new Map<string, GeoPoint[]>();
 
   for (const derived of derivedEdges) {
-    const fromIndex = cityIndexByName.get(derived.from);
-    const toIndex = cityIndexByName.get(derived.to);
+    const fromIndex = cityIndexById.get(derived.from);
+    const toIndex = cityIndexById.get(derived.to);
     if (fromIndex === undefined || toIndex === undefined || fromIndex === toIndex) {
-      // The WASM engine will have already pushed this into invalidEdgeKeys —
+      // The WASM engine will have already pushed this into invalidEdges —
       // we just skip locally so adjacency stays consistent.
       continue;
     }
@@ -141,12 +150,14 @@ export async function createWasmPlannerModel(
     fromAdj.push({
       toIndex,
       t: derived.minutes,
-      geometry: derived.geometry
+      geometry: derived.geometry,
+      isStubGeometry: derived.isStubGeometry
     });
     toAdj.push({
       toIndex: fromIndex,
       t: derived.minutes,
-      geometry: reversed
+      geometry: reversed,
+      isStubGeometry: derived.isStubGeometry
     });
     edges.push({
       from: derived.from,
@@ -155,7 +166,8 @@ export async function createWasmPlannerModel(
       toIndex,
       minutes: derived.minutes,
       key: derived.key,
-      geometry: derived.geometry
+      geometry: derived.geometry,
+      isStubGeometry: derived.isStubGeometry
     });
 
     if (derived.geometry && derived.geometry.length > 0) {
@@ -171,14 +183,14 @@ export async function createWasmPlannerModel(
   // Merge invalid-key sources. Use a Set to dedupe — WASM and the input
   // derivation can both flag the same key and we only want to surface it
   // once.
-  const wasmInvalidKeys = wasmEngine.invalidEdgeKeys();
+  const wasmInvalidKeys = wasmEngine
+    .invalidEdges()
+    .map(([from, to]) => makeRouteKey(from, to));
   const invalidRouteKeys = Array.from(
     new Set([...invalidFromInput, ...wasmInvalidKeys])
   );
 
   const searchIndex = createSearchIndex(cities, options.searchIndex);
-
-  const nameByCityId = options.nameByCityId;
 
   const model: PlannerModel = {
     cities,
@@ -186,7 +198,7 @@ export async function createWasmPlannerModel(
     edges,
     invalidRouteKeys,
     adjacency,
-    cityIndexByName,
+    cityIndexById,
     searchIndex,
     dijkstra,
     dijkstraAll,
@@ -205,24 +217,26 @@ export async function createWasmPlannerModel(
 
   return model;
 
-  function dijkstra(startName: string, endName: string): PlannerRouteResult | null {
+  function dijkstra(startId: string, endId: string): PlannerRouteResult | null {
     const callStartedAt = now();
-    if (startName === endName) {
-      // Mirror planner-core.ts: a zero-length trip returns time=0 and a single
-      // entry path. We still emit a (trivial) geometry so downstream code can
-      // treat the field uniformly.
+    if (startId === endId) {
+      // Mirror planner-core.ts / Rust: a known city routed to itself is a
+      // zero-length single-entry path; an unknown id is no route at all.
+      if (!cityIndexById.has(startId)) {
+        return null;
+      }
       return {
         time: 0,
-        path: [startName],
-        geometry: singletonGeometry(startName)
+        path: [startId],
+        geometry: singletonGeometry(startId)
       };
     }
 
-    const result = wasmEngine.shortestPath(startName, endName);
+    const result = wasmEngine.shortestPath(startId, endId);
     if (!result) {
       diagnostics.debug("wasm dijkstra: no path", {
-        from: startName,
-        to: endName,
+        from: startId,
+        to: endId,
         duration_ms: elapsedSince(callStartedAt)
       });
       return null;
@@ -234,8 +248,8 @@ export async function createWasmPlannerModel(
       geometry: stitchPathGeometry(result.path)
     };
     diagnostics.debug("wasm dijkstra: ok", {
-      from: startName,
-      to: endName,
+      from: startId,
+      to: endId,
       time: stitched.time,
       hops: stitched.path.length,
       duration_ms: elapsedSince(callStartedAt)
@@ -243,14 +257,14 @@ export async function createWasmPlannerModel(
     return stitched;
   }
 
-  function dijkstraAll(startName: string): PlannerReachableDistances {
+  function dijkstraAll(startId: string): PlannerReachableDistances {
     const callStartedAt = now();
-    if (!cityIndexByName.has(startName)) {
+    if (!cityIndexById.has(startId)) {
       return {};
     }
-    const distances = wasmEngine.shortestPathAll(startName);
+    const distances = wasmEngine.shortestPathAll(startId);
     diagnostics.debug("wasm dijkstraAll", {
-      from: startName,
+      from: startId,
       reachable_count: Object.keys(distances).length,
       duration_ms: elapsedSince(callStartedAt)
     });
@@ -259,7 +273,7 @@ export async function createWasmPlannerModel(
 
   function findInterestingStops(
     segments: (PlannerSegment | null)[],
-    tripNames: string[]
+    tripIds: string[]
   ): PlannerSuggestion[] {
     const callStartedAt = now();
     const validSegments = segments.filter(
@@ -270,24 +284,24 @@ export async function createWasmPlannerModel(
       path: segment.path
     }));
 
-    const wasmResults = wasmEngine.findInterestingStops(tripNames, wasmInputSegments);
+    const wasmResults = wasmEngine.findInterestingStops(tripIds, wasmInputSegments);
     const suggestions: PlannerSuggestion[] = [];
     for (const raw of wasmResults) {
-      const city = cityMap[raw.name];
+      const city = cityMap[raw.id];
       if (!city) {
-        // The WASM engine only emits names of cities it knows about, so this
+        // The WASM engine only emits ids of cities it knows about, so this
         // is essentially impossible — guard for safety.
         continue;
       }
       suggestions.push({
-        name: raw.name,
+        id: raw.id,
         city,
         afterStop: raw.afterStop,
         detourMin: raw.detourMin
       });
     }
     diagnostics.debug("wasm findInterestingStops", {
-      trip_length: tripNames.length,
+      trip_length: tripIds.length,
       segment_count: validSegments.length,
       suggestion_count: suggestions.length,
       duration_ms: elapsedSince(callStartedAt)
@@ -335,7 +349,7 @@ export async function createWasmPlannerModel(
     const wasmResults = wasmEngine.searchCities(query, effectiveLimit);
     const out: PlannerCity[] = [];
     for (const node of wasmResults) {
-      const city = cityMap[node.name];
+      const city = cityMap[node.id];
       if (city) {
         out.push(city);
       }
@@ -352,44 +366,32 @@ export async function createWasmPlannerModel(
   function stitchPathGeometry(path: string[]): GeoPoint[] {
     const merged: GeoPoint[] = [];
     for (let index = 1; index < path.length; index += 1) {
-      const fromName = path[index - 1];
-      const toName = path[index];
-      if (fromName === undefined || toName === undefined) continue;
-      const fromCity = cityMap[fromName];
-      const toCity = cityMap[toName];
+      const fromId = path[index - 1];
+      const toId = path[index];
+      if (fromId === undefined || toId === undefined) continue;
+      const fromCity = cityMap[fromId];
+      const toCity = cityMap[toId];
       if (!fromCity || !toCity) continue;
 
       const segmentGeometry =
-        edgeGeometryIndex.get(geometryKey(fromName, toName)) ??
+        edgeGeometryIndex.get(geometryKey(fromId, toId)) ??
         defaultEdgeGeometry(fromCity, toCity);
       appendGeometry(merged, segmentGeometry);
     }
     return merged;
   }
 
-  function singletonGeometry(name: string): GeoPoint[] | undefined {
-    const city = cityMap[name];
+  function singletonGeometry(id: string): GeoPoint[] | undefined {
+    const city = cityMap[id];
     if (!city) return undefined;
     return [{ lat: city.lat, lon: city.lon }];
   }
 
   function augmentGeometry(rawEdgeGeometries: RawEdgeGeometries): PlannerEdge[] {
     const startedAt = now();
-    if (!nameByCityId) {
-      diagnostics.warn("augmentGeometry skipped: missing nameByCityId mapping", {
-        geometry_count: rawEdgeGeometries.geometries.length
-      });
-      return [];
-    }
-
-    // Decode raw geometry → display-name keyed lookup using the same
-    // transformation production-adapter applies during initial dataset
-    // build. Geometries whose endpoints fell out of the runtime city set
-    // are silently dropped.
-    const geometryByName = decodeRawEdgeGeometriesByName(
-      rawEdgeGeometries,
-      nameByCityId
-    );
+    // Decode raw geometry into an id-keyed lookup. Geometries whose
+    // endpoints are not in the runtime city set never match an edge below.
+    const geometryById = decodeRawEdgeGeometriesById(rawEdgeGeometries);
 
     let updatedAdjacency = 0;
     // Edges that received a real polyline this call. Returned to the worker so
@@ -400,7 +402,7 @@ export async function createWasmPlannerModel(
     // geometry-agnostic, so no rebuild is required — only the JS-side
     // views the map / segment renderer consult.
     for (const edge of edges) {
-      const directGeometry = geometryByName.get(geometryKey(edge.from, edge.to));
+      const directGeometry = geometryById.get(geometryKey(edge.from, edge.to));
       if (directGeometry) {
         edge.geometry = directGeometry;
         edge.isStubGeometry = false;
@@ -412,7 +414,7 @@ export async function createWasmPlannerModel(
         touchedEdges.push(edge);
       } else {
         const reversedKey = geometryKey(edge.to, edge.from);
-        const reverseDirectGeometry = geometryByName.get(reversedKey);
+        const reverseDirectGeometry = geometryById.get(reversedKey);
         if (reverseDirectGeometry) {
           // Geometry was provided in the opposite orientation; mirror it
           // so the forward edge picks up the curves too.
@@ -465,7 +467,7 @@ export async function createWasmPlannerModel(
 
     diagnostics.info("augment-geometry:end", {
       geometry_count: rawEdgeGeometries.geometries.length,
-      decoded_geometry_count: geometryByName.size,
+      decoded_geometry_count: geometryById.size,
       updated_edge_count: touchedEdges.length,
       updated_adjacency_count: updatedAdjacency,
       duration_ms: elapsedSince(startedAt)
@@ -476,10 +478,8 @@ export async function createWasmPlannerModel(
 }
 
 function deriveEdges(
-  cities: PlannerCity[],
   routeData: PlannerRouteData,
-  routePairs: readonly RoutePair[] | undefined,
-  cityMap: Record<string, PlannerCity>
+  routePairs: readonly RoutePair[] | undefined
 ): { derivedEdges: DerivedEdge[]; invalidFromInput: string[] } {
   const derivedEdges: DerivedEdge[] = [];
   const invalidFromInput: string[] = [];
@@ -490,12 +490,12 @@ function deriveEdges(
         from: pair.from,
         to: pair.to,
         minutes: pair.minutes,
-        key: `${pair.from}-${pair.to}`,
-        geometry: pair.geometry
+        key: makeRouteKey(pair.from, pair.to),
+        geometry: pair.geometry,
+        isStubGeometry: pair.isStubGeometry === true
       });
     }
   } else {
-    const parseRouteKey = parseRouteKeyFactory(cityMap);
     for (const [routeKey, travelMinutes] of Object.entries(routeData || {})) {
       const endpoints = parseRouteKey(routeKey);
       if (!endpoints) {
@@ -506,41 +506,14 @@ function deriveEdges(
         from: endpoints[0],
         to: endpoints[1],
         minutes: travelMinutes,
-        key: routeKey
+        key: routeKey,
+        // routeData-only entries have no geometry; stubs (see planner-core).
+        isStubGeometry: true
       });
     }
   }
 
-  // Avoid `cities` lint hint while keeping the parameter for symmetry with
-  // planner-core.ts' signature.
-  void cities;
-
   return { derivedEdges, invalidFromInput };
-}
-
-function parseRouteKeyFactory(
-  cityMap: Record<string, PlannerCity>
-): (routeKey: string) => [string, string] | null {
-  // Longest-name-first lets us disambiguate "Aix-en-Provence-Marseille" from
-  // "Aix-Marseille" without explicit separators (city names contain
-  // hyphens). Same algorithm as planner-core.ts.
-  const cityNames = Object.keys(cityMap).sort(
-    (left, right) => right.length - left.length
-  );
-
-  return function parseRouteKey(routeKey: string): [string, string] | null {
-    for (const cityName of cityNames) {
-      const prefix = `${cityName}-`;
-      if (!routeKey.startsWith(prefix)) {
-        continue;
-      }
-      const destination = routeKey.slice(prefix.length);
-      if (cityMap[destination]) {
-        return [cityName, destination];
-      }
-    }
-    return null;
-  };
 }
 
 function createSearchIndex(
@@ -567,7 +540,8 @@ function createSearchIndex(
       (left, right) =>
         right.interest - left.interest ||
         right.pop - left.pop ||
-        left.name.localeCompare(right.name)
+        left.name.localeCompare(right.name) ||
+        left.id.localeCompare(right.id)
     )
     .map((city): PlannerSearchIndexEntry => {
       const cityNameNormalized = normalizeSearchQuery(city.name);
@@ -613,13 +587,6 @@ function defaultEdgeGeometry(from: PlannerCity, to: PlannerCity): GeoPoint[] {
     { lat: from.lat, lon: from.lon },
     { lat: to.lat, lon: to.lon }
   ];
-}
-
-function geometryKey(from: string, to: string): string {
-  // Space separator is unambiguous: city names contain hyphens but never
-  // spaces with leading/trailing whitespace in our datasets, and a single
-  // ASCII space is distinct from any character used in route keys.
-  return `${from} ${to}`;
 }
 
 function now(): number {

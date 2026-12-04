@@ -38,7 +38,8 @@ export interface AppContext {
   search: {
     isOpen: Signal<boolean>;
     setOpen(open: boolean): void;
-    onSelectResult(name: string): void;
+    /** `cityId` is the canonical city id. */
+    onSelectResult(cityId: string): void;
     /**
      * When non-null, the next search result will be inserted at this
      * trip index instead of appended/toggled. Set by the trip-list

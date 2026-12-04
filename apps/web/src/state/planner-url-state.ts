@@ -1,7 +1,15 @@
 import { createDiagnostics } from "../app-shell/diagnostics.ts";
+import type { PlannerCity } from "../types/planner-dataset.ts";
 import type { PlannerStore, PlannerStoreSnapshot } from "./planner-store.ts";
 
-const URL_STATE_VERSION = "v1";
+// URL hash versions:
+//   v2 (current, always written): `t=` is a comma list of canonical city ids.
+//   v1 (legacy, read-only):       `t=` is a comma list of display names as the
+//                                 old adapter produced them. Names can change
+//                                 when the dataset grows, so they are migrated
+//                                 to ids on read (resolvePlannerUrlTrip).
+const URL_STATE_VERSION = "v2";
+const LEGACY_URL_STATE_VERSION = "v1";
 const STORE_COMMIT_DELAY_MS = 50;
 const VIEW_COMMIT_DELAY_MS = 180;
 const diagnostics = createDiagnostics("web/state/planner-url-state");
@@ -12,7 +20,15 @@ export interface PlannerUrlMapView {
   lon: number;
 }
 
+export type PlannerUrlVersion = typeof URL_STATE_VERSION | typeof LEGACY_URL_STATE_VERSION;
+
 export interface ParsedPlannerUrlState {
+  /** Hash format version the input was written in. */
+  version: PlannerUrlVersion;
+  /**
+   * Raw trip tokens: canonical city ids for v2, display names for v1. Run
+   * through resolvePlannerUrlTrip() before handing to the store.
+   */
   trip: string[];
   filterInterest: number;
   filterPop: number;
@@ -57,15 +73,17 @@ export function parsePlannerUrlHash(
   }
 
   const parts = raw.split(";");
-  if (parts[0] !== URL_STATE_VERSION) {
+  const version = parts[0];
+  if (version !== URL_STATE_VERSION && version !== LEGACY_URL_STATE_VERSION) {
     diagnostics.warn("ignored unsupported planner url hash version", {
       hash,
-      version: parts[0]
+      version
     });
     return null;
   }
 
   const state: ParsedPlannerUrlState = {
+    version,
     trip: [],
     filterInterest: 5,
     filterPop: 100,
@@ -127,7 +145,7 @@ export function writePlannerUrlHash({
 }: WritePlannerUrlHashArgs): string {
   const segments = [URL_STATE_VERSION];
   segments.push(
-    `t=${plannerState.trip.map((name) => encodeComponent(name)).join(",")}`
+    `t=${plannerState.trip.map((id) => encodeComponent(id)).join(",")}`
   );
   segments.push(`fi=${plannerState.filterInterest}`);
   segments.push(`fp=${plannerState.filterPop}`);
@@ -154,6 +172,113 @@ export function writePlannerUrlHash({
   return `#${segments.join(";")}`;
 }
 
+export interface ResolvedPlannerUrlTrip {
+  /** Canonical city ids, in order. Always safe to hand to the store. */
+  trip: string[];
+  /** Raw tokens that could not be resolved and were dropped. */
+  dropped: string[];
+  /** True when the input was v1 (names) and was migrated to ids. */
+  migrated: boolean;
+}
+
+const LEGACY_ID_SUFFIX = /^(.*) \[([^\]]+)\]$/;
+
+/**
+ * Turns the raw trip tokens of a parsed hash into canonical city ids.
+ *
+ * v2: tokens are ids; unknown ids are dropped.
+ * v1: tokens are legacy display names. Resolution order per token:
+ *   1. exact match on the (disambiguated) display name, if unique;
+ *   2. a `Name [city-id]` form whose id exists;
+ *   3. the undisambiguated base name ("Baden") if exactly one city has it.
+ * Anything else (including ambiguous names) is dropped, never guessed.
+ */
+export function resolvePlannerUrlTrip(
+  parsed: Pick<ParsedPlannerUrlState, "version" | "trip">,
+  cities: readonly PlannerCity[]
+): ResolvedPlannerUrlTrip {
+  const trip: string[] = [];
+  const dropped: string[] = [];
+
+  if (parsed.version === URL_STATE_VERSION) {
+    const ids = new Set(cities.map((city) => city.id));
+    for (const token of parsed.trip) {
+      if (ids.has(token)) {
+        trip.push(token);
+      } else {
+        dropped.push(token);
+      }
+    }
+    logDropped(parsed.version, dropped);
+    return { trip, dropped, migrated: false };
+  }
+
+  const ids = new Set<string>();
+  const byName = new Map<string, string[]>();
+  const byBaseName = new Map<string, string[]>();
+  for (const city of cities) {
+    ids.add(city.id);
+    pushTo(byName, city.name, city.id);
+    pushTo(byBaseName, legacyBaseName(city), city.id);
+  }
+
+  for (const token of parsed.trip) {
+    const exact = byName.get(token);
+    if (exact && exact.length === 1) {
+      trip.push(exact[0] as string);
+      continue;
+    }
+    const suffixed = LEGACY_ID_SUFFIX.exec(token);
+    if (suffixed && ids.has(suffixed[2] as string)) {
+      trip.push(suffixed[2] as string);
+      continue;
+    }
+    const base = byBaseName.get(token);
+    if (base && base.length === 1) {
+      trip.push(base[0] as string);
+      continue;
+    }
+    dropped.push(token);
+  }
+  logDropped(parsed.version, dropped);
+  diagnostics.info("migrated v1 planner url trip to city ids", {
+    names: parsed.trip,
+    ids: trip
+  });
+  return { trip, dropped, migrated: true };
+}
+
+function logDropped(version: PlannerUrlVersion, dropped: string[]): void {
+  if (dropped.length > 0) {
+    diagnostics.warn("dropped unresolved city references from planner url", {
+      version,
+      dropped
+    });
+  }
+}
+
+function pushTo(map: Map<string, string[]>, key: string, value: string): void {
+  const list = map.get(key);
+  if (list) {
+    list.push(value);
+  } else {
+    map.set(key, [value]);
+  }
+}
+
+/** Strips the adapter's " (Country)" / " [id]" disambiguation suffix. */
+function legacyBaseName(city: PlannerCity): string {
+  const countrySuffix = ` (${city.country})`;
+  if (city.name.endsWith(countrySuffix)) {
+    return city.name.slice(0, -countrySuffix.length);
+  }
+  const idSuffix = ` [${city.id}]`;
+  if (city.name.endsWith(idSuffix)) {
+    return city.name.slice(0, -idSuffix.length);
+  }
+  return city.name;
+}
+
 export interface PlannerUrlBinding {
   hydrate(): Promise<void>;
   start(): () => void;
@@ -161,13 +286,21 @@ export interface PlannerUrlBinding {
 
 export function bindPlannerUrlState({
   plannerStore,
-  mapSurface
+  mapSurface,
+  cities
 }: {
   plannerStore: PlannerStore;
   mapSurface: PlannerUrlMapSurface;
+  /** Dataset cities, used to resolve ids (v2) / legacy names (v1). */
+  cities: readonly PlannerCity[];
 }): PlannerUrlBinding {
   let muted = false;
   let scheduledCommitTimer = 0;
+  // The last hash this binding wrote or hydrated from. `replaceState` never
+  // fires `hashchange`, so our own writes cannot loop; this guard only
+  // swallows a hashchange that merely echoes what we already applied.
+  let lastAppliedHash = "";
+  let hydrationQueue: Promise<void> = Promise.resolve();
   diagnostics.info("bound planner url state");
 
   function commit(reason: string): void {
@@ -193,6 +326,7 @@ export function bindPlannerUrlState({
       hash: nextHash,
       reason
     });
+    lastAppliedHash = nextHash;
     window.history.replaceState(null, "", url.toString());
   }
 
@@ -215,36 +349,67 @@ export function bindPlannerUrlState({
     }, delayMs);
   }
 
+  async function hydrateOnce(reason: string): Promise<void> {
+    const currentHash = window.location.hash;
+    const parsed = parsePlannerUrlHash(currentHash);
+    if (!parsed) {
+      diagnostics.debug("planner url hydrate skipped", { reason });
+      return;
+    }
+
+    muted = true;
+    try {
+      const resolved = resolvePlannerUrlTrip(parsed, cities);
+      diagnostics.info("hydrating planner state from url", {
+        ...parsed,
+        reason,
+        resolved_trip: resolved.trip,
+        dropped: resolved.dropped
+      });
+      const snapshot: PlannerStoreSnapshot = {
+        trip: resolved.trip,
+        filterInterest: parsed.filterInterest,
+        filterPop: parsed.filterPop,
+        popFilterManual: parsed.popFilterManual,
+        legMin: parsed.legMin,
+        legMax: parsed.legMax,
+        searchQuery: parsed.searchQuery,
+        mapView: parsed.mapView
+      };
+      await plannerStore.restoreState(snapshot);
+      if (parsed.mapView) {
+        mapSurface.setViewState(parsed.mapView);
+      }
+      lastAppliedHash = currentHash;
+    } finally {
+      muted = false;
+    }
+
+    // A newer hash may have been set while we were restoring (a hashchange is
+    // already queued behind this hydrate). Rewriting now would overwrite it
+    // with the state we just applied, so the queued hydrate would read our
+    // stale write and silently drop the user's edit.
+    if (window.location.hash !== currentHash) {
+      diagnostics.debug("skipped canonical url rewrite: a newer hash arrived during hydrate", {
+        reason
+      });
+      return;
+    }
+
+    // Rewrites legacy (v1) or partially-resolved hashes into canonical v2.
+    commit(reason);
+  }
+
+  function hydrate(reason: string): Promise<void> {
+    // Serialize: a hashchange arriving mid-hydrate must apply after it.
+    const run = hydrationQueue.then(() => hydrateOnce(reason));
+    hydrationQueue = run.catch(() => undefined);
+    return run;
+  }
+
   return {
-    async hydrate(): Promise<void> {
-      const parsed = parsePlannerUrlHash(window.location.hash);
-      if (!parsed) {
-        diagnostics.debug("planner url hydrate skipped");
-        return;
-      }
-
-      muted = true;
-      try {
-        diagnostics.info("hydrating planner state from url", { ...parsed });
-        const snapshot: PlannerStoreSnapshot = {
-          trip: parsed.trip,
-          filterInterest: parsed.filterInterest,
-          filterPop: parsed.filterPop,
-          popFilterManual: parsed.popFilterManual,
-          legMin: parsed.legMin,
-          legMax: parsed.legMax,
-          searchQuery: parsed.searchQuery,
-          mapView: parsed.mapView
-        };
-        await plannerStore.restoreState(snapshot);
-        if (parsed.mapView) {
-          mapSurface.setViewState(parsed.mapView);
-        }
-      } finally {
-        muted = false;
-      }
-
-      commit("hydrate");
+    hydrate(): Promise<void> {
+      return hydrate("hydrate");
     },
     start(): () => void {
       diagnostics.info("starting planner url synchronization");
@@ -254,10 +419,27 @@ export function bindPlannerUrlState({
       const unsubscribeMap = mapSurface.subscribeViewChange(() => {
         scheduleCommit("map-view", VIEW_COMMIT_DELAY_MS);
       });
+      // Editing or pasting a hash in an open tab fires `hashchange` (our own
+      // replaceState writes do not), so rehydrate from it.
+      const onHashChange = (): void => {
+        if (window.location.hash === lastAppliedHash) {
+          diagnostics.debug("ignored hashchange that matches the applied hash");
+          return;
+        }
+        window.clearTimeout(scheduledCommitTimer);
+        scheduledCommitTimer = 0;
+        void hydrate("hashchange").catch((error: unknown) => {
+          diagnostics.error("failed to rehydrate planner state from hashchange", {
+            error: error instanceof Error ? error.message : String(error)
+          });
+        });
+      };
+      window.addEventListener("hashchange", onHashChange);
 
       return () => {
         diagnostics.info("stopping planner url synchronization");
         window.clearTimeout(scheduledCommitTimer);
+        window.removeEventListener("hashchange", onHashChange);
         unsubscribeStore();
         unsubscribeMap();
       };

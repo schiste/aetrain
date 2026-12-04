@@ -9,6 +9,13 @@
 export type PlannerDataSourceId = "production";
 
 export interface PlannerCity {
+  /**
+   * Canonical Aetrain city id (e.g. "a-coruna-es-ded13bdd"). The only key used
+   * for routing, trips, URL state and the worker protocol. Stable across
+   * dataset versions, unlike `name`.
+   */
+  id: string;
+  /** Display name for the UI only. May be shared by several cities. */
   name: string;
   lat: number;
   lon: number;
@@ -21,6 +28,7 @@ export interface PlannerStation {
   stationId: string;
   name: string;
   cityIndex: number;
+  cityId: string;
   cityName: string;
   lat: number;
   lon: number;
@@ -40,7 +48,9 @@ export interface GeoPoint {
 }
 
 export interface RoutePair {
+  /** Canonical city id. */
   from: string;
+  /** Canonical city id. */
   to: string;
   minutes: number;
   geometry?: GeoPoint[];
@@ -60,15 +70,13 @@ export interface SearchIndexEntry {
 export interface PlannerArtifacts {
   routePairs?: RoutePair[];
   searchIndex?: SearchIndexEntry[];
-  /**
-   * Reverse map from raw city_id → resolved display name, populated by
-   * production-adapter so engines can resolve a deferred RawEdgeGeometries
-   * artifact (which is keyed by city_id) against the in-memory edge list
-   * (which is keyed by display name) when augmentGeometry runs.
-   */
-  nameByCityId?: Record<string, string>;
 }
 
+/**
+ * Legacy edge list without geometry, keyed `"<fromId>|<toId>"` (see
+ * ../data/route-keys.ts). Only consulted when `plannerArtifacts.routePairs`
+ * is absent.
+ */
 export type PlannerRouteData = Record<string, number>;
 
 export interface RuntimeArtifactMeta {

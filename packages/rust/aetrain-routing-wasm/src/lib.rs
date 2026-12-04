@@ -9,6 +9,14 @@ use aetrain_routing::planner::{
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 
+// Panic strategy: wasm32-unknown-unknown has no unwinding, so a panic always
+// traps (abort semantics) regardless of the `panic` profile setting; the
+// workspace release profile deliberately leaves `panic` at its default so the
+// native `aetrain-pipeline` binary is unaffected. The `panic-hook` feature
+// (default) routes the panic message to `console.error` before the trap, and
+// the TS adapter treats a trap as a fatal engine error (worker is recreated).
+// Graph construction errors are returned as `Err(JsValue)` (a string), not
+// panics.
 #[wasm_bindgen(start)]
 pub fn install_panic_hook() {
     #[cfg(feature = "panic-hook")]
@@ -17,6 +25,7 @@ pub fn install_panic_hook() {
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct PlannerNodeJs {
+    pub id: String,
     pub name: String,
     pub lat: f64,
     pub lon: f64,
@@ -46,7 +55,7 @@ pub struct PlannerSegmentInputJs {
 
 #[derive(Debug, Serialize)]
 pub struct PlannerSuggestionJs {
-    pub name: String,
+    pub id: String,
     #[serde(rename = "afterStop")]
     pub after_stop: usize,
     #[serde(rename = "detourMin")]
@@ -70,6 +79,7 @@ impl PlannerGraph {
         let inner_nodes: Vec<PlannerNode> = nodes
             .into_iter()
             .map(|n| PlannerNode {
+                id: n.id,
                 name: n.name,
                 lat: n.lat,
                 lon: n.lon,
@@ -87,9 +97,9 @@ impl PlannerGraph {
             })
             .collect();
 
-        Ok(PlannerGraph {
-            inner: InnerGraph::new(inner_nodes, &inner_edges),
-        })
+        let inner = InnerGraph::new(inner_nodes, &inner_edges)
+            .map_err(|err| JsValue::from_str(&err.to_string()))?;
+        Ok(PlannerGraph { inner })
     }
 
     #[wasm_bindgen(js_name = cityCount)]
@@ -102,9 +112,10 @@ impl PlannerGraph {
         self.inner.edge_count()
     }
 
-    #[wasm_bindgen(js_name = invalidEdgeKeys)]
-    pub fn invalid_edge_keys(&self) -> Result<JsValue, JsValue> {
-        serde_wasm_bindgen::to_value(self.inner.invalid_edge_keys()).map_err(into_js_error)
+    /// Dropped edges as an array of `[from, to]` id pairs.
+    #[wasm_bindgen(js_name = invalidEdges)]
+    pub fn invalid_edges(&self) -> Result<JsValue, JsValue> {
+        serde_wasm_bindgen::to_value(self.inner.invalid_edges()).map_err(into_js_error)
     }
 
     #[wasm_bindgen(js_name = shortestPath)]
@@ -121,7 +132,7 @@ impl PlannerGraph {
     pub fn shortest_path_all(&self, from: &str) -> Result<JsValue, JsValue> {
         let map = self.inner.shortest_path_all(from);
         // Serializer default emits a Map for HashMap; JS callers expect a
-        // plain object keyed by city name. Use the object serializer.
+        // plain object keyed by canonical city id. Use the object serializer.
         let serializer = serde_wasm_bindgen::Serializer::new().serialize_maps_as_objects(true);
         map.serialize(&serializer).map_err(into_js_error)
     }
@@ -146,7 +157,7 @@ impl PlannerGraph {
         let js_suggestions: Vec<PlannerSuggestionJs> = suggestions
             .into_iter()
             .map(|s| PlannerSuggestionJs {
-                name: s.name,
+                id: s.id,
                 after_stop: s.after_stop,
                 detour_min: s.detour_min,
             })
@@ -160,6 +171,7 @@ impl PlannerGraph {
         let js_results: Vec<PlannerNodeJs> = results
             .into_iter()
             .map(|n| PlannerNodeJs {
+                id: n.id,
                 name: n.name,
                 lat: n.lat,
                 lon: n.lon,

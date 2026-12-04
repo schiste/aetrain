@@ -91,7 +91,7 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Only handle same-origin requests. Leaflet CDN, Google fonts, etc. fall
+  // Only handle same-origin requests. Third-party origins fall
   // through to the network without us caching them.
   if (url.origin !== self.location.origin) {
     return;
@@ -156,7 +156,7 @@ async function cacheFirst(request, cacheName) {
       cache.put(request, response.clone()).catch(() => undefined);
     }
     return response;
-  } catch (error) {
+  } catch {
     // Last resort: surface a useful 504 instead of throwing into the page.
     return new Response("Service unavailable", {
       status: 504,

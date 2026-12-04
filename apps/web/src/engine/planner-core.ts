@@ -1,4 +1,8 @@
-import { decodeRawEdgeGeometriesByName } from "../data/production-adapter.ts";
+import {
+  decodeRawEdgeGeometriesById,
+  geometryKey
+} from "../data/production-adapter.ts";
+import { makeRouteKey, parseRouteKey } from "../data/route-keys.ts";
 import type {
   GeoPoint,
   PlannerArtifacts,
@@ -22,7 +26,7 @@ import type {
 interface PlannerGraph {
   adjacency: PlannerAdjacencyEntry[][];
   cities: PlannerCity[];
-  cityIndexByName: Map<string, number>;
+  cityIndexById: Map<string, number>;
   cityMap: Record<string, PlannerCity>;
   edges: PlannerEdge[];
   invalidRouteKeys: string[];
@@ -46,11 +50,11 @@ interface MinHeap {
 }
 
 interface DeriveTripContext {
-  dijkstra(startName: string, endName: string): PlannerRouteResult | null;
-  dijkstraAll(startName: string): PlannerReachableDistances;
+  dijkstra(startId: string, endId: string): PlannerRouteResult | null;
+  dijkstraAll(startId: string): PlannerReachableDistances;
   findInterestingStops(
     segments: (PlannerSegment | null)[],
-    tripNames: string[]
+    tripIds: string[]
   ): PlannerSuggestion[];
 }
 
@@ -105,19 +109,33 @@ export function buildPlannerGraph(
   routeData: PlannerRouteData,
   options: PlannerArtifacts = {}
 ): PlannerGraph {
-  const cityMap: Record<string, PlannerCity> = Object.fromEntries(
-    cities.map((city) => [city.name, city])
-  );
-  const cityIndexByName = new Map<string, number>(
-    cities.map((city, index) => [city.name, index])
-  );
+  const cityMap: Record<string, PlannerCity> = Object.create(null) as Record<
+    string,
+    PlannerCity
+  >;
+  const cityIndexById = new Map<string, number>();
+  cities.forEach((city, index) => {
+    if (cityIndexById.has(city.id)) {
+      // Mirrors the Rust PlannerGraph::new DuplicateCityId error.
+      throw new Error(`duplicate city id: ${city.id}`);
+    }
+    if (
+      !Number.isFinite(city.lat) ||
+      !Number.isFinite(city.lon) ||
+      Math.abs(city.lat) > 90 ||
+      Math.abs(city.lon) > 180
+    ) {
+      throw new Error(`city ${city.id} has a non-finite or out-of-range lat/lon`);
+    }
+    cityMap[city.id] = city;
+    cityIndexById.set(city.id, index);
+  });
   const adjacency: PlannerAdjacencyEntry[][] = Array.from(
     { length: cities.length },
     () => []
   );
   const edges: PlannerEdge[] = [];
   const invalidRouteKeys: string[] = [];
-  const parseRouteKey = parseRouteKeyFactory(cityMap);
 
   if (Array.isArray(options.routePairs) && options.routePairs.length > 0) {
     for (const routePair of options.routePairs) {
@@ -125,7 +143,7 @@ export function buildPlannerGraph(
         routePair.from,
         routePair.to,
         routePair.minutes,
-        `${routePair.from}-${routePair.to}`,
+        makeRouteKey(routePair.from, routePair.to),
         routePair.geometry,
         routePair.isStubGeometry === true
       );
@@ -149,7 +167,7 @@ export function buildPlannerGraph(
   return {
     adjacency,
     cities,
-    cityIndexByName,
+    cityIndexById,
     cityMap,
     edges,
     invalidRouteKeys,
@@ -157,15 +175,15 @@ export function buildPlannerGraph(
   };
 
   function addRoute(
-    fromName: string,
-    toName: string,
+    fromId: string,
+    toId: string,
     travelMinutes: number,
     routeKey: string,
     geometry?: GeoPoint[],
     isStubGeometry: boolean = false
   ): void {
-    const fromIndex = cityIndexByName.get(fromName);
-    const toIndex = cityIndexByName.get(toName);
+    const fromIndex = cityIndexById.get(fromId);
+    const toIndex = cityIndexById.get(toId);
     if (fromIndex === undefined || toIndex === undefined || fromIndex === toIndex) {
       invalidRouteKeys.push(routeKey);
       return;
@@ -185,13 +203,13 @@ export function buildPlannerGraph(
       toIndex: fromIndex
     });
     edges.push({
-      from: fromName,
+      from: fromId,
       fromIndex,
       geometry,
       isStubGeometry,
       key: routeKey,
       minutes: travelMinutes,
-      to: toName,
+      to: toId,
       toIndex
     });
   }
@@ -259,22 +277,23 @@ export function createPlannerModel(
 ): PlannerModel {
   const {
     adjacency,
-    cityIndexByName,
+    cityIndexById,
     cityMap,
     edges,
     invalidRouteKeys,
     searchIndex
   } = buildPlannerGraph(cities, routeData, options);
 
-  function dijkstra(startName: string, endName: string): PlannerRouteResult | null {
-    if (startName === endName) {
-      return { time: 0, path: [startName] };
-    }
-
-    const startIndex = cityIndexByName.get(startName);
-    const endIndex = cityIndexByName.get(endName);
+  function dijkstra(startId: string, endId: string): PlannerRouteResult | null {
+    // Unknown ids yield null even when start === end (parity with the Rust
+    // PlannerGraph::shortest_path).
+    const startIndex = cityIndexById.get(startId);
+    const endIndex = cityIndexById.get(endId);
     if (startIndex === undefined || endIndex === undefined) {
       return null;
+    }
+    if (startIndex === endIndex) {
+      return { time: 0, path: [startId] };
     }
 
     const result = dijkstraIndexed(adjacency, startIndex, endIndex);
@@ -287,14 +306,14 @@ export function createPlannerModel(
       path: result.pathIndexes.map((index) => {
         const city = cities[index];
         if (!city) throw new Error(`Missing city at index ${index}`);
-        return city.name;
+        return city.id;
       }),
       time: result.distance
     };
   }
 
-  function dijkstraAll(startName: string): PlannerReachableDistances {
-    const startIndex = cityIndexByName.get(startName);
+  function dijkstraAll(startId: string): PlannerReachableDistances {
+    const startIndex = cityIndexById.get(startId);
     if (startIndex === undefined) {
       return {};
     }
@@ -308,7 +327,7 @@ export function createPlannerModel(
       }
       const city = cities[index];
       if (!city) continue;
-      result[city.name] = distance;
+      result[city.id] = distance;
     }
 
     return result;
@@ -316,10 +335,10 @@ export function createPlannerModel(
 
   function findInterestingStops(
     segments: (PlannerSegment | null)[],
-    tripNames: string[]
+    tripIds: string[]
   ): PlannerSuggestion[] {
     const suggestions: PlannerSuggestion[] = [];
-    const tripSet = new Set(tripNames);
+    const tripSet = new Set(tripIds);
 
     for (let segmentIndex = 0; segmentIndex < segments.length; segmentIndex += 1) {
       const segment = segments[segmentIndex];
@@ -328,39 +347,37 @@ export function createPlannerModel(
       }
 
       for (let pathIndex = 1; pathIndex < segment.path.length - 1; pathIndex += 1) {
-        const name = segment.path[pathIndex];
-        if (name === undefined || tripSet.has(name)) {
+        const id = segment.path[pathIndex];
+        if (id === undefined || tripSet.has(id)) {
           continue;
         }
 
-        const city = cityMap[name];
+        const city = cityMap[id];
         if (!city || city.interest < 7) {
           continue;
         }
 
-        suggestions.push({ name, city, afterStop: segmentIndex, detourMin: 0 });
+        suggestions.push({ id, city, afterStop: segmentIndex, detourMin: 0 });
       }
 
-      const fromName = segment.path[0];
-      const toName = segment.path[segment.path.length - 1];
-      if (fromName === undefined || toName === undefined) {
+      const fromId = segment.path[0];
+      const toId = segment.path[segment.path.length - 1];
+      if (fromId === undefined || toId === undefined) {
         continue;
       }
-      const from = cityMap[fromName];
-      const to = cityMap[toName];
+      const from = cityMap[fromId];
+      const to = cityMap[toId];
       if (!from || !to) {
         continue;
       }
 
-      const routeSet: Record<string, true> = Object.fromEntries(
-        segment.path.map((name) => [name, true])
-      );
+      const routeSet = new Set(segment.path);
       for (const city of cities) {
-        if (city.interest < 7 || routeSet[city.name] || tripSet.has(city.name)) {
+        if (city.interest < 7 || routeSet.has(city.id) || tripSet.has(city.id)) {
           continue;
         }
 
-        if (suggestions.some((suggestion) => suggestion.name === city.name)) {
+        if (suggestions.some((suggestion) => suggestion.id === city.id)) {
           continue;
         }
 
@@ -371,15 +388,15 @@ export function createPlannerModel(
           continue;
         }
 
-        const toCandidate = dijkstra(fromName, city.name);
-        const fromCandidate = dijkstra(city.name, toName);
+        const toCandidate = dijkstra(fromId, city.id);
+        const fromCandidate = dijkstra(city.id, toId);
         if (!toCandidate || !fromCandidate) {
           continue;
         }
 
         const detour = toCandidate.time + fromCandidate.time - segment.time;
         if (detour > 0 && detour < 180) {
-          suggestions.push({ name: city.name, city, afterStop: segmentIndex, detourMin: detour });
+          suggestions.push({ id: city.id, city, afterStop: segmentIndex, detourMin: detour });
         }
       }
     }
@@ -387,11 +404,11 @@ export function createPlannerModel(
     const seen = new Set<string>();
     return suggestions
       .filter((suggestion) => {
-        if (seen.has(suggestion.name)) {
+        if (seen.has(suggestion.id)) {
           return false;
         }
 
-        seen.add(suggestion.name);
+        seen.add(suggestion.id);
         return true;
       })
       .sort((left, right) => {
@@ -399,23 +416,15 @@ export function createPlannerModel(
       });
   }
 
-  const nameByCityId = options.nameByCityId;
-
   function augmentGeometry(rawEdgeGeometries: RawEdgeGeometries): PlannerEdge[] {
-    if (!nameByCityId) {
-      return [];
-    }
-    const geometryByName = decodeRawEdgeGeometriesByName(
-      rawEdgeGeometries,
-      nameByCityId
-    );
+    const geometryById = decodeRawEdgeGeometriesById(rawEdgeGeometries);
 
     // Edges that received a real polyline this call. Mirrors the wasm adapter:
     // the worker echoes only these back, not the whole edge array.
     const touchedEdges: PlannerEdge[] = [];
 
     for (const edge of edges) {
-      const directGeometry = geometryByName.get(`${edge.from} ${edge.to}`);
+      const directGeometry = geometryById.get(geometryKey(edge.from, edge.to));
       if (directGeometry) {
         edge.geometry = directGeometry;
         edge.isStubGeometry = false;
@@ -442,8 +451,7 @@ export function createPlannerModel(
           }
         }
       } else {
-        const reversedKey = `${edge.to} ${edge.from}`;
-        const reverseGeo = geometryByName.get(reversedKey);
+        const reverseGeo = geometryById.get(geometryKey(edge.to, edge.from));
         if (reverseGeo) {
           const forward = reverseGeometry(reverseGeo);
           if (forward) {
@@ -482,7 +490,7 @@ export function createPlannerModel(
     adjacency,
     augmentGeometry,
     cities,
-    cityIndexByName,
+    cityIndexById,
     cityMap,
     deriveTripPlan(trip: string[]): PlannerTripPlan {
       return deriveTripPlan(
@@ -528,28 +536,6 @@ export function createPlannerModel(
   }
 }
 
-function parseRouteKeyFactory(
-  cityMap: Record<string, PlannerCity>
-): (routeKey: string) => [string, string] | null {
-  const cityNames = Object.keys(cityMap).sort((left, right) => right.length - left.length);
-
-  return function parseRouteKey(routeKey: string): [string, string] | null {
-    for (const cityName of cityNames) {
-      const prefix = `${cityName}-`;
-      if (!routeKey.startsWith(prefix)) {
-        continue;
-      }
-
-      const destination = routeKey.slice(prefix.length);
-      if (cityMap[destination]) {
-        return [cityName, destination];
-      }
-    }
-
-    return null;
-  };
-}
-
 function normalizeSearchQuery(query: unknown): string {
   return String(query || "")
     .normalize("NFKD")
@@ -579,7 +565,7 @@ function createSearchIndex(
 
   return [...cities]
     .sort((left, right) => {
-      return right.interest - left.interest || right.pop - left.pop || left.name.localeCompare(right.name);
+      return right.interest - left.interest || right.pop - left.pop || left.name.localeCompare(right.name) || left.id.localeCompare(right.id);
     })
     .map((city): PlannerSearchIndexEntry => {
       const cityNameNormalized = normalizeSearchQuery(city.name);

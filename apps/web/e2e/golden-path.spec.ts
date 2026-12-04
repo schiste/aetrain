@@ -25,6 +25,9 @@ test.describe("aetrain golden path", () => {
     const cityNameAttr = await firstResult.getAttribute("data-city");
     expect(cityNameAttr).toBeTruthy();
     const cityName = decodeURIComponent(cityNameAttr ?? "");
+    // The canonical id (not the display name) is what the URL carries.
+    const cityId = await firstResult.getAttribute("data-city-id");
+    expect(cityId).toBeTruthy();
 
     await firstResult.click();
 
@@ -36,9 +39,9 @@ test.describe("aetrain golden path", () => {
     // URL hash captures the trip.
     await expect
       .poll(async () => page.evaluate(() => window.location.hash))
-      .toMatch(/^#v1;t=[^;]+/);
+      .toMatch(/^#v2;t=[^;]+/);
     const hashAfterAdd = await page.evaluate(() => window.location.hash);
-    expect(decodeURIComponent(hashAfterAdd)).toContain(cityName);
+    expect(decodeURIComponent(hashAfterAdd)).toContain(`t=${cityId}`);
 
     // Reload and confirm the trip is restored from the hash alone.
     await page.reload();

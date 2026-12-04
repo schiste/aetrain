@@ -25,22 +25,17 @@ async function readDiagnostics(page: Page): Promise<DiagEvent[]> {
   });
 }
 
+async function addCityFromSearch(page: Page, query: string, expectedStops: number): Promise<void> {
+  await page.locator("#sinput").fill(query);
+  await page.locator("#sr .sri").first().click();
+  await expect(page.locator("#tl .ts")).toHaveCount(expectedStops);
+}
+
 async function exerciseTrip(page: Page): Promise<void> {
   await page.goto("/");
   await expect(page.locator("#fi-txt")).toContainText(/Showing/i, { timeout: 30_000 });
-  await page.locator("#sinput").fill("Lyon");
-  await expect(page.locator("#sr .sri").first()).toBeVisible({ timeout: 10_000 });
-  await page.locator("#sr .sri").first().click();
-  await expect(page.locator("#tl .ts")).toHaveCount(1);
-
-  // Add a second stop. Clear the input explicitly before refilling so
-  // the previous selection's async setSearchQuery("") cannot race with
-  // the next fill() on a contended preview server.
-  await page.locator("#sinput").fill("");
-  await page.locator("#sinput").fill("Paris");
-  await expect(page.locator("#sr .sri").first()).toBeVisible({ timeout: 10_000 });
-  await page.locator("#sr .sri").first().click();
-  await expect(page.locator("#tl .ts")).toHaveCount(2);
+  await addCityFromSearch(page, "Lyon", 1);
+  await addCityFromSearch(page, "Paris", 2);
 }
 
 // Run serially: the perf-budget test below is sensitive to preview-server
@@ -74,17 +69,23 @@ test.describe("aetrain wasm engine", () => {
     );
     await exerciseTrip(page);
 
-    const events = await readDiagnostics(page);
-    const deriveDurations = events
-      .filter(
-        (event) =>
-          event.scope === "web/engine/planner-client"
-          && event.message === "planner-worker-request:success"
-          && event.data?.request_type === "planner/derive-trip"
-          && typeof event.data?.duration_ms === "number"
-      )
-      .map((event) => event.data?.duration_ms ?? 0)
-      .sort((a, b) => a - b);
+    // The trip list shows a stop as soon as it is added, before its derive-trip
+    // round-trip returns, so wait for both round-trips to be recorded.
+    const collectDeriveDurations = async (): Promise<number[]> =>
+      (await readDiagnostics(page))
+        .filter(
+          (event) =>
+            event.scope === "web/engine/planner-client"
+            && event.message === "planner-worker-request:success"
+            && event.data?.request_type === "planner/derive-trip"
+            && typeof event.data?.duration_ms === "number"
+        )
+        .map((event) => event.data?.duration_ms ?? 0)
+        .sort((a, b) => a - b);
+    await expect
+      .poll(async () => (await collectDeriveDurations()).length, { timeout: 10_000 })
+      .toBeGreaterThanOrEqual(2);
+    const deriveDurations = await collectDeriveDurations();
 
     expect(
       deriveDurations.length,
@@ -105,5 +106,83 @@ test.describe("aetrain wasm engine", () => {
       p50,
       `derive-trip P50 ${p50}ms exceeded ${ciContentionEnvelope}ms — investigate before relaxing further`
     ).toBeLessThanOrEqual(ciContentionEnvelope);
+  });
+});
+
+// ---- Canonical-ID URL state (v2) ---------------------------------------------
+// The wasm engine routes strictly by canonical city id, so these exercise the
+// id API end to end: ids in the hash, legacy v1 (names) migration, and
+// hashchange rehydration.
+
+async function waitForShell(page: Page): Promise<void> {
+  await expect(page.locator("#fi-txt")).toContainText(/Showing/i, { timeout: 30_000 });
+}
+
+/**
+ * Wait for the URL hash to carry both stops AND the settled map view. The hash
+ * lags the fly-to animation (debounced commits keep firing until the camera
+ * settles at zoom 7 on the last stop, Paris), so asserting or editing it
+ * earlier races with those pending commits.
+ */
+async function waitForSettledTripHash(page: Page): Promise<string> {
+  await expect
+    .poll(async () => page.evaluate(() => window.location.hash), { timeout: 10_000 })
+    .toMatch(/^#v2;t=[a-z0-9-]+,[a-z0-9-]+;.*ui\.map=7\.000%2F48\./);
+  return page.evaluate(() => window.location.hash);
+}
+
+test.describe("aetrain canonical city ids", () => {
+  test("trip hash is written as v2 with canonical ids and survives reload", async ({ page }) => {
+    await exerciseTrip(page);
+    const hash = await waitForSettledTripHash(page);
+    const events = await readDiagnostics(page);
+    const init = events.find(
+      (event) =>
+        event.scope === "web/engine/planner-client"
+        && event.message === "planner worker initialized"
+    );
+    expect(init?.data?.engine_kind).toBe("wasm");
+
+    await page.reload();
+    await waitForShell(page);
+    await expect(page.locator("#tl .ts")).toHaveCount(2);
+    expect(await page.evaluate(() => window.location.hash)).toBe(hash);
+  });
+
+  test("a legacy v1 (display names) link is migrated to v2 ids", async ({ page }) => {
+    await page.goto("/#v1;t=Lyon,Paris;fi=5;fp=100;ll=0-1440");
+    await waitForShell(page);
+    await expect(page.locator("#tl .ts")).toHaveCount(2);
+    await expect
+      .poll(async () => page.evaluate(() => window.location.hash), { timeout: 5_000 })
+      .toMatch(/^#v2;t=[a-z0-9-]+,[a-z0-9-]+;/);
+  });
+
+  test("an unresolvable v1 name is dropped without breaking the rest of the trip", async ({ page }) => {
+    await page.goto("/#v1;t=Lyon,Atlantis;fi=5;fp=100;ll=0-1440");
+    await waitForShell(page);
+    await expect(page.locator("#tl .ts")).toHaveCount(1);
+  });
+
+  test("editing the hash in an open tab rehydrates the trip", async ({ page }) => {
+    await exerciseTrip(page);
+    // The URL commit is debounced; wait for it to settle before editing the hash.
+    const hash = await waitForSettledTripHash(page);
+    const ids = /^#v2;t=([^;]*)/.exec(hash)?.[1]?.split(",") ?? [];
+    expect(ids).toHaveLength(2);
+
+    // Reduce the trip to its first stop purely via the hash. The trip list only
+    // re-renders once the re-derived plan returns, and the planner worker may
+    // still be busy merging streamed edge geometry, so allow for that queueing.
+    await page.evaluate((id) => {
+      window.location.hash = `#v2;t=${id};fi=5;fp=100;ll=0-1440`;
+    }, ids[0]);
+    await expect(page.locator("#tl .ts")).toHaveCount(1, { timeout: 20_000 });
+
+    // And grow it back.
+    await page.evaluate((value) => {
+      window.location.hash = `#v2;t=${value};fi=5;fp=100;ll=0-1440`;
+    }, ids.join(","));
+    await expect(page.locator("#tl .ts")).toHaveCount(2, { timeout: 20_000 });
   });
 });

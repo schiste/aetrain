@@ -7,27 +7,34 @@ import type { DiagnosticsEvent } from "../types/diagnostics.ts";
 import type {
   PlannerDataset,
   ProductionArtifactBundle,
-  RawEdgeGeometries,
-  RawStationArtifact
+  RawEdgeGeometries
 } from "../types/planner-dataset.ts";
+import {
+  assertEdgeGeometryManifest,
+  assertRuntimePlaceManifest,
+  assertServicePatternManifest
+} from "./artifact-guards.ts";
+import {
+  assertRuntimeArtifactMeta,
+  assertRuntimeCities,
+  assertRuntimeEdges,
+  assertRuntimeStationArtifact
+} from "./planner-dataset-contracts.ts";
 import {
   fetchEdgeGeometryArtifact,
   type EdgeGeometryBoundingBox,
-  type EdgeGeometryChunkResult,
-  type EdgeGeometryManifest
+  type EdgeGeometryChunkResult
 } from "./edge-geometry-artifacts.ts";
 import { buildProductionPlannerData } from "./production-adapter.ts";
 import {
   fetchServicePatternArtifact,
   type RawServicePatternArtifact,
-  type ServicePatternChunkResult,
-  type ServicePatternManifest
+  type ServicePatternChunkResult
 } from "./service-pattern-artifacts.ts";
 import {
   fetchRuntimePlaceArtifact,
   type PlannerPlace,
-  type RuntimePlaceChunkResult,
-  type RuntimePlaceManifest
+  type RuntimePlaceChunkResult
 } from "./runtime-place-artifacts.ts";
 
 // Vite serves `apps/web/public/` contents at the site root in both dev
@@ -277,17 +284,23 @@ async function loadProductionDataSourceInline(): Promise<PlannerDataset> {
       fetchJsonWithFallback("meta.json"),
       fetchJsonWithFallback("cities.json"),
       fetchJsonWithFallback("edges.json"),
-      fetchOptionalJsonWithFallback<RawStationArtifact>("stations.json")
+      fetchOptionalJsonWithFallback("stations.json", assertRuntimeStationArtifact)
     ]);
+    // Single validation pass per artifact; each assert narrows its argument,
+    // so no casts are needed to build the typed bundle.
+    assertRuntimeArtifactMeta(meta, "meta.json");
+    assertRuntimeCities(rawCities, "cities.json");
+    assertRuntimeEdges(rawEdges, "edges.json");
 
     const emptyGeometries: RawEdgeGeometries = { geometries: [] };
-    const dataset = buildProductionPlannerData({
+    const bundle: ProductionArtifactBundle = {
       meta,
       rawCities,
       rawEdges,
       rawEdgeGeometries: emptyGeometries,
       rawStations: rawStationsResult?.json ?? null
-    } as unknown as ProductionArtifactBundle);
+    };
+    const dataset = buildProductionPlannerData(bundle);
     diagnostics.info("built production dataset inline (no geometry)", {
       dataset_version: dataset.meta?.dataset_version || null,
       city_count: dataset.cities.length,
@@ -306,7 +319,7 @@ async function loadEdgeGeometriesInline(
         basePaths: PRODUCTION_BASE_PATHS,
         fetchJsonWithFallback,
         fetchOptionalJsonWithFallback: (fileName: string) =>
-          fetchOptionalJsonWithFallback<ServicePatternManifest>(fileName),
+          fetchOptionalJsonWithFallback(fileName, assertEdgeGeometryManifest),
         fetchJsonFromBasePath,
         diagnostics
       },
@@ -332,7 +345,8 @@ async function loadServicePatternsInline(
       {
         basePaths: PRODUCTION_BASE_PATHS,
         fetchJsonWithFallback,
-        fetchOptionalJsonWithFallback,
+        fetchOptionalJsonWithFallback: (fileName: string) =>
+          fetchOptionalJsonWithFallback(fileName, assertServicePatternManifest),
         fetchJsonFromBasePath,
         diagnostics
       },
@@ -357,7 +371,7 @@ async function loadRuntimePlacesInline(
       {
         basePaths: PRODUCTION_BASE_PATHS,
         fetchOptionalJsonWithFallback: (fileName: string) =>
-          fetchOptionalJsonWithFallback<RuntimePlaceManifest>(fileName),
+          fetchOptionalJsonWithFallback(fileName, assertRuntimePlaceManifest),
         fetchJsonFromBasePath,
         diagnostics
       },
@@ -745,20 +759,16 @@ async function fetchJsonWithFallback(fileName: string): Promise<unknown> {
   return result.json;
 }
 
-async function fetchOptionalJsonWithFallback(
-  fileName: string
-): Promise<{ basePath: string; json: EdgeGeometryManifest } | null>;
 async function fetchOptionalJsonWithFallback<T>(
-  fileName: string
-): Promise<{ basePath: string; json: T } | null>;
-async function fetchOptionalJsonWithFallback<T = unknown>(
-  fileName: string
+  fileName: string,
+  assertShape: (json: unknown, context: string) => asserts json is T
 ): Promise<{ basePath: string; json: T } | null> {
   let lastError: unknown = null;
   let sawNonNotFoundError = false;
   for (const basePath of PRODUCTION_BASE_PATHS) {
     try {
-      const json = (await fetchJsonFromBasePath(basePath, fileName)) as T;
+      const json = await fetchJsonFromBasePath(basePath, fileName);
+      assertShape(json, `${basePath}${fileName}`);
       return { basePath, json };
     } catch (error) {
       const status = (error as FetchAssetError | null)?.artifactStatus;

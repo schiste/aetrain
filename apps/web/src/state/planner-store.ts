@@ -28,10 +28,12 @@ export interface PlannerState {
   searchResults: PlannerCity[];
   segments: (PlannerSegment | null)[];
   suggestions: PlannerSuggestion[];
+  /** Ordered canonical city ids. Resolve display data via the city map. */
   trip: string[];
 }
 
 export interface PlannerStoreSnapshot {
+  /** Ordered canonical city ids; unknown ids are dropped on restore. */
   trip?: string[];
   filterInterest?: number | string;
   filterPop?: number | string;
@@ -63,9 +65,9 @@ export interface PlannerStore {
   subscribe(listener: PlannerStateListener): () => void;
   initialize(): void;
   restoreState(snapshot: PlannerStoreSnapshot | null | undefined): Promise<void>;
-  toggleCity(name: string): Promise<boolean>;
+  toggleCity(id: string): Promise<boolean>;
   removeStop(index: number): Promise<boolean>;
-  addStopAfter(index: number, name: string): Promise<boolean>;
+  addStopAfter(index: number, id: string): Promise<boolean>;
   /**
    * Insert a city at an arbitrary index. Used by both the
    * insert-between-stops UX (click a route segment) and the undo
@@ -73,7 +75,7 @@ export interface PlannerStore {
    * insertion index rather than the "always last+1" semantics of
    * addStopAfter.
    */
-  insertStop(index: number, name: string): Promise<boolean>;
+  insertStop(index: number, id: string): Promise<boolean>;
   reorderTrip(fromIndex: number, toIndex: number): Promise<boolean>;
   clearTrip(): Promise<boolean>;
   setSearchQuery(value: string): Promise<boolean>;
@@ -118,6 +120,8 @@ export function createPlannerStore({
     trip: []
   };
 
+  const knownCityIds = new Set<string>(cities.map((city) => city.id));
+
   let deriveVersion = 0;
   let searchVersion = 0;
   const listeners = new Set<PlannerStateListener>();
@@ -149,7 +153,7 @@ export function createPlannerStore({
 
     let maxTime = 0;
     for (const city of cities) {
-      const travelTime = state.distFromLast[city.name];
+      const travelTime = state.distFromLast[city.id];
       if (travelTime !== undefined && travelTime !== Infinity && travelTime > maxTime) {
         maxTime = travelTime;
       }
@@ -290,9 +294,14 @@ export function createPlannerStore({
       diagnostics.info("restoring planner store from snapshot", {
         snapshot
       });
-      const nextTrip = Array.isArray(snapshot?.trip)
-        ? snapshot.trip.filter((name) => cities.some((city) => city.name === name))
-        : [];
+      const requestedTrip = Array.isArray(snapshot?.trip) ? snapshot.trip : [];
+      const nextTrip = requestedTrip.filter((id) => knownCityIds.has(id));
+      if (nextTrip.length !== requestedTrip.length) {
+        diagnostics.warn("dropped unknown city ids while restoring trip", {
+          requested: requestedTrip,
+          dropped: requestedTrip.filter((id) => !knownCityIds.has(id))
+        });
+      }
 
       state.trip.splice(0, state.trip.length, ...nextTrip);
       state.filterInterest = clampInteger(snapshot?.filterInterest, 1, 10);
@@ -319,14 +328,18 @@ export function createPlannerStore({
 
       emitStateChange();
     },
-    toggleCity(name: string): Promise<boolean> {
+    toggleCity(id: string): Promise<boolean> {
       return mutateTrip((trip) => {
-        const existingIndex = trip.indexOf(name);
+        if (!knownCityIds.has(id)) {
+          diagnostics.warn("ignored toggleCity for unknown city id", { id });
+          return;
+        }
+        const existingIndex = trip.indexOf(id);
         if (existingIndex === 0 && trip.length >= 2) {
-          if (trip[trip.length - 1] === name) {
+          if (trip[trip.length - 1] === id) {
             trip.pop();
           } else {
-            trip.push(name);
+            trip.push(id);
           }
           return;
         }
@@ -336,7 +349,7 @@ export function createPlannerStore({
           return;
         }
 
-        trip.push(name);
+        trip.push(id);
       });
     },
     removeStop(index: number): Promise<boolean> {
@@ -344,20 +357,22 @@ export function createPlannerStore({
         trip.splice(index, 1);
       });
     },
-    addStopAfter(index: number, name: string): Promise<boolean> {
+    addStopAfter(index: number, id: string): Promise<boolean> {
       return mutateTrip((trip) => {
-        trip.splice(index + 1, 0, name);
+        if (!knownCityIds.has(id)) return;
+        trip.splice(index + 1, 0, id);
       });
     },
-    insertStop(index: number, name: string): Promise<boolean> {
+    insertStop(index: number, id: string): Promise<boolean> {
       return mutateTrip((trip) => {
+        if (!knownCityIds.has(id)) return;
         // Clamp out-of-bounds requests to the nearest valid insertion
         // index rather than rejecting them. Undo restores at the
         // original index, but the trip may have shrunk if other stops
         // were removed during the 5s window — clamping keeps the
         // operation idempotent rather than throwing.
         const clamped = Math.max(0, Math.min(index, trip.length));
-        trip.splice(clamped, 0, name);
+        trip.splice(clamped, 0, id);
       });
     },
     reorderTrip(fromIndex: number, toIndex: number): Promise<boolean> {

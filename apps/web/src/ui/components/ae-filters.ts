@@ -147,7 +147,7 @@ defineComponent("ae-filters", (host) => {
     legFilterEl.appendChild(legSeparator);
 
     const legHeader = document.createElement("div");
-    legHeader.style.cssText = "font-size:10px;color:#94a3b8;margin-bottom:6px;text-transform:uppercase;letter-spacing:.3px";
+    legHeader.style.cssText = "font-size:11px;color:#94a3b8;margin-bottom:6px;text-transform:uppercase;letter-spacing:.3px";
     legHeader.append("Next leg from ");
     const legFromEl = document.createElement("b");
     legFromEl.id = "leg-from";
@@ -205,7 +205,7 @@ defineComponent("ae-filters", (host) => {
 
     const legInfoEl = document.createElement("div");
     legInfoEl.id = "leg-info";
-    legInfoEl.style.cssText = "font-size:10px;color:#475569;font-style:italic";
+    legInfoEl.style.cssText = "font-size:11px;color:var(--ae-fg-dim);font-style:italic";
     legFilterEl.appendChild(legInfoEl);
 
     fc.appendChild(legFilterEl);
@@ -256,7 +256,8 @@ defineComponent("ae-filters", (host) => {
       const visibility = ctx.visibility();
       const status = ctx.statusText();
       const showLegFilter = state.trip.length >= 1;
-      const lastStop = showLegFilter ? state.trip[state.trip.length - 1] : "";
+      const lastStopId = showLegFilter ? state.trip[state.trip.length - 1] : "";
+      const lastStop = lastStopId ? ctx.graph.cityMap[lastStopId]?.name ?? lastStopId : "";
 
       // Sync inputs, but only when NOT focused — a focused input may be
       // mid-drag, and stomping its value would lose the user's gesture.
@@ -418,8 +419,8 @@ function openLegInlineEdit(
 
   const dash = document.createElement("span");
   dash.textContent = " — ";
-  dash.style.color = "#475569";
-  dash.style.fontSize = "10px";
+  dash.style.color = "var(--ae-fg-dim)";
+  dash.style.fontSize = "11px";
 
   const maxInput = document.createElement("input");
   maxInput.type = "number";
@@ -434,7 +435,7 @@ function openLegInlineEdit(
   const suffix = document.createElement("span");
   suffix.textContent = "h";
   suffix.style.color = "#f59e0b";
-  suffix.style.fontSize = "10px";
+  suffix.style.fontSize = "11px";
 
   target.append(minInput, dash, maxInput, suffix);
   minInput.focus();

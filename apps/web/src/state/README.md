@@ -12,9 +12,11 @@ Expected responsibilities:
 
 Current examples:
 
-- `planner-store.js`: trip, filters, and search orchestration
-- `planner-url-state.js`: readable hash state aligned with the shared URL-state
-  grammar
+- `planner-store.ts`: trip, filters, and search orchestration
+- `planner-url-state.ts`: readable hash state. Writes `#v2;t=<city_ids>;...`,
+  where `t=` lists canonical city IDs. It still reads the legacy `v1` format,
+  which lists display names, and migrates those names to IDs on read
+  (`resolvePlannerUrlTrip`). The codec is TypeScript; there is no Rust URL codec.
 
 Rules:
 

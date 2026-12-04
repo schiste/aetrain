@@ -16,15 +16,15 @@ import type {
 } from "../types/planner-dataset.ts";
 
 const cities: PlannerCity[] = [
-  { name: "Lyon", country: "FR", lat: 45.76, lon: 4.84, pop: 500_000, interest: 7 },
-  { name: "Paris", country: "FR", lat: 48.85, lon: 2.35, pop: 2_100_000, interest: 9 }
+  { id: "lyon-fr", name: "Lyon", country: "FR", lat: 45.76, lon: 4.84, pop: 500_000, interest: 7 },
+  { id: "paris-fr", name: "Paris", country: "FR", lat: 48.85, lon: 2.35, pop: 2_100_000, interest: 9 }
 ];
 
-// Route keys are `<from>-<to>` and the value is travel-minutes (see
-// engine/planner-core.ts parseRouteKeyFactory).
+// Route keys are `<fromId>|<toId>` and the value is travel-minutes (see
+// data/route-keys.ts).
 const routeData: PlannerRouteData = {
-  "Lyon-Paris": 120,
-  "Paris-Lyon": 120
+  "lyon-fr|paris-fr": 120,
+  "paris-fr|lyon-fr": 120
 };
 
 test("prewarmPlannerClient returns an initializable shim with no Worker global", async () => {
@@ -58,7 +58,7 @@ test("prewarmPlannerClient.abort is safe to call after initialize", () => {
 test("prewarmPlannerClient produces an engine that can derive a trip plan", async () => {
   const prewarmed = prewarmPlannerClient();
   const engine = await prewarmed.initialize(cities, routeData);
-  const plan = await engine.deriveTripPlan({ trip: ["Lyon", "Paris"] });
+  const plan = await engine.deriveTripPlan({ trip: ["lyon-fr", "paris-fr"] });
   assert.equal(plan.segments.length, 1);
   assert.ok(plan.segments[0]);
   assert.equal(plan.segments[0]?.time, 120);

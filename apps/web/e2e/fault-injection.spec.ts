@@ -179,7 +179,7 @@ test.describe("aetrain fault injection", () => {
       .poll(async () => page.evaluate(() => window.location.hash), {
         timeout: 5_000
       })
-      .toMatch(/^#v1;t=[^;]+/);
+      .toMatch(/^#v2;t=[^;]+/);
   });
 });
 

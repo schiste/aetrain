@@ -16,6 +16,7 @@ import {
   assertPlannerDataset,
   assertProductionArtifactBundle
 } from "./planner-dataset-contracts.ts";
+import { makeUndirectedRouteKey } from "./route-keys.ts";
 
 const FALLBACK_COUNTRY_LABELS: Record<string, string> = {
   AT: "Austria",
@@ -67,14 +68,25 @@ export function buildProductionPlannerData({
     toSet.add(edge.from_city_id);
   }
 
+  // Display names are NOT unique (e.g. two "Baden"s), so we disambiguate them
+  // for the UI: "Baden (Germany)", then "Baden [city-id]" if the country label
+  // still collides. This string is DISPLAY ONLY: nothing keys on it (the
+  // canonical city_id is the identity for routing, trips and URL state v2) and
+  // it may change when the dataset grows. The exact format is preserved from
+  // the pre-ID era because URL state v1 links hold these strings and are
+  // migrated by matching them (see state/planner-url-state.ts).
   const nameCount = new Map<string, number>();
   for (const city of rawCities) {
     nameCount.set(city.display_name, (nameCount.get(city.display_name) || 0) + 1);
   }
-
   const usedNames = new Set<string>();
-  const nameByCityId = new Map<string, string>();
+  const displayNameById = new Map<string, string>();
+  const seenCityIds = new Set<string>();
   for (const city of rawCities) {
+    if (seenCityIds.has(city.city_id)) {
+      throw new Error(`Duplicate city_id in runtime cities: ${city.city_id}`);
+    }
+    seenCityIds.add(city.city_id);
     let name = city.display_name;
     if ((nameCount.get(city.display_name) || 0) > 1) {
       name = `${city.display_name} (${countryLabel(city.country_code)})`;
@@ -83,7 +95,7 @@ export function buildProductionPlannerData({
       name = `${city.display_name} [${city.city_id}]`;
     }
     usedNames.add(name);
-    nameByCityId.set(city.city_id, name);
+    displayNameById.set(city.city_id, name);
   }
 
   const cities: PlannerCity[] = rawCities.map((city): PlannerCity => {
@@ -93,7 +105,8 @@ export function buildProductionPlannerData({
     const mapLocation = city.map_location ?? city.location;
 
     return {
-      name: nameByCityId.get(city.city_id) ?? city.display_name,
+      id: city.city_id,
+      name: displayNameById.get(city.city_id) ?? city.display_name,
       lat: mapLocation.lat,
       lon: mapLocation.lon,
       country: countryLabel(city.country_code),
@@ -108,7 +121,7 @@ export function buildProductionPlannerData({
       if (!rawCity) {
         return null;
       }
-      const cityName = nameByCityId.get(rawCity.city_id);
+      const cityName = displayNameById.get(rawCity.city_id);
       if (!cityName) {
         return null;
       }
@@ -116,6 +129,7 @@ export function buildProductionPlannerData({
         stationId: station.station_id,
         name: station.display_name,
         cityIndex: station.city_index,
+        cityId: rawCity.city_id,
         cityName,
         lat: station.lat_e5 / 100_000,
         lon: station.lon_e5 / 100_000,
@@ -151,9 +165,9 @@ export function buildProductionPlannerData({
   const routeData: PlannerRouteData = {};
   const routePairs: RoutePair[] = [];
   for (const edge of rawEdges) {
-    const from = nameByCityId.get(edge.from_city_id);
-    const to = nameByCityId.get(edge.to_city_id);
-    if (!from || !to || from === to) {
+    const from = edge.from_city_id;
+    const to = edge.to_city_id;
+    if (!seenCityIds.has(from) || !seenCityIds.has(to) || from === to) {
       continue;
     }
 
@@ -179,7 +193,7 @@ export function buildProductionPlannerData({
       geometry,
       isStubGeometry: !directGeometry
     });
-    const routeKey = from.localeCompare(to) <= 0 ? `${from}-${to}` : `${to}-${from}`;
+    const routeKey = makeUndirectedRouteKey(from, to);
     routeData[routeKey] = Math.min(routeData[routeKey] ?? Infinity, edge.duration_min);
   }
 
@@ -202,11 +216,6 @@ export function buildProductionPlannerData({
 
   const uniqueCountryCount = new Set(rawCities.map((city) => city.country_code)).size;
 
-  const nameByCityIdRecord: Record<string, string> = {};
-  for (const [cityId, displayName] of nameByCityId) {
-    nameByCityIdRecord[cityId] = displayName;
-  }
-
   const dataset = assertPlannerDataset({
     id: "production",
     label: "Production",
@@ -216,8 +225,7 @@ export function buildProductionPlannerData({
     stations: plannerStations,
     plannerArtifacts: {
       routePairs,
-      searchIndex,
-      nameByCityId: nameByCityIdRecord
+      searchIndex
     },
     routeData
   }, "Production planner dataset");
@@ -238,31 +246,26 @@ function decodeGeometryPoints(points: RawEdgeGeometryPoint[]): GeoPoint[] {
 }
 
 /**
- * Decode a RawEdgeGeometries artifact into a name->name keyed map of
- * GeoPoint polylines. Mirrors the geometry-decode loop inside
- * buildProductionPlannerData so deferred-load callers (planner engines
- * augmenting an existing graph) can share the same wire format.
- *
- * Geometries whose city_id endpoints are not present in `nameByCityId`
- * are skipped — they correspond to cities filtered out of the runtime
- * dataset.
+ * Decode a RawEdgeGeometries artifact into a map of GeoPoint polylines keyed
+ * by `geometryKey(fromId, toId)` (canonical city ids). Shared by both planner
+ * engines' deferred-geometry paths so they decode the wire format identically.
  */
-export function decodeRawEdgeGeometriesByName(
-  rawEdgeGeometries: RawEdgeGeometries,
-  nameByCityId: Record<string, string> | ReadonlyMap<string, string>
+export function decodeRawEdgeGeometriesById(
+  rawEdgeGeometries: RawEdgeGeometries
 ): Map<string, GeoPoint[]> {
-  const lookup: (id: string) => string | undefined =
-    nameByCityId instanceof Map
-      ? (id: string) => nameByCityId.get(id)
-      : (id: string) => (nameByCityId as Record<string, string>)[id];
   const out = new Map<string, GeoPoint[]>();
   for (const geometry of rawEdgeGeometries.geometries) {
-    const fromName = lookup(geometry.from_city_id);
-    const toName = lookup(geometry.to_city_id);
-    if (!fromName || !toName) continue;
-    out.set(`${fromName} ${toName}`, decodeGeometryPoints(geometry.points));
+    out.set(
+      geometryKey(geometry.from_city_id, geometry.to_city_id),
+      decodeGeometryPoints(geometry.points)
+    );
   }
   return out;
+}
+
+/** Directed `"<fromId> <toId>"` key. Ids never contain spaces. */
+export function geometryKey(fromId: string, toId: string): string {
+  return `${fromId} ${toId}`;
 }
 
 function countryLabel(countryCode: string | null | undefined): string {

@@ -17,12 +17,13 @@ export const UNDO_TOAST_EVENT = "aetrain:request-undo-toast";
 export const UNDO_TOAST_WINDOW_MS = 5000;
 
 export interface UndoToastEventDetail {
-  cityName: string;
+  /** Canonical city id of the removed stop. */
+  cityId: string;
   index: number;
 }
 
 interface PendingUndo {
-  cityName: string;
+  cityId: string;
   index: number;
   // Monotonic id used so a fresh removal cancels any older timer
   // without leaking — the timer's first action is to check that the
@@ -55,7 +56,7 @@ defineComponent("ae-undo-toast", (host) => {
     if (!current) return;
     diagnostics.debug("dismissing undo toast", {
       reason,
-      city_name: current.cityName,
+      city_id: current.cityId,
       index: current.index
     });
     pending.set(null);
@@ -65,7 +66,7 @@ defineComponent("ae-undo-toast", (host) => {
   function handleRequest(event: Event): void {
     const custom = event as CustomEvent<UndoToastEventDetail | undefined>;
     const detail = custom.detail;
-    if (!detail || typeof detail.cityName !== "string" || typeof detail.index !== "number") {
+    if (!detail || typeof detail.cityId !== "string" || typeof detail.index !== "number") {
       diagnostics.warn("ignored malformed undo-toast request", {
         detail_keys: detail ? Object.keys(detail) : null
       });
@@ -73,9 +74,9 @@ defineComponent("ae-undo-toast", (host) => {
     }
     const id = nextId;
     nextId += 1;
-    pending.set({ cityName: detail.cityName, index: detail.index, id });
+    pending.set({ cityId: detail.cityId, index: detail.index, id });
     diagnostics.info("queued undo toast", {
-      city_name: detail.cityName,
+      city_id: detail.cityId,
       index: detail.index,
       window_ms: UNDO_TOAST_WINDOW_MS,
       toast_id: id
@@ -101,6 +102,7 @@ defineComponent("ae-undo-toast", (host) => {
       }
       const ctx = tryUseAppContext();
       host.setAttribute("data-visible", "true");
+      const cityName = ctx?.graph.cityMap[current.cityId]?.name ?? current.cityId;
 
       const onUndo = (): void => {
         if (!ctx) {
@@ -109,11 +111,11 @@ defineComponent("ae-undo-toast", (host) => {
           return;
         }
         diagnostics.info("undo requested", {
-          city_name: current.cityName,
+          city_id: current.cityId,
           index: current.index
         });
         void ctx.store
-          .insertStop(current.index, current.cityName)
+          .insertStop(current.index, current.cityId)
           .catch((error: unknown) => {
             diagnostics.error("insertStop failed during undo", {
               error: summarizeError(error)
@@ -128,12 +130,12 @@ defineComponent("ae-undo-toast", (host) => {
 
       return html`
         <div class="undo-toast">
-          <span class="msg">Removed ${current.cityName}</span>
+          <span class="msg">Removed ${cityName}</span>
           <button
             class="undo-btn"
             type="button"
             onclick=${onUndo}
-            aria-label=${`Undo removing ${current.cityName}`}
+            aria-label=${`Undo removing ${cityName}`}
           >Undo</button>
           <button
             class="dismiss-btn"

@@ -1,14 +1,38 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { parsePlannerUrlHash, writePlannerUrlHash } from "./planner-url-state.ts";
+import {
+  parsePlannerUrlHash,
+  resolvePlannerUrlTrip,
+  writePlannerUrlHash
+} from "./planner-url-state.ts";
+import type { PlannerCity } from "../types/planner-dataset.ts";
+
+function city(id: string, name: string, country = "France"): PlannerCity {
+  return { id, name, country, lat: 0, lon: 0, pop: 1, interest: 5 };
+}
+
+// Mirrors production: two "Baden"s disambiguated by country, and three "Furth"
+// where two share a country so the second falls back to the "[id]" form.
+const DATASET: PlannerCity[] = [
+  city("paris-fr-1", "Paris"),
+  city("lyon-fr-1", "Lyon"),
+  city("baden-de-1", "Baden (Germany)", "Germany"),
+  city("baden-ch-1", "Baden (Switzerland)", "Switzerland"),
+  city("furth-de-1", "Furth (Germany)", "Germany"),
+  city("furth-de-2", "Furth [furth-de-2]", "Germany"),
+  city("furth-at-1", "Furth (Austria)", "Austria"),
+  // Renamed since a v1 link was shared: base "Orleans" is now unique again.
+  city("orleans-fr-1", "Orleans")
+];
 
 test("parsePlannerUrlHash restores planner trip, filters, and map state", () => {
   const parsed = parsePlannerUrlHash(
-    "#v1;t=Paris,Lyon;fi=7;fp=150;fpm=1;ll=30-240;ui.q=ly;ui.map=6%2F45.7600%2F4.8400"
+    "#v2;t=paris-fr-1,lyon-fr-1;fi=7;fp=150;fpm=1;ll=30-240;ui.q=ly;ui.map=6%2F45.7600%2F4.8400"
   );
 
   assert.deepEqual(parsed, {
+    version: "v2",
     filterInterest: 7,
     filterPop: 150,
     popFilterManual: true,
@@ -20,7 +44,7 @@ test("parsePlannerUrlHash restores planner trip, filters, and map state", () => 
       zoom: 6
     },
     searchQuery: "ly",
-    trip: ["Paris", "Lyon"]
+    trip: ["paris-fr-1", "lyon-fr-1"]
   });
 });
 
@@ -28,7 +52,7 @@ test("parsePlannerUrlHash treats an absent fpm flag as auto mode", () => {
   // Legacy / freshly-pasted URLs without an fpm segment must parse as
   // popFilterManual=false so the recipient inherits the auto-adjust
   // behavior rather than getting pinned to the sender's exact slider.
-  const parsed = parsePlannerUrlHash("#v1;t=Paris;fp=100;ll=0-1440");
+  const parsed = parsePlannerUrlHash("#v2;t=paris-fr-1;fp=100;ll=0-1440");
   assert.equal(parsed?.popFilterManual, false);
 });
 
@@ -46,14 +70,14 @@ test("writePlannerUrlHash emits readable versioned state", () => {
       legMax: 360,
       legMin: 45,
       searchQuery: "par",
-      trip: ["Paris", "Lyon"]
+      trip: ["paris-fr-1", "lyon-fr-1"]
     }
   });
 
   // No fpm segment when in auto mode — keeps shareable URLs short.
   assert.equal(
     hash,
-    "#v1;t=Paris,Lyon;fi=5;fp=100;ll=45-360;ui.q=par;ui.map=7.029%2F48.8566%2F2.3522"
+    "#v2;t=paris-fr-1,lyon-fr-1;fi=5;fp=100;ll=45-360;ui.q=par;ui.map=7.029%2F48.8566%2F2.3522"
   );
 });
 
@@ -66,8 +90,88 @@ test("writePlannerUrlHash emits fpm=1 when the pop filter is manually pinned", (
       legMax: 1440,
       legMin: 0,
       searchQuery: "",
-      trip: ["Paris"]
+      trip: ["paris-fr-1"]
     }
   });
   assert.match(hash, /;fpm=1;/);
+});
+
+test("v1 hashes still parse and report their version", () => {
+  const parsed = parsePlannerUrlHash("#v1;t=Paris,Lyon;fi=7;fp=150;ll=30-240");
+  assert.equal(parsed?.version, "v1");
+  assert.deepEqual(parsed?.trip, ["Paris", "Lyon"]);
+  assert.equal(parsed?.filterInterest, 7);
+});
+
+test("unknown hash versions are ignored", () => {
+  assert.equal(parsePlannerUrlHash("#v3;t=paris-fr-1"), null);
+  assert.equal(parsePlannerUrlHash("#t=paris-fr-1"), null);
+});
+
+test("v2 trip resolution keeps known ids in order and drops unknown ones", () => {
+  const resolved = resolvePlannerUrlTrip(
+    { version: "v2", trip: ["lyon-fr-1", "gone-xx-9", "paris-fr-1", "lyon-fr-1"] },
+    DATASET
+  );
+  assert.deepEqual(resolved.trip, ["lyon-fr-1", "paris-fr-1", "lyon-fr-1"]);
+  assert.deepEqual(resolved.dropped, ["gone-xx-9"]);
+  assert.equal(resolved.migrated, false);
+});
+
+test("v1 migration resolves exact disambiguated names to ids", () => {
+  const resolved = resolvePlannerUrlTrip(
+    {
+      version: "v1",
+      trip: ["Paris", "Baden (Switzerland)", "Baden (Germany)", "Furth [furth-de-2]", "Furth (Austria)"]
+    },
+    DATASET
+  );
+  assert.deepEqual(resolved.trip, [
+    "paris-fr-1",
+    "baden-ch-1",
+    "baden-de-1",
+    "furth-de-2",
+    "furth-at-1"
+  ]);
+  assert.deepEqual(resolved.dropped, []);
+  assert.equal(resolved.migrated, true);
+});
+
+test("v1 migration falls back to a unique base display name", () => {
+  // The link says "Furth (Austria)" -> exact; "Orleans" -> exact. An old link
+  // that stored the bare base name of a now-unique city also resolves.
+  const withRenamed: PlannerCity[] = [
+    ...DATASET.filter((c) => c.id !== "lyon-fr-1"),
+    city("lyon-fr-1", "Lyon (France)")
+  ];
+  const resolved = resolvePlannerUrlTrip({ version: "v1", trip: ["Lyon", "Orleans"] }, withRenamed);
+  assert.deepEqual(resolved.trip, ["lyon-fr-1", "orleans-fr-1"]);
+});
+
+test("v1 migration drops ambiguous and unknown names instead of guessing", () => {
+  const resolved = resolvePlannerUrlTrip(
+    { version: "v1", trip: ["Baden", "Atlantis", "Paris", "Furth", "Furth [missing-id]"] },
+    DATASET
+  );
+  // "Baden" and "Furth" are ambiguous base names; unknown id suffix is dropped.
+  assert.deepEqual(resolved.trip, ["paris-fr-1"]);
+  assert.deepEqual(resolved.dropped, ["Baden", "Atlantis", "Furth", "Furth [missing-id]"]);
+});
+
+test("v1 link -> v2 hash round trip preserves the trip", () => {
+  const parsed = parsePlannerUrlHash("#v1;t=Baden%20(Germany),Lyon;fi=5;fp=100;ll=0-1440");
+  assert.ok(parsed);
+  const { trip } = resolvePlannerUrlTrip(parsed, DATASET);
+  const hash = writePlannerUrlHash({
+    plannerState: {
+      filterInterest: parsed.filterInterest,
+      filterPop: parsed.filterPop,
+      popFilterManual: parsed.popFilterManual,
+      legMax: parsed.legMax,
+      legMin: parsed.legMin,
+      searchQuery: parsed.searchQuery,
+      trip
+    }
+  });
+  assert.equal(hash, "#v2;t=baden-de-1,lyon-fr-1;fi=5;fp=100;ll=0-1440");
 });

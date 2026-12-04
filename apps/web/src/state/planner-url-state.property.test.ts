@@ -5,10 +5,12 @@ import fc from "fast-check";
 
 import {
   parsePlannerUrlHash,
+  resolvePlannerUrlTrip,
   writePlannerUrlHash,
   type ParsedPlannerUrlState,
   type PlannerUrlMapView
 } from "./planner-url-state.ts";
+import type { PlannerCity } from "../types/planner-dataset.ts";
 
 // Property-based coverage for the URL codec. Phase 4 deliverable.
 // The fixture-based tests in planner-url-state.test.ts assert exact wire
@@ -27,17 +29,18 @@ interface PlannerStateInput {
   searchQuery: string;
 }
 
-// Trip city names. The codec uses ; , = # as structural separators in the
-// hash format, so generated names must avoid them — anything that gets
-// percent-encoded across the round-trip would still survive parsing, but
-// pinning the alphabet keeps the failure surface focused on the codec
-// rather than on quirky encode/decode sequences. Empty strings are filtered
+// Trip entries are canonical city ids ([a-z0-9-]). Empty strings never occur
 // because the parser drops empty trip tokens by design.
+const cityIdArb: fc.Arbitrary<string> = fc.stringMatching(/^[a-z0-9][a-z0-9-]{0,30}$/);
+
+// Legacy (v1) display names. The codec uses ; , = # as structural separators
+// in the hash format, so generated names avoid them. Letters only, so the
+// names cannot collide with the " (Country)" / " [id]" suffix grammar.
 const cityNameArb: fc.Arbitrary<string> = fc
-  .stringMatching(/^[A-Za-z0-9 .'\-]{1,32}$/)
+  .stringMatching(/^[A-Za-z][A-Za-z ]{0,30}[A-Za-z]$/)
   .filter((value) => value.trim().length > 0);
 
-const tripArb: fc.Arbitrary<string[]> = fc.array(cityNameArb, {
+const tripArb: fc.Arbitrary<string[]> = fc.array(cityIdArb, {
   minLength: 0,
   maxLength: 8
 });
@@ -52,7 +55,7 @@ const legRangeArb: fc.Arbitrary<{ legMin: number; legMax: number }> = fc
 const searchQueryArb: fc.Arbitrary<string> = fc.oneof(
   fc.constant(""),
   fc
-    .stringMatching(/^[A-Za-z0-9 .'\-]{1,16}$/)
+    .stringMatching(/^[A-Za-z0-9 .'-]{1,16}$/)
     .map((value) => value.trim())
 );
 
@@ -126,6 +129,7 @@ function expectedParse(input: CodecInput): ParsedPlannerUrlState {
   // check stays exact.
   const trimmed = input.plannerState.searchQuery.trim();
   return {
+    version: "v2",
     trip: [...input.plannerState.trip],
     filterInterest: input.plannerState.filterInterest,
     filterPop: input.plannerState.filterPop,
@@ -212,7 +216,108 @@ test("writePlannerUrlHash output is URL-safe (no \\n, \\r, or unencoded &)", () 
       // query string. The codec uses `;` as its primary separator and
       // percent-encodes user input, so & must never appear raw.
       assert.equal(hash.includes("&"), false, "hash must not contain raw &");
-      assert.ok(hash.startsWith("#v1"), "hash must always start with #v1");
+      assert.ok(hash.startsWith("#v2;"), "writer must always emit v2");
     })
+  );
+});
+
+// ---- v1 -> v2 migration -----------------------------------------------------
+
+interface CityUniverse {
+  cities: PlannerCity[];
+}
+
+// A dataset of unique ids; names unique, except for explicit duplicate-base
+// groups disambiguated like the legacy adapter ("Base (Country)").
+const universeArb: fc.Arbitrary<CityUniverse> = fc
+  .uniqueArray(
+    fc.record({
+      id: cityIdArb,
+      name: cityNameArb
+    }),
+    { minLength: 1, maxLength: 12, selector: (entry) => entry.id }
+  )
+  .map((entries) => {
+    const used = new Set<string>();
+    const cities: PlannerCity[] = [];
+    for (const entry of entries) {
+      let name = entry.name;
+      if (used.has(name)) {
+        name = `${entry.name} (Testland)`;
+      }
+      if (used.has(name)) {
+        name = `${entry.name} [${entry.id}]`;
+      }
+      used.add(name);
+      cities.push({
+        id: entry.id,
+        name,
+        country: "Testland",
+        lat: 0,
+        lon: 0,
+        pop: 1,
+        interest: 5
+      });
+    }
+    return { cities };
+  });
+
+function legacyHash(names: string[]): string {
+  return `#v1;t=${names.map((name) => encodeURIComponent(name)).join(",")};fi=5;fp=100;ll=0-1440`;
+}
+
+test("v1 names (as the legacy adapter produced them) migrate to ids, and re-writing yields a stable v2", () => {
+  fc.assert(
+    fc.property(
+      universeArb,
+      fc.array(fc.nat(), { minLength: 0, maxLength: 6 }),
+      ({ cities }, picks) => {
+        const chosen = picks.map((pick) => cities[pick % cities.length]!);
+        const parsed = parsePlannerUrlHash(legacyHash(chosen.map((city) => city.name)));
+        assert.ok(parsed);
+        assert.equal(parsed.version, "v1");
+
+        const resolved = resolvePlannerUrlTrip(parsed, cities);
+        assert.equal(resolved.migrated, true);
+        assert.deepEqual(resolved.dropped, []);
+        assert.deepEqual(resolved.trip, chosen.map((city) => city.id));
+
+        // The migrated state, once written, parses back as the same ids.
+        const rewritten = writePlannerUrlHash({
+          plannerState: {
+            trip: resolved.trip,
+            filterInterest: parsed.filterInterest,
+            filterPop: parsed.filterPop,
+            popFilterManual: parsed.popFilterManual,
+            legMin: parsed.legMin,
+            legMax: parsed.legMax,
+            searchQuery: parsed.searchQuery
+          },
+          mapView: parsed.mapView
+        });
+        const reparsed = parsePlannerUrlHash(rewritten);
+        assert.ok(reparsed);
+        assert.equal(reparsed.version, "v2");
+        assert.deepEqual(resolvePlannerUrlTrip(reparsed, cities).trip, resolved.trip);
+      }
+    )
+  );
+});
+
+test("resolvePlannerUrlTrip only ever returns ids present in the dataset", () => {
+  fc.assert(
+    fc.property(
+      universeArb,
+      fc.array(fc.oneof(cityIdArb, cityNameArb), { maxLength: 8 }),
+      fc.constantFrom("v1", "v2"),
+      ({ cities }, tokens, version) => {
+        const known = new Set(cities.map((city) => city.id));
+        const resolved = resolvePlannerUrlTrip({ version, trip: tokens }, cities);
+        for (const id of resolved.trip) {
+          assert.ok(known.has(id), `unexpected id ${id}`);
+        }
+        assert.equal(resolved.trip.length + resolved.dropped.length, tokens.length);
+      }
+    )
   );
 });

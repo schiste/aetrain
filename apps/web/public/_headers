@@ -1,5 +1,23 @@
 # Cloudflare Pages headers for the production build.
 #
+# Security headers for every response.
+#
+# CSP notes:
+#  - 'wasm-unsafe-eval' is required to instantiate the routing wasm module
+#    (main thread and workers); no JS eval is allowed.
+#  - Workers are same-origin files emitted by vite (no blob: workers).
+#  - Fonts are self-hosted (@fontsource), so no third-party origins at all.
+#  - No inline styles: style-src covers stylesheets/<style> and (as the
+#    fallback for style-src-attr) style="" attributes, all locked to 'self'.
+#    Dynamic styling goes through CSSOM (element.style.*), which CSP allows;
+#    the map tooltip uses CSS classes (.ae-map-tooltip__*) instead of style="".
+/*
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'
+  Strict-Transport-Security: max-age=31536000; includeSubDomains
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: accelerometer=(), autoplay=(), bluetooth=(), camera=(), display-capture=(), geolocation=(), gyroscope=(), hid=(), magnetometer=(), microphone=(), midi=(), payment=(), serial=(), usb=(), xr-spatial-tracking=()
+
 # Defensive MIME overrides: if a .ts URL ever leaks into the deployed
 # tree (e.g. a misconfigured build that copies src/ alongside dist/),
 # force it to be served as JavaScript so the browser will execute it

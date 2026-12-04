@@ -2,28 +2,116 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { createPlannerModel, searchCities } from "./planner-core.ts";
+import {
+  PARITY_CITIES,
+  PARITY_EXPECTED,
+  PARITY_ROUTE_PAIRS
+} from "./planner-parity-fixture.ts";
+import { makeUndirectedRouteKey } from "../data/route-keys.ts";
+import type { PlannerCity } from "../types/planner-dataset.ts";
 
-const cities = [
-  { name: "Paris", country: "France", interest: 9, lat: 48.8566, lon: 2.3522, pop: 2_100_000 },
-  { name: "Lyon", country: "France", interest: 8, lat: 45.764, lon: 4.8357, pop: 515_000 },
-  { name: "Dijon", country: "France", interest: 7, lat: 47.322, lon: 5.0415, pop: 156_000 },
-  { name: "Marseille", country: "France", interest: 8, lat: 43.2965, lon: 5.3698, pop: 870_000 },
-  { name: "Aix-en-Provence", country: "France", interest: 6, lat: 43.5297, lon: 5.4474, pop: 148_000 }
+const cities = PARITY_CITIES;
+const [PARIS, LYON, DIJON, MARSEILLE, AIX, BADEN_DE, BADEN_CH] = cities.map((c) => c.id) as [
+  string, string, string, string, string, string, string
 ];
 
 const routeData = {
-  "Paris-Lyon": 120,
-  "Paris-Dijon": 95,
-  "Dijon-Lyon": 70,
-  "Lyon-Marseille": 105,
-  "Marseille-Aix-en-Provence": 15
+  [makeUndirectedRouteKey(PARIS, LYON)]: 120,
+  [makeUndirectedRouteKey(PARIS, DIJON)]: 95,
+  [makeUndirectedRouteKey(DIJON, LYON)]: 70,
+  [makeUndirectedRouteKey(LYON, MARSEILLE)]: 105,
+  [makeUndirectedRouteKey(MARSEILLE, AIX)]: 15
 };
 
-test("createPlannerModel builds fastest path with indexed routing", () => {
-  const model = createPlannerModel(cities, routeData);
-  const route = model.dijkstra("Paris", "Marseille");
+function build(): ReturnType<typeof createPlannerModel> {
+  return createPlannerModel(cities, {}, { routePairs: PARITY_ROUTE_PAIRS });
+}
 
-  assert.deepEqual(route!.path, ["Paris", "Lyon", "Marseille"]);
+test("parity fixture: fastest paths by id", () => {
+  const model = build();
+  const route = model.dijkstra(PARIS, MARSEILLE);
+  assert.equal(route?.time, PARITY_EXPECTED.parisToMarseille.time);
+  assert.deepEqual(route?.path, PARITY_EXPECTED.parisToMarseille.path);
+
+  const toAix = model.dijkstra(PARIS, AIX);
+  assert.equal(toAix?.time, PARITY_EXPECTED.parisToAix.time);
+  assert.deepEqual(toAix?.path, PARITY_EXPECTED.parisToAix.path);
+
+  const badens = model.dijkstra(BADEN_DE, BADEN_CH);
+  assert.equal(badens?.time, PARITY_EXPECTED.badenDeToBadenCh.time);
+  assert.deepEqual(badens?.path, PARITY_EXPECTED.badenDeToBadenCh.path);
+});
+
+test("parity fixture: reachable distances are keyed by id and omit unreachable cities", () => {
+  const distances = build().dijkstraAll(PARIS);
+  assert.deepEqual(distances, PARITY_EXPECTED.distancesFromParis);
+});
+
+test("parity fixture: search returns cities with ids in rank order", () => {
+  const model = build();
+  assert.deepEqual(model.searchCities("baden", 10).map((c) => c.id), PARITY_EXPECTED.searchBaden);
+  assert.deepEqual(
+    model.searchCities("zurich", 10).map((c) => c.id),
+    PARITY_EXPECTED.searchZurichDiacritics
+  );
+  assert.deepEqual(
+    model.searchCities("france", 3).map((c) => c.id),
+    PARITY_EXPECTED.searchFrance
+  );
+});
+
+test("parity fixture: interesting-stop suggestions are keyed by id", () => {
+  const plan = build().deriveTripPlan([PARIS, MARSEILLE]);
+  assert.deepEqual(
+    plan.suggestions.map(({ id, afterStop, detourMin }) => ({ id, afterStop, detourMin })),
+    PARITY_EXPECTED.suggestionsParisMarseille
+  );
+  assert.equal(plan.suggestions[0]?.city.name, "Lyon");
+});
+
+test("same id routes to itself only when the id is known", () => {
+  const model = build();
+  assert.deepEqual(model.dijkstra(PARIS, PARIS)?.path, [PARIS]);
+  assert.equal(model.dijkstra(PARIS, PARIS)?.time, 0);
+  assert.equal(model.dijkstra("nope", "nope"), null);
+  assert.equal(model.dijkstra(PARIS, "nope"), null);
+  assert.deepEqual(model.dijkstraAll("nope"), {});
+  // Display names are not ids.
+  assert.equal(model.dijkstra("Paris", "Lyon"), null);
+});
+
+test("disconnected cities have no route", () => {
+  const model = build();
+  assert.equal(model.dijkstra(PARIS, "island-is-ii99"), null);
+});
+
+test("duplicate city ids are rejected at construction", () => {
+  const dupe: PlannerCity[] = [...cities, { ...cities[0]!, name: "Paris Again" }];
+  assert.throws(() => createPlannerModel(dupe, {}, {}), /duplicate city id: paris-fr-aa11/);
+});
+
+test("non-finite coordinates are rejected at construction", () => {
+  const bad: PlannerCity[] = [{ ...cities[0]!, lat: Number.NaN }];
+  assert.throws(() => createPlannerModel(bad, {}, {}), /non-finite/);
+});
+
+test("unknown route endpoints are reported as invalid, not routed", () => {
+  const model = createPlannerModel(cities, {}, {
+    routePairs: [
+      { from: PARIS, to: LYON, minutes: 120 },
+      { from: PARIS, to: "nope", minutes: 5 },
+      { from: PARIS, to: PARIS, minutes: 0 }
+    ]
+  });
+  assert.deepEqual(model.invalidRouteKeys, ["paris-fr-aa11|nope", "paris-fr-aa11|paris-fr-aa11"]);
+  assert.equal(model.edges.length, 1);
+});
+
+test("createPlannerModel builds fastest path from legacy routeData keys", () => {
+  const model = createPlannerModel(cities, routeData);
+  const route = model.dijkstra(PARIS, MARSEILLE);
+
+  assert.deepEqual(route!.path, [PARIS, LYON, MARSEILLE]);
   assert.equal(route!.time, 225);
   assert.deepEqual(route!.geometry, [
     { lat: 48.8566, lon: 2.3522 },
@@ -32,66 +120,74 @@ test("createPlannerModel builds fastest path with indexed routing", () => {
   ]);
 });
 
-test("dijkstraAll returns sparse reachable distances", () => {
-  const model = createPlannerModel(cities, routeData);
-  const distances = model.dijkstraAll("Paris");
-
-  assert.equal(distances.Paris, 0);
-  assert.equal(distances.Lyon, 120);
-  assert.equal(distances.Marseille, 225);
-  assert.equal(distances["Aix-en-Provence"], 240);
-  assert.equal(Object.hasOwn(distances, "Unknown"), false);
+test("malformed routeData keys are collected as invalid", () => {
+  const model = createPlannerModel(cities, { "Paris-Lyon": 120, [`${PARIS}|${LYON}`]: 120 });
+  assert.deepEqual(model.invalidRouteKeys, ["Paris-Lyon"]);
+  assert.equal(model.edges.length, 1);
 });
 
 test("searchCities normalizes diacritics and ranking", () => {
-  const results = searchCities(cities, {
-    limit: 3,
-    query: "provence"
-  });
-
+  const results = searchCities(cities, { limit: 3, query: "provence" });
   assert.equal(results.length, 1);
-  assert.equal(results[0]!.name, "Aix-en-Provence");
+  assert.equal(results[0]!.id, AIX);
 });
 
-test("model searchCities reuses prepared search index", () => {
-  const model = createPlannerModel(cities, routeData);
-  const results = model.searchCities("france", 2);
-
-  assert.deepEqual(results.map((city) => city.name), ["Paris", "Marseille"]);
-});
-
-test("createPlannerModel accepts prepared route pairs and search index", () => {
+test("createPlannerModel accepts prepared route pairs, geometry and search index", () => {
   const preparedSearchIndex = cities.map((city, cityIndex) => ({
     cityIndex,
     cityNameNormalized: city.name.toLowerCase(),
     countryNormalized: city.country.toLowerCase(),
     searchText: `${city.name.toLowerCase()} ${city.country.toLowerCase()}`
   }));
-  const model = createPlannerModel(cities, routeData, {
+  const model = createPlannerModel(cities, {}, {
     routePairs: [
       {
-        from: "Paris",
+        from: PARIS,
         geometry: [
           { lat: 48.8566, lon: 2.3522 },
           { lat: 47.8, lon: 3.4 },
           { lat: 45.764, lon: 4.8357 }
         ],
         minutes: 120,
-        to: "Lyon"
+        to: LYON
       },
-      { from: "Paris", minutes: 95, to: "Dijon" },
-      { from: "Dijon", minutes: 70, to: "Lyon" },
-      { from: "Lyon", minutes: 105, to: "Marseille" },
-      { from: "Marseille", minutes: 15, to: "Aix-en-Provence" }
+      { from: PARIS, minutes: 95, to: DIJON },
+      { from: DIJON, minutes: 70, to: LYON },
+      { from: LYON, minutes: 105, to: MARSEILLE },
+      { from: MARSEILLE, minutes: 15, to: AIX }
     ],
     searchIndex: preparedSearchIndex
   });
 
-  assert.equal(model.dijkstra("Paris", "Aix-en-Provence")?.time, 240);
-  assert.deepEqual(model.searchCities("aix", 1).map((city) => city.name), ["Aix-en-Provence"]);
-  assert.deepEqual(model.dijkstra("Paris", "Lyon")?.geometry, [
+  assert.equal(model.dijkstra(PARIS, AIX)?.time, 240);
+  assert.deepEqual(model.searchCities("aix", 1).map((city) => city.id), [AIX]);
+  assert.deepEqual(model.dijkstra(PARIS, LYON)?.geometry, [
     { lat: 48.8566, lon: 2.3522 },
     { lat: 47.8, lon: 3.4 },
     { lat: 45.764, lon: 4.8357 }
   ]);
+});
+
+test("augmentGeometry merges id-keyed raw geometry onto matching edges", () => {
+  const model = createPlannerModel(cities, {}, {
+    routePairs: [{ from: PARIS, to: LYON, minutes: 120, isStubGeometry: true }]
+  });
+  const touched = model.augmentGeometry({
+    geometries: [
+      {
+        from_city_id: LYON,
+        to_city_id: PARIS,
+        source: "gtfs_shape_segment",
+        points: [
+          { lat_e5: 4_576_400, lon_e5: 483_570 },
+          { lat_e5: 4_700_000, lon_e5: 300_000 },
+          { lat_e5: 4_885_660, lon_e5: 235_220 }
+        ]
+      }
+    ]
+  });
+  assert.equal(touched.length, 1);
+  assert.equal(touched[0]!.isStubGeometry, false);
+  assert.equal(touched[0]!.geometry?.[0]?.lat, 48.8566);
+  assert.equal(model.dijkstra(PARIS, LYON)?.geometry?.length, 3);
 });

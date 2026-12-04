@@ -31,6 +31,7 @@ import "../components/ae-sidebar.ts";
 import "../components/ae-debug-toggles.ts";
 import "../components/ae-map-loader.ts";
 import "../components/ae-undo-toast.ts";
+import "../attribution/ae-attribution.ts";
 import { setAppContext, type AppContext } from "../runtime/context.ts";
 import { beginMapLoading, updateMapLoadingLabel } from "./map-loading.ts";
 import { signal } from "../runtime/signal.ts";
@@ -108,6 +109,7 @@ function ensureShellMarkup(host: HTMLElement): void {
       <div id="citycount" role="status" aria-live="polite">
         Showing <b id="cc-n">0</b> / <b id="cc-t">0</b> cities
       </div>
+      <ae-attribution></ae-attribution>
       <ae-undo-toast></ae-undo-toast>
     `
   );
@@ -221,9 +223,9 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
       graph,
       labelThreshold,
       deriveAutoPopThreshold: derivePopThresholdForZoom,
-      onCitySelect(name) {
-        diagnostics.info("toggle city requested", { city_name: name });
-        void plannerStore.toggleCity(name).catch((error: unknown) => {
+      onCitySelect(cityId) {
+        diagnostics.info("toggle city requested", { city_id: cityId });
+        void plannerStore.toggleCity(cityId).catch((error: unknown) => {
           diagnostics.error("toggleCity failed", { error: summarizeError(error) });
         });
       },
@@ -277,15 +279,15 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
             pendingInsertAt.set(null);
           }
         },
-        onSelectResult(name: string) {
+        onSelectResult(cityId: string) {
           const insertIndex = pendingInsertAt.peek();
           if (insertIndex !== null) {
             diagnostics.info("inserting search result at gap", {
               insert_at: insertIndex,
-              city_name: name
+              city_id: cityId
             });
             void plannerStore
-              .insertStop(insertIndex, name)
+              .insertStop(insertIndex, cityId)
               .catch((error: unknown) => {
                 diagnostics.error("insertStop failed", {
                   error: summarizeError(error)
@@ -293,7 +295,7 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
               });
             pendingInsertAt.set(null);
           } else {
-            void plannerStore.toggleCity(name).catch((error: unknown) => {
+            void plannerStore.toggleCity(cityId).catch((error: unknown) => {
               diagnostics.error("toggleCity failed", { error: summarizeError(error) });
             });
           }
@@ -301,7 +303,7 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
           void plannerStore.setSearchQuery("").catch((error: unknown) => {
             diagnostics.error("setSearchQuery failed", { error: summarizeError(error) });
           });
-          mapSurface.flyToCity(name);
+          mapSurface.flyToCity(cityId);
         },
         pendingInsertAt,
         requestInsertAt(index: number) {
@@ -355,7 +357,8 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
 
     const urlBinding = bindPlannerUrlState({
       plannerStore,
-      mapSurface
+      mapSurface,
+      cities: dataset.cities
     });
     await urlBinding.hydrate();
     diagnostics.info("url state hydrated");
@@ -448,8 +451,12 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
         diagnostics.info("ae-app shell disposing");
         window.removeEventListener("beforeunload", onBeforeUnload);
         stopGeometryRefetch();
+        stopAutoPop();
         stopUrlSync();
         planner.close();
+        // Removes the map's wheel/pointer/keyboard/resize/DPR listeners,
+        // observers, rAF loops and timers, and drops view-change subscribers.
+        mapSurface.dispose();
       }
     };
     activeShell = resources;
@@ -808,17 +815,19 @@ async function copyText(text: string): Promise<void> {
 
 function buildShareText(
   state: PlannerState,
-  graph: { cityMap: Record<string, { country: string; lat: number; lon: number }> }
+  graph: { cityMap: Record<string, { name: string; country: string; lat: number; lon: number }> }
 ): string {
   const lines = ["My Aetrain Trip\n"];
   const segments = state.segments;
   for (let index = 0; index < state.trip.length; index += 1) {
-    const cityName = state.trip[index];
-    if (cityName === undefined) continue;
-    const city = graph.cityMap[cityName];
+    const cityId = state.trip[index];
+    if (cityId === undefined) continue;
+    const city = graph.cityMap[cityId];
     const segment = index > 0 ? segments[index - 1] : null;
     const segmentTime = segment?.time ? ` (${formatMinutes(segment.time)})` : "";
-    lines.push(`${index + 1}. ${cityName}, ${city ? city.country : ""}${segmentTime}`);
+    lines.push(
+      `${index + 1}. ${city ? city.name : cityId}, ${city ? city.country : ""}${segmentTime}`
+    );
   }
 
   const totalMinutes = segments.reduce(
@@ -828,13 +837,13 @@ function buildShareText(
   const countries: Record<string, true> = {};
   let distanceKm = 0;
   for (let index = 0; index < state.trip.length; index += 1) {
-    const stopName = state.trip[index];
-    if (stopName === undefined) continue;
-    const city = graph.cityMap[stopName];
+    const stopId = state.trip[index];
+    if (stopId === undefined) continue;
+    const city = graph.cityMap[stopId];
     if (city) countries[city.country] = true;
     if (index > 0) {
-      const previousName = state.trip[index - 1];
-      const previous = previousName !== undefined ? graph.cityMap[previousName] : undefined;
+      const previousId = state.trip[index - 1];
+      const previous = previousId !== undefined ? graph.cityMap[previousId] : undefined;
       if (previous && city) {
         distanceKm += haversineLite(previous, city);
       }

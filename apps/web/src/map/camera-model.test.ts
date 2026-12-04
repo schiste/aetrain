@@ -23,7 +23,6 @@ test("mercator projection roundtrips representative coordinates", () => {
 test("zoomCameraAroundPoint preserves the anchored world point on screen", () => {
   const size = { x: 1200, y: 800 };
   const camera = { lat: 50, lon: 10, zoom: 5 };
-  const anchor = { x: 900, y: 240 };
   const cityWorld = mercatorProject(4.8357, 45.764);
 
   const before = projectWorldToScreen(cityWorld, camera, size);

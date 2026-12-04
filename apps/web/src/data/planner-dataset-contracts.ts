@@ -11,15 +11,22 @@ import type {
   RawEdgeGeometries,
   RawEdgeGeometryPoint,
   RawStationArtifact,
-  RoutePair,
-  RuntimeArtifactMeta,
-  SearchIndexEntry
+  RuntimeArtifactMeta
 } from "../types/planner-dataset.ts";
+import { parseRouteKey } from "./route-keys.ts";
 
 export function assertPlannerDataset(
   dataset: unknown,
   context = "planner dataset"
 ): PlannerDataset {
+  assertPlannerDatasetShape(dataset, context);
+  return dataset;
+}
+
+function assertPlannerDatasetShape(
+  dataset: unknown,
+  context: string
+): asserts dataset is PlannerDataset {
   assertRecord(dataset, context);
 
   if (dataset.id !== "production") {
@@ -46,14 +53,20 @@ export function assertPlannerDataset(
   if (dataset.meta !== undefined) {
     assertRuntimeArtifactMeta(dataset.meta, `${context}.meta`);
   }
-
-  return dataset as unknown as PlannerDataset;
 }
 
 export function assertProductionArtifactBundle(
   bundle: unknown,
   context = "production artifact bundle"
 ): ProductionArtifactBundle {
+  assertProductionArtifactBundleShape(bundle, context);
+  return bundle;
+}
+
+function assertProductionArtifactBundleShape(
+  bundle: unknown,
+  context: string
+): asserts bundle is ProductionArtifactBundle {
   assertRecord(bundle, context);
   assertRuntimeArtifactMeta(bundle.meta, `${context}.meta`);
   assertRuntimeCities(bundle.rawCities, `${context}.rawCities`);
@@ -65,10 +78,9 @@ export function assertProductionArtifactBundle(
     bundle.rawEdgeGeometries,
     `${context}.rawEdgeGeometries`
   );
-  return bundle as unknown as ProductionArtifactBundle;
 }
 
-function assertRuntimeArtifactMeta(
+export function assertRuntimeArtifactMeta(
   meta: unknown,
   context: string
 ): asserts meta is RuntimeArtifactMeta {
@@ -92,10 +104,16 @@ function assertCities(cities: unknown, context: string): asserts cities is Plann
     throw new Error(`${context} must be an array`);
   }
 
+  const seenIds = new Set<string>();
   for (let index = 0; index < cities.length; index += 1) {
     const cityContext = `${context}[${index}]`;
     const city = cities[index];
     assertRecord(city, cityContext);
+    assertString(city.id, `${cityContext}.id`);
+    if (seenIds.has(city.id)) {
+      throw new Error(`${cityContext}.id duplicates an earlier city: ${city.id}`);
+    }
+    seenIds.add(city.id);
     assertString(city.name, `${cityContext}.name`);
     assertString(city.country, `${cityContext}.country`);
     assertFiniteNumber(city.lat, `${cityContext}.lat`);
@@ -120,6 +138,7 @@ function assertPlannerStations(
     assertRecord(station, stationContext);
     assertString(station.stationId, `${stationContext}.stationId`);
     assertString(station.name, `${stationContext}.name`);
+    assertString(station.cityId, `${stationContext}.cityId`);
     assertString(station.cityName, `${stationContext}.cityName`);
     assertFiniteNumber(station.cityIndex, `${stationContext}.cityIndex`);
     assertFiniteNumber(station.lat, `${stationContext}.lat`);
@@ -161,7 +180,7 @@ function assertRouteData(routeData: unknown, context: string): void {
   assertRecord(routeData, context);
 
   for (const [routeKey, durationMinutes] of Object.entries(routeData)) {
-    if (!routeKey || !routeKey.includes("-")) {
+    if (parseRouteKey(routeKey) === null) {
       throw new Error(
         `${context} contains an invalid route key: ${JSON.stringify(routeKey)}`
       );
@@ -177,7 +196,7 @@ function assertRouteData(routeData: unknown, context: string): void {
   }
 }
 
-function assertRuntimeCities(
+export function assertRuntimeCities(
   rawCities: unknown,
   context: string
 ): asserts rawCities is RawCity[] {
@@ -185,11 +204,16 @@ function assertRuntimeCities(
     throw new Error(`${context} must be an array`);
   }
 
+  const seenIds = new Set<string>();
   for (let index = 0; index < rawCities.length; index += 1) {
     const cityContext = `${context}[${index}]`;
     const city = rawCities[index];
     assertRecord(city, cityContext);
     assertString(city.city_id, `${cityContext}.city_id`);
+    if (seenIds.has(city.city_id)) {
+      throw new Error(`${cityContext}.city_id duplicates an earlier city: ${city.city_id}`);
+    }
+    seenIds.add(city.city_id);
     assertString(city.display_name, `${cityContext}.display_name`);
     assertString(city.country_code, `${cityContext}.country_code`);
     assertLocation(city.location, `${cityContext}.location`);
@@ -266,7 +290,7 @@ function assertCityRailProfile(profile: unknown, context: string): void {
   }
 }
 
-function assertRuntimeEdges(
+export function assertRuntimeEdges(
   rawEdges: unknown,
   context: string
 ): asserts rawEdges is RawEdge[] {
@@ -284,7 +308,7 @@ function assertRuntimeEdges(
   }
 }
 
-function assertRuntimeStationArtifact(
+export function assertRuntimeStationArtifact(
   artifact: unknown,
   context: string
 ): asserts artifact is RawStationArtifact {
@@ -406,14 +430,6 @@ function assertPlannerArtifacts(
       assertString(entryRecord.cityNameNormalized, `${entryContext}.cityNameNormalized`);
       assertString(entryRecord.countryNormalized, `${entryContext}.countryNormalized`);
       assertString(entryRecord.searchText, `${entryContext}.searchText`);
-    }
-  }
-
-  if (artifacts.nameByCityId !== undefined) {
-    assertRecord(artifacts.nameByCityId, `${context}.nameByCityId`);
-    for (const [cityId, displayName] of Object.entries(artifacts.nameByCityId)) {
-      assertString(cityId, `${context}.nameByCityId key`);
-      assertString(displayName, `${context}.nameByCityId[${cityId}]`);
     }
   }
 }

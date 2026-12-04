@@ -189,18 +189,18 @@ defineComponent("ae-trip-list", (host) => {
       // restore the right stop — once removeStop resolves, ctx.state()
       // has already shifted indexes.
       const stateBeforeRemoval = ctx.state();
-      const removedName = stateBeforeRemoval.trip[index];
+      const removedId = stateBeforeRemoval.trip[index];
       diagnostics.info("remove stop requested", {
         index,
-        city_name: removedName ?? null
+        city_id: removedId ?? null
       });
       void ctx.store
         .removeStop(index)
         .then((changed) => {
-          if (!changed || !removedName) return;
+          if (!changed || !removedId) return;
           document.dispatchEvent(
             new CustomEvent("aetrain:request-undo-toast", {
-              detail: { cityName: removedName, index }
+              detail: { cityId: removedId, index }
             })
           );
         })
@@ -208,9 +208,9 @@ defineComponent("ae-trip-list", (host) => {
           diagnostics.error("removeStop failed", { error: summarizeError(error) });
         });
     };
-    const onAddAfter = (index: number, name: string) => () => {
-      diagnostics.info("add stop requested", { index, city_name: name });
-      void ctx.store.addStopAfter(index, name).catch((error: unknown) => {
+    const onAddAfter = (index: number, cityId: string) => () => {
+      diagnostics.info("add stop requested", { index, city_id: cityId });
+      void ctx.store.addStopAfter(index, cityId).catch((error: unknown) => {
         diagnostics.error("addStopAfter failed", { error: summarizeError(error) });
       });
     };
@@ -221,18 +221,20 @@ defineComponent("ae-trip-list", (host) => {
 
     const items: DocumentFragment[] = [];
     for (let index = 0; index < state.trip.length; index += 1) {
-      const cityName = state.trip[index];
-      if (cityName === undefined) continue;
-      const city = ctx.graph.cityMap[cityName];
+      const cityId = state.trip[index];
+      if (cityId === undefined) continue;
+      const city = ctx.graph.cityMap[cityId];
+      const cityName = city?.name ?? cityId;
+      const nameOf = (id: string): string => ctx.graph.cityMap[id]?.name ?? id;
       const segment = index > 0 ? segments[index - 1] : null;
       const intermediateStops =
         segment?.path && segment.path.length > 2
-          ? segment.path.slice(1, -1)
+          ? segment.path.slice(1, -1).map(nameOf)
           : [];
 
       let badge: DocumentFragment | null = null;
       if (segment?.time) {
-        const previousStop = state.trip[index - 1] ?? "";
+        const previousStop = nameOf(state.trip[index - 1] ?? "");
         badge = html`<div class="tt">${`🚂 ${formatMinutes(segment.time)} from ${previousStop}`}</div>`;
       } else if (index > 0) {
         badge = html`<div class="tt err">⚠ No route found</div>`;
@@ -267,7 +269,7 @@ defineComponent("ae-trip-list", (host) => {
             <div class="cn">
               ${cityName}
               ${city
-                ? html`<span style="color:#475569;font-size:10px"> ${popLabel}</span>`
+                ? html`<span class="ti-pop"> ${popLabel}</span>`
                 : null}
             </div>
             <div class="cc">${meta}</div>
@@ -300,7 +302,7 @@ defineComponent("ae-trip-list", (host) => {
        // order: stop → "+ Insert stop" → suggested cities for this gap.
       if (index < state.trip.length - 1) {
         const insertAt = index + 1;
-        const nextStop = state.trip[insertAt] ?? "";
+        const nextStop = nameOf(state.trip[insertAt] ?? "");
         const insertLabel = `Insert a stop between ${cityName} and ${nextStop}`;
         items.push(html`
           <div
@@ -327,22 +329,23 @@ defineComponent("ae-trip-list", (host) => {
           suggestion.detourMin > 0
             ? `+${formatMinutes(suggestion.detourMin)} detour`
             : "on your route";
-        const suggestionLabel = `Add ${suggestion.name} after stop ${index + 1}`;
+        const suggestionLabel = `Add ${suggestion.city.name} after stop ${index + 1}`;
         items.push(html`
           <div
             class="suggest"
             data-action="add-stop"
             data-index=${String(index)}
-            data-city=${encodeURIComponent(suggestion.name)}
+            data-city=${encodeURIComponent(suggestion.city.name)}
+            data-city-id=${suggestion.id}
             role="button"
             tabindex="0"
             aria-label=${suggestionLabel}
-            onclick=${onAddAfter(index, suggestion.name)}
-            onkeydown=${onSuggestionKeydown(onAddAfter(index, suggestion.name))}
+            onclick=${onAddAfter(index, suggestion.id)}
+            onkeydown=${onSuggestionKeydown(onAddAfter(index, suggestion.id))}
           >
             <span aria-hidden="true">💎</span>
-            <span class="sg-n">${suggestion.name}</span>
-            <span style="color:#475569">${suggestion.city.country}</span>
+            <span class="sg-n">${suggestion.city.name}</span>
+            <span class="sg-c">${suggestion.city.country}</span>
             <span class="sg-i">${`★${String(suggestion.city.interest)} · ${detourLabel}`}</span>
           </div>
         `);

@@ -13,7 +13,9 @@ import type {
 } from "./planner-dataset.ts";
 
 export interface PlannerEdge {
+  /** Canonical city id. */
   from: string;
+  /** Canonical city id. */
   to: string;
   fromIndex: number;
   toIndex: number;
@@ -42,16 +44,19 @@ export interface PlannerSearchIndexEntry {
 
 export interface PlannerRouteResult {
   time: number;
+  /** Canonical city ids, origin to destination inclusive. */
   path: string[];
   geometry?: GeoPoint[];
 }
 
+/** Minutes keyed by canonical city id. */
 export type PlannerReachableDistances = Record<string, number>;
 
-export interface PlannerSegment extends PlannerRouteResult {}
+export type PlannerSegment = PlannerRouteResult;
 
 export interface PlannerSuggestion {
-  name: string;
+  /** Canonical city id (same as `city.id`). */
+  id: string;
   city: PlannerCity;
   afterStop: number;
   detourMin: number;
@@ -67,8 +72,10 @@ export type PlannerEngineKind = "wasm" | "js-fallback";
 
 export interface PlannerModelMetadata {
   cities: PlannerCity[];
+  /** City lookup keyed by canonical city id. */
   cityMap: Record<string, PlannerCity>;
   edges: PlannerEdge[];
+  /** Dropped edges as `"<fromId>|<toId>"` (or the raw key if unparsable). */
   invalidRouteKeys: string[];
   /**
    * Identifies the engine that produced this metadata. Optional so legacy
@@ -80,13 +87,13 @@ export interface PlannerModelMetadata {
 
 export interface PlannerModel extends PlannerModelMetadata {
   adjacency: PlannerAdjacencyEntry[][];
-  cityIndexByName: Map<string, number>;
+  cityIndexById: Map<string, number>;
   searchIndex: PlannerSearchIndexEntry[];
-  dijkstra(startName: string, endName: string): PlannerRouteResult | null;
-  dijkstraAll(startName: string): PlannerReachableDistances;
+  dijkstra(startId: string, endId: string): PlannerRouteResult | null;
+  dijkstraAll(startId: string): PlannerReachableDistances;
   findInterestingStops(
     segments: (PlannerSegment | null)[],
-    tripNames: string[]
+    tripIds: string[]
   ): PlannerSuggestion[];
   deriveTripPlan(trip: string[]): PlannerTripPlan;
   searchCities(query: string, limit?: number): PlannerCity[];
@@ -107,6 +114,7 @@ export interface PlannerModel extends PlannerModelMetadata {
 export interface PlannerEngine {
   metadata: PlannerModelMetadata;
   close(): void;
+  /** `trip` is an ordered list of canonical city ids. */
   deriveTripPlan(args: { trip: string[] }): Promise<PlannerTripPlan>;
   searchCities(args: { query: string; limit: number }): Promise<PlannerCity[]>;
   /**

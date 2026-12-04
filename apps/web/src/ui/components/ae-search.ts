@@ -11,6 +11,7 @@ import { html } from "../runtime/html.ts";
 import { tryUseAppContext } from "../runtime/context.ts";
 import { formatPopulation } from "../runtime/format.ts";
 import type { PlannerCity } from "../../types/planner-dataset.ts";
+import { createBlurCloseGuard } from "./search-blur-guard.ts";
 
 const diagnostics = createDiagnostics("web/ui/search");
 
@@ -91,9 +92,21 @@ defineComponent("ae-search", (host) => {
     input.setAttribute("aria-expanded", "false");
     input.setAttribute("aria-label", "Search for a city to add to your trip");
 
+    // A pending blur-close (scheduled when a result was clicked) must not
+    // outlive new interaction, or it closes the dropdown the user just
+    // reopened by typing the next query. See search-blur-guard.ts.
+    const blurGuard = createBlurCloseGuard({
+      close: () => tryUseAppContext()?.search.setOpen(false),
+      isFocused: () => document.activeElement === input
+    });
+
+    input.addEventListener("focus", () => {
+      blurGuard.cancel();
+    });
     input.addEventListener("input", () => {
       const liveCtx = tryUseAppContext();
       if (!liveCtx) return;
+      blurGuard.cancel();
       activeIndex = -1;
       liveCtx.search.setOpen(true);
       diagnostics.debug("search input changed", { query: input.value });
@@ -116,10 +129,7 @@ defineComponent("ae-search", (host) => {
       }, delay);
     });
     input.addEventListener("blur", () => {
-      const liveCtx = tryUseAppContext();
-      window.setTimeout(() => {
-        liveCtx?.search.setOpen(false);
-      }, 200);
+      blurGuard.onBlur();
     });
     input.addEventListener("keydown", (event: KeyboardEvent) => {
       const liveCtx = tryUseAppContext();
@@ -145,9 +155,10 @@ defineComponent("ae-search", (host) => {
         if (!picked) return;
         event.preventDefault();
         diagnostics.info("selected search result via keyboard", {
+          city_id: picked.id,
           city_name: picked.name
         });
-        liveCtx.search.onSelectResult(picked.name);
+        liveCtx.search.onSelectResult(picked.id);
         activeIndex = -1;
         return;
       }
@@ -171,11 +182,12 @@ defineComponent("ae-search", (host) => {
       if (!(target instanceof Element)) return;
       const item = target.closest(".sri");
       if (!item) return;
-      const dataCity = item.getAttribute("data-city");
-      if (dataCity === null) return;
-      const cityName = decodeURIComponent(dataCity);
-      diagnostics.info("selected search result", { city_name: cityName });
-      liveCtx.search.onSelectResult(cityName);
+      // data-city is the display name (kept for tests/selectors); the
+      // canonical id travels in data-city-id.
+      const cityId = item.getAttribute("data-city-id");
+      if (cityId === null) return;
+      diagnostics.info("selected search result", { city_id: cityId });
+      liveCtx.search.onSelectResult(cityId);
     });
 
     wrapper.append(input, dropdown);
@@ -203,8 +215,10 @@ defineComponent("ae-search", (host) => {
       // placeholder also flips to give context — the user came in from
       // a gap-insert affordance, not a generic search.
       if (insertAt !== null) {
-        const beforeStop = state.trip[insertAt - 1] ?? "";
-        const afterStop = state.trip[insertAt] ?? "";
+        const beforeId = state.trip[insertAt - 1] ?? "";
+        const afterId = state.trip[insertAt] ?? "";
+        const beforeStop = ctx.graph.cityMap[beforeId]?.name ?? beforeId;
+        const afterStop = ctx.graph.cityMap[afterId]?.name ?? afterId;
         inputNode.placeholder = `Insert a city between ${beforeStop} and ${afterStop}…`;
         if (document.activeElement !== inputNode) {
           inputNode.focus();
@@ -235,7 +249,7 @@ defineComponent("ae-search", (host) => {
       // Replace dropdown contents.
       dropdownNode.replaceChildren(
         ...matches.map((city, index) =>
-          renderResult(city, state.trip.includes(city.name), index)
+          renderResult(city, state.trip.includes(city.id), index)
         )
       );
       dropdownNode.style.display = showDropdown ? "block" : "none";
@@ -266,6 +280,7 @@ function renderResult(
       role="option"
       aria-selected="false"
       data-city=${encodeURIComponent(city.name)}
+      data-city-id=${city.id}
     >
       <span class="sn">${city.name}</span>
       <span class="sc">${`${city.country} · ${formatPopulation(city.pop)}`}</span>

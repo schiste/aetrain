@@ -123,6 +123,7 @@ test("buildProductionPlannerData uses rail map locations for markers and fallbac
   assert.equal(dataset.cities[0]!.lon, 2.3546);
   assert.deepEqual(dataset.stations, [
     {
+      cityId: "paris-fr",
       cityIndex: 0,
       cityName: "Paris",
       lat: 48.84055,
@@ -143,4 +144,75 @@ test("buildProductionPlannerData uses rail map locations for markers and fallbac
     { lat: 48.8801, lon: 2.3546 },
     { lat: 45.7606, lon: 4.8594 }
   ]);
+});
+
+function rawCity(id: string, name: string, country: string) {
+  return {
+    city_id: id,
+    country_code: country,
+    display_name: name,
+    interest_score: 5,
+    location: { lat: 47, lon: 8 },
+    population: 10_000
+  };
+}
+
+const META = { dataset_version: "t", generated_at: "2026-01-01T00:00:00Z", schema_version: 1 };
+
+test("buildProductionPlannerData keys cities, route pairs and route data by canonical id", () => {
+  const dataset = buildProductionPlannerData({
+    meta: META,
+    rawCities: [
+      rawCity("baden-de-aa", "Baden", "DE"),
+      rawCity("baden-ch-bb", "Baden", "CH"),
+      rawCity("zurich-ch-cc", "Zürich", "CH")
+    ],
+    rawEdges: [
+      { duration_min: 25, from_city_id: "baden-ch-bb", to_city_id: "zurich-ch-cc" },
+      { duration_min: 99, from_city_id: "zurich-ch-cc", to_city_id: "ghost-xx-00" }
+    ],
+    rawEdgeGeometries: { geometries: [] }
+  });
+
+  assert.deepEqual(dataset.cities.map((c) => c.id), ["baden-de-aa", "baden-ch-bb", "zurich-ch-cc"]);
+  // Names stay display-only and disambiguated.
+  assert.deepEqual(dataset.cities.map((c) => c.name), [
+    "Baden (Germany)",
+    "Baden (Switzerland)",
+    "Zürich"
+  ]);
+  // Edges to unknown cities are skipped; the rest are id-keyed.
+  assert.deepEqual(
+    dataset.plannerArtifacts!.routePairs!.map((p) => [p.from, p.to, p.minutes]),
+    [["baden-ch-bb", "zurich-ch-cc", 25]]
+  );
+  assert.deepEqual(dataset.routeData, { "baden-ch-bb|zurich-ch-cc": 25 });
+});
+
+test("adding a same-named city renames display names but never ids", () => {
+  const base = { meta: META, rawEdges: [], rawEdgeGeometries: { geometries: [] } };
+  const before = buildProductionPlannerData({
+    ...base,
+    rawCities: [rawCity("baden-de-aa", "Baden", "DE")]
+  });
+  const after = buildProductionPlannerData({
+    ...base,
+    rawCities: [rawCity("baden-de-aa", "Baden", "DE"), rawCity("baden-ch-bb", "Baden", "CH")]
+  });
+  assert.equal(before.cities[0]!.name, "Baden");
+  assert.equal(after.cities[0]!.name, "Baden (Germany)");
+  assert.equal(before.cities[0]!.id, after.cities[0]!.id);
+});
+
+test("buildProductionPlannerData rejects duplicate city ids", () => {
+  assert.throws(
+    () =>
+      buildProductionPlannerData({
+        meta: META,
+        rawCities: [rawCity("dup-aa", "A", "FR"), rawCity("dup-aa", "B", "FR")],
+        rawEdges: [],
+        rawEdgeGeometries: { geometries: [] }
+      }),
+    /duplicates an earlier city/
+  );
 });

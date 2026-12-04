@@ -3,7 +3,7 @@
 This directory now contains two things:
 
 - the modularized web app entry used for local development
-- the original single-file prototype in [prototype/index.html](./prototype/index.html)
+- (the original single-file prototype has been removed)
 
 ## What it is
 

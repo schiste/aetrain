@@ -5,10 +5,19 @@ const PREVIEW_PORT = 4317;
 export default defineConfig({
   testDir: "./e2e",
   timeout: 30_000,
-  expect: { timeout: 5_000 },
+  expect: {
+    timeout: 5_000,
+    toHaveScreenshot: { animations: "disabled", caret: "hide", scale: "css", maxDiffPixels: 200 }
+  },
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 1 : 0,
+  // Baselines are per platform ({name}-{project}-{platform}.png). On CI a
+  // missing baseline must fail loudly rather than silently self-writing;
+  // the visual-regression workflow's dispatch mode sets
+  // UPDATE_VISUAL_BASELINES=1 to generate them. Locally, missing baselines are
+  // written on first run.
+  updateSnapshots: process.env.CI && !process.env.UPDATE_VISUAL_BASELINES ? "none" : "missing",
   reporter: process.env.CI ? [["github"], ["list"]] : "list",
   use: {
     baseURL: `http://127.0.0.1:${PREVIEW_PORT}`,

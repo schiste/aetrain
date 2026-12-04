@@ -9,7 +9,13 @@ import initWasm, {
 } from "../../../rust/aetrain-routing-wasm/pkg/aetrain_routing_wasm.js";
 import wasmUrl from "../../../rust/aetrain-routing-wasm/pkg/aetrain_routing_wasm_bg.wasm?url";
 
+/**
+ * `id` is the canonical Aetrain city id and the only key the engine routes
+ * on; `name` is display/search data. Ids must be unique and coordinates
+ * finite or `createWasmPlannerEngine` rejects.
+ */
 export interface PlannerNodeInput {
+  id: string;
   name: string;
   lat: number;
   lon: number;
@@ -19,18 +25,22 @@ export interface PlannerNodeInput {
 }
 
 export interface PlannerEdgeInput {
+  /** Canonical city id. */
   from: string;
+  /** Canonical city id. */
   to: string;
   minutes: number;
 }
 
 export interface PlannerRouteResult {
   time: number;
+  /** Canonical city ids, origin to destination inclusive. */
   path: string[];
 }
 
 export interface PlannerSuggestion {
-  name: string;
+  /** Canonical city id of the suggested stop. */
+  id: string;
   afterStop: number;
   detourMin: number;
 }
@@ -38,8 +48,10 @@ export interface PlannerSuggestion {
 export interface WasmPlannerEngine {
   cityCount(): number;
   edgeCount(): number;
-  invalidEdgeKeys(): string[];
+  /** Edges dropped at build time, as `[fromId, toId]` pairs. */
+  invalidEdges(): [string, string][];
   shortestPath(from: string, to: string): PlannerRouteResult | null;
+  /** Distances keyed by canonical city id. */
   shortestPathAll(from: string): Record<string, number>;
   findInterestingStops(
     trip: readonly string[],
@@ -78,13 +90,21 @@ export async function createWasmPlannerEngine(
   edges: readonly PlannerEdgeInput[]
 ): Promise<WasmPlannerEngine> {
   await ensureWasmInitialised();
-  const graph = new WasmPlannerGraph(nodes, edges);
+  // Throws (a string from Rust) on duplicate ids / non-finite coordinates.
+  let graph: WasmPlannerGraph;
+  try {
+    graph = new WasmPlannerGraph(nodes, edges);
+  } catch (error) {
+    throw error instanceof Error
+      ? error
+      : new Error(`wasm planner graph construction failed: ${String(error)}`);
+  }
   let disposed = false;
 
   return {
     cityCount: () => graph.cityCount(),
     edgeCount: () => graph.edgeCount(),
-    invalidEdgeKeys: () => graph.invalidEdgeKeys() as string[],
+    invalidEdges: () => graph.invalidEdges() as [string, string][],
     shortestPath: (from: string, to: string) =>
       graph.shortestPath(from, to) as PlannerRouteResult | null,
     shortestPathAll: (from: string) =>
