@@ -59,3 +59,7 @@ output/playwright/
 
 # Production dataset output (generated; published to R2, see docs/data-storage.md)
 apps/web/public/data/production/
+
+# Local data-refresh outputs (versioned layout + gate reports); published to R2, never committed
+/dist-data/
+/refresh-reports/
