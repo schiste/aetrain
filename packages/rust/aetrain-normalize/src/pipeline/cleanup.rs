@@ -567,10 +567,23 @@ pub(super) fn canonical_cleaned_name_rank(
 }
 
 pub(super) fn explicit_abbreviation_expansion(city: &aetrain_domain::City) -> Option<String> {
-    match (
-        city.country_code.as_str(),
-        normalize_name(&city.display_name).as_str(),
-    ) {
+    let normalized = normalize_name(&city.display_name);
+    if let Some(expanded) = explicit_abbreviation_code_expansion(&city.country_code, &normalized) {
+        return Some(expanded);
+    }
+    // DELFI also names main stations "<code> Hbf ..." ("MG Hbf /Europaplatz"):
+    // the code followed by a main-station qualifier is the same city.
+    let mut tokens = normalized.split_whitespace();
+    let code = tokens.next()?;
+    let rest = tokens.collect::<Vec<_>>();
+    if rest.is_empty() || !rest.iter().any(|token| matches!(*token, "hbf" | "bf")) {
+        return None;
+    }
+    explicit_abbreviation_code_expansion(&city.country_code, code)
+}
+
+fn explicit_abbreviation_code_expansion(country_code: &str, code: &str) -> Option<String> {
+    match (country_code, code) {
         ("DE", "d") => Some("Dusseldorf".to_string()),
         ("DE", "fds") => Some("Freudenstadt".to_string()),
         ("DE", "gd") => Some("Schwabisch Gmund".to_string()),
@@ -1013,5 +1026,20 @@ mod tests {
             explicit_abbreviation_expansion(&d).as_deref(),
             Some("Dusseldorf")
         );
+
+        let mg_hbf = City {
+            display_name: "Mg Hbf Europaplatz".to_string(),
+            ..d.clone()
+        };
+        assert_eq!(
+            explicit_abbreviation_expansion(&mg_hbf).as_deref(),
+            Some("Monchengladbach")
+        );
+        // A district after the code is not the main station: left alone.
+        let mg_rheydt = City {
+            display_name: "Mg Rheydt".to_string(),
+            ..d
+        };
+        assert_eq!(explicit_abbreviation_expansion(&mg_rheydt), None);
     }
 }
