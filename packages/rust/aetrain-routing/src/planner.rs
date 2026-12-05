@@ -40,6 +40,9 @@ pub struct PlannerNode {
     pub country: String,
     pub population: u64,
     pub interest: u8,
+    /// Alternative names (exonyms, native spellings). Searchable only; they
+    /// never replace `name`.
+    pub aliases: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -71,6 +74,7 @@ struct PlannerSearchEntry {
     city_index: usize,
     name_normalized: String,
     country_normalized: String,
+    aliases_normalized: Vec<String>,
     search_text: String,
 }
 
@@ -351,26 +355,30 @@ impl PlannerGraph {
             .collect()
     }
 
+    /// Matches the normalized query against names, aliases, countries and the
+    /// combined search text. Results are ranked by match quality first
+    /// (exact name/alias, then name/alias prefix, then any substring) and,
+    /// within a rank, by the pre-sorted interest/population order. The TS
+    /// engine (`searchCities` in planner-core.ts) implements the same rule.
     pub fn search_cities(&self, query: &str, limit: usize) -> Vec<PlannerNode> {
         let normalized = normalize_query(query);
         if normalized.is_empty() || limit == 0 {
             return Vec::new();
         }
 
-        // Cap the allocation: callers may pass usize::MAX.
-        let mut matches = Vec::with_capacity(limit.min(self.sorted_search.len()));
+        let mut ranked: Vec<(u8, usize)> = Vec::new();
         for entry in &self.sorted_search {
-            if entry.name_normalized.contains(&normalized)
-                || entry.country_normalized.contains(&normalized)
-                || entry.search_text.contains(&normalized)
-            {
-                matches.push(self.cities[entry.city_index].clone());
-                if matches.len() >= limit {
-                    break;
-                }
+            if let Some(rank) = search_rank(entry, &normalized) {
+                ranked.push((rank, entry.city_index));
             }
         }
-        matches
+        // Stable: keeps the interest/population order inside a rank.
+        ranked.sort_by_key(|(rank, _)| *rank);
+        ranked
+            .into_iter()
+            .take(limit)
+            .map(|(_, city_index)| self.cities[city_index].clone())
+            .collect()
     }
 
     fn dijkstra(
@@ -422,6 +430,24 @@ impl PlannerGraph {
     }
 }
 
+/// 0 = exact name/alias, 1 = name/alias prefix, 2 = other substring match.
+fn search_rank(entry: &PlannerSearchEntry, query: &str) -> Option<u8> {
+    let names = || std::iter::once(&entry.name_normalized).chain(entry.aliases_normalized.iter());
+    if names().any(|name| name == query) {
+        return Some(0);
+    }
+    if names().any(|name| name.starts_with(query)) {
+        return Some(1);
+    }
+    if names().any(|name| name.contains(query))
+        || entry.country_normalized.contains(query)
+        || entry.search_text.contains(query)
+    {
+        return Some(2);
+    }
+    None
+}
+
 fn build_sorted_search(cities: &[PlannerNode]) -> Vec<PlannerSearchEntry> {
     let mut indexes: Vec<usize> = (0..cities.len()).collect();
     indexes.sort_by(|&left, &right| {
@@ -440,11 +466,25 @@ fn build_sorted_search(cities: &[PlannerNode]) -> Vec<PlannerSearchEntry> {
             let city = &cities[index];
             let name_normalized = normalize_query(&city.name);
             let country_normalized = normalize_query(&city.country);
-            let search_text = format!("{} {}", name_normalized, country_normalized);
+            let mut aliases_normalized: Vec<String> = city
+                .aliases
+                .iter()
+                .map(|alias| normalize_query(alias))
+                .filter(|alias| !alias.is_empty())
+                .collect();
+            aliases_normalized.sort();
+            aliases_normalized.dedup();
+            let search_text = format!(
+                "{} {} {}",
+                name_normalized,
+                country_normalized,
+                aliases_normalized.join(" ")
+            );
             PlannerSearchEntry {
                 city_index: index,
                 name_normalized,
                 country_normalized,
+                aliases_normalized,
                 search_text,
             }
         })
@@ -493,6 +533,7 @@ mod tests {
             country: country.to_string(),
             population,
             interest,
+            aliases: Vec::new(),
         }
     }
 
@@ -753,6 +794,122 @@ mod tests {
         assert_eq!(poland[0].id, "krakow-pl-1");
 
         assert!(graph.search_cities("   ", 5).is_empty());
+    }
+
+    fn aliased(mut node: PlannerNode, aliases: &[&str]) -> PlannerNode {
+        node.aliases = aliases.iter().map(|alias| alias.to_string()).collect();
+        node
+    }
+
+    fn exonym_graph() -> PlannerGraph {
+        PlannerGraph::new(
+            vec![
+                aliased(
+                    node(
+                        "wien-at-1",
+                        "Wien",
+                        48.2082,
+                        16.3738,
+                        "Austria",
+                        1_900_000,
+                        9,
+                    ),
+                    &["Vienna", "Vienne"],
+                ),
+                aliased(
+                    node(
+                        "geneve-ch-1",
+                        "Genève",
+                        46.2044,
+                        6.1432,
+                        "Switzerland",
+                        200_000,
+                        7,
+                    ),
+                    &["Geneva", "Genf"],
+                ),
+                aliased(
+                    node(
+                        "munchen-de-1",
+                        "München",
+                        48.1351,
+                        11.582,
+                        "Germany",
+                        1_500_000,
+                        9,
+                    ),
+                    &["Munich"],
+                ),
+                aliased(
+                    node("roma-it-1", "Roma", 41.9028, 12.4964, "Italy", 2_800_000, 9),
+                    &["Rome"],
+                ),
+                node(
+                    "romanshorn-ch-1",
+                    "Romanshorn",
+                    47.565,
+                    9.379,
+                    "Switzerland",
+                    11_000,
+                    3,
+                ),
+                node(
+                    "romont-ch-1",
+                    "Romont",
+                    46.695,
+                    6.918,
+                    "Switzerland",
+                    5_000,
+                    2,
+                ),
+                node(
+                    "rome-us-1",
+                    "Rome Junction",
+                    34.25,
+                    -85.18,
+                    "Imported",
+                    1_000,
+                    1,
+                ),
+            ],
+            &[],
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn search_cities_matches_aliases_diacritic_folded() {
+        let graph = exonym_graph();
+        for (query, expected) in [
+            ("vienna", "wien-at-1"),
+            ("Geneva", "geneve-ch-1"),
+            ("genf", "geneve-ch-1"),
+            ("munich", "munchen-de-1"),
+            ("MÜNCHEN", "munchen-de-1"),
+        ] {
+            let hits = graph.search_cities(query, 5);
+            assert_eq!(
+                hits.first().map(|h| h.id.as_str()),
+                Some(expected),
+                "{query}"
+            );
+        }
+    }
+
+    #[test]
+    fn search_cities_ranks_exact_then_prefix_then_substring() {
+        let graph = exonym_graph();
+        let hits = graph.search_cities("rome", 10);
+        let ids: Vec<&str> = hits.iter().map(|h| h.id.as_str()).collect();
+        // Exact alias (Roma/Rome) first, then the "Rome Junction" prefix hit;
+        // Romanshorn and Romont never match "rome".
+        assert_eq!(ids, vec!["roma-it-1", "rome-us-1"]);
+
+        // Prefix ranks above substring even when the substring city is more
+        // important: "gen" is a prefix of Genève/Genf and inside nothing else.
+        let hits = graph.search_cities("rom", 10);
+        assert_eq!(hits[0].id, "roma-it-1");
+        assert!(hits.iter().any(|h| h.id == "romanshorn-ch-1"));
     }
 
     #[test]

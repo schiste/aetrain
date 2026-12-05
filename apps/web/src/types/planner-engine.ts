@@ -39,6 +39,7 @@ export interface PlannerSearchIndexEntry {
   city: PlannerCity;
   cityNameNormalized: string;
   countryNormalized: string;
+  aliasesNormalized: string[];
   searchText: string;
 }
 

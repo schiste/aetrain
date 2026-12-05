@@ -258,16 +258,55 @@ export function searchCities(
     ? createSearchIndex(citiesOrModel)
     : citiesOrModel.searchIndex || createSearchIndex(citiesOrModel.cities || []);
 
-  return searchIndex
-    .filter((entry) => {
-      return (
-        entry.cityNameNormalized.includes(normalizedQuery) ||
-        entry.countryNormalized.includes(normalizedQuery) ||
-        entry.searchText.includes(normalizedQuery)
-      );
-    })
-    .slice(0, limit)
-    .map((entry) => entry.city);
+  return rankSearchMatches(searchIndex, normalizedQuery, limit);
+}
+
+/**
+ * Match quality: 0 = exact name/alias, 1 = name/alias prefix, 2 = any other
+ * substring match (name, alias, country, combined text). Mirrors
+ * `search_rank` in aetrain-routing/src/planner.rs.
+ */
+function searchRank(entry: PlannerSearchIndexEntry, query: string): number | null {
+  const names = [entry.cityNameNormalized, ...entry.aliasesNormalized];
+  if (names.some((name) => name === query)) return 0;
+  if (names.some((name) => name.startsWith(query))) return 1;
+  if (
+    names.some((name) => name.includes(query)) ||
+    entry.countryNormalized.includes(query) ||
+    entry.searchText.includes(query)
+  ) {
+    return 2;
+  }
+  return null;
+}
+
+function compareCodepoints(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
+function rankSearchMatches(
+  searchIndex: PlannerSearchIndexEntry[],
+  normalizedQuery: string,
+  limit: number
+): PlannerCity[] {
+  const ranked: { rank: number; city: PlannerCity }[] = [];
+  for (const entry of searchIndex) {
+    const rank = searchRank(entry, normalizedQuery);
+    if (rank !== null) {
+      ranked.push({ rank, city: entry.city });
+    }
+  }
+  // Same order as the Rust engine: match rank, then interest DESC,
+  // population DESC, name ASC, id ASC.
+  ranked.sort(
+    (left, right) =>
+      left.rank - right.rank ||
+      right.city.interest - left.city.interest ||
+      right.city.pop - left.city.pop ||
+      compareCodepoints(left.city.name, right.city.name) ||
+      compareCodepoints(left.city.id, right.city.id)
+  );
+  return ranked.slice(0, limit).map((match) => match.city);
 }
 
 export function createPlannerModel(
@@ -557,6 +596,7 @@ function createSearchIndex(
           city,
           cityNameNormalized: entry.cityNameNormalized,
           countryNormalized: entry.countryNormalized,
+          aliasesNormalized: entry.aliasesNormalized ?? [],
           searchText: entry.searchText
         };
       })
@@ -574,6 +614,7 @@ function createSearchIndex(
         city,
         cityNameNormalized,
         countryNormalized,
+        aliasesNormalized: [],
         searchText: `${cityNameNormalized} ${countryNormalized}`
       };
     });

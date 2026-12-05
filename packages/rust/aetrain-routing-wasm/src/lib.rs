@@ -32,6 +32,9 @@ pub struct PlannerNodeJs {
     pub country: String,
     pub population: u64,
     pub interest: u8,
+    /// Optional on the wire so older callers keep working.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -86,6 +89,7 @@ impl PlannerGraph {
                 country: n.country,
                 population: n.population,
                 interest: n.interest,
+                aliases: n.aliases,
             })
             .collect();
         let inner_edges: Vec<PlannerEdgeInput> = edges
@@ -178,6 +182,8 @@ impl PlannerGraph {
                 country: n.country,
                 population: n.population,
                 interest: n.interest,
+                // Search hits are resolved by id on the JS side; skip the payload.
+                aliases: Vec::new(),
             })
             .collect();
         serde_wasm_bindgen::to_value(&js_results).map_err(into_js_error)
