@@ -50,6 +50,11 @@ jobs:
       - name: cargo test
         run: cargo test --workspace
 
+      # Release-gate checker used by the scheduled data refresh
+      # (.github/workflows/data-refresh.yml); pure Node, no install step.
+      - name: Dataset gate checker tests
+        run: node --test scripts/check-dataset-gates.test.mjs
+
   audit:
     name: Dependency audit (cargo audit, npm audit)
     runs-on: ubuntu-latest
