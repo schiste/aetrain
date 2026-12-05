@@ -1,8 +1,8 @@
-//! `netex-to-gtfs <input> <output.zip> [--timezone TZ] [--ferry] [--from YYYY-MM-DD] [--to YYYY-MM-DD]`
+//! `netex-to-gtfs <input> <output.zip> [--timezone TZ] [--ferry] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--gazetteer FILE.csv] [--id-scope auto|global|document]`
 
 use std::{env, path::PathBuf, process::ExitCode};
 
-use aetrain_netex::{ConvertOptions, convert_to_gtfs_zip, parse_cli_date};
+use aetrain_netex::{ConvertOptions, IdScope, convert_to_gtfs_zip, parse_cli_date};
 
 fn main() -> ExitCode {
     match run() {
@@ -24,12 +24,21 @@ fn run() -> anyhow::Result<()> {
             "--ferry" => options.include_ferry = true,
             "--from" => options.service_start = args.next().as_deref().and_then(parse_cli_date),
             "--to" => options.service_end = args.next().as_deref().and_then(parse_cli_date),
+            "--gazetteer" => options.gazetteer = args.next().map(PathBuf::from),
+            "--id-scope" => {
+                options.id_scope = match args.next().as_deref() {
+                    Some("auto") => IdScope::Auto,
+                    Some("global") => IdScope::Global,
+                    Some("document") => IdScope::PerDocument,
+                    other => anyhow::bail!("unknown --id-scope {other:?}"),
+                }
+            }
             _ => positional.push(PathBuf::from(arg)),
         }
     }
     let [input, output] = positional.as_slice() else {
         anyhow::bail!(
-            "usage: netex-to-gtfs <input> <output.zip> [--timezone TZ] [--ferry] [--from DATE] [--to DATE]"
+            "usage: netex-to-gtfs <input> <output.zip> [--timezone TZ] [--ferry] [--from DATE] [--to DATE] [--gazetteer FILE.csv] [--id-scope auto|global|document]"
         );
     };
     let report = convert_to_gtfs_zip(input, output, &options)?;

@@ -13,9 +13,11 @@ use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
 use crate::{
     calendar::{Calendar, gtfs_date, parse_date},
-    catalog::{CATALOG_ENTITIES, Catalog, journey_mode},
-    input::{discover_roots, for_each_document},
-    xml::{Node, stream_entities},
+    catalog::{CATALOG_ENTITIES, Catalog, StopRef, journey_mode},
+    gazetteer::Gazetteer,
+    input::{ExtractionLimits, discover_roots, for_each_document},
+    scope::scope_node,
+    xml::{Node, NodeLimits, stream_entities},
 };
 
 #[derive(Debug, Clone)]
@@ -30,6 +32,26 @@ pub struct ConvertOptions {
     pub service_end: Option<Date>,
     /// Longest operating period expanded to dates.
     pub max_period_days: i64,
+    /// Archive bounds (decompression-bomb protection).
+    pub limits: ExtractionLimits,
+    /// Per-entity XML bounds.
+    pub node_limits: NodeLimits,
+    /// How ids are scoped across documents.
+    pub id_scope: IdScope,
+    /// Optional CSV (`id|code,name,lat,lon`) used for stops without coordinates.
+    pub gazetteer: Option<PathBuf>,
+}
+
+/// Scope of local ids. Real NeTEx ids are unique per delivery, but some national
+/// feeds (Czech CIS JR) reuse ids such as `DayType:1` in every per-train file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum IdScope {
+    /// Global unless a collision of day type or journey pattern ids across
+    /// documents is detected, then pass 1 is repeated with per-document scoping.
+    #[default]
+    Auto,
+    Global,
+    PerDocument,
 }
 
 impl Default for ConvertOptions {
@@ -40,6 +62,10 @@ impl Default for ConvertOptions {
             service_start: None,
             service_end: None,
             max_period_days: 800,
+            limits: ExtractionLimits::default(),
+            node_limits: NodeLimits::default(),
+            id_scope: IdScope::Auto,
+            gazetteer: None,
         }
     }
 }
@@ -63,6 +89,11 @@ pub struct ConversionReport {
     pub first_service_date: Option<String>,
     pub last_service_date: Option<String>,
     pub sites_without_wgs84: usize,
+    pub journeys_skipped_invalid_times: usize,
+    pub stops_skipped_inconsistent: usize,
+    pub duplicate_quay_ids: usize,
+    pub stops_located_by_gazetteer: usize,
+    pub id_scope_per_document: bool,
 }
 
 /// GTFS (extended) route type for a NeTEx mode/submode, `None` when the mode is not
@@ -89,18 +120,68 @@ pub fn gtfs_route_type(
     }
 }
 
-fn parse_time(text: Option<&str>) -> Option<i64> {
-    let text = text?.trim();
-    let clock = text.split(['Z', '+']).next()?;
+/// Seconds past midnight for `HH:MM[:SS[.fff]]` with an optional zone suffix.
+/// Hours up to 47 are accepted (NeTEx extensions occasionally exceed 23);
+/// anything else makes the value invalid.
+fn parse_time(text: &str) -> Option<i64> {
+    let clock = text.trim().split(['Z', '+']).next()?;
     let mut parts = clock.split(':');
     let hours: i64 = parts.next()?.parse().ok()?;
     let minutes: i64 = parts.next()?.parse().ok()?;
-    let seconds: i64 = parts
-        .next()
-        .map(|s| s.split('.').next().unwrap_or("0"))
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0);
+    let seconds: i64 = match parts.next() {
+        Some(part) => part.split('.').next()?.parse().ok()?,
+        None => 0,
+    };
+    if parts.next().is_some()
+        || !(0..=MAX_HOURS).contains(&hours)
+        || !(0..60).contains(&minutes)
+        || !(0..60).contains(&seconds)
+    {
+        return None;
+    }
     Some(hours * 3600 + minutes * 60 + seconds)
+}
+
+/// Largest accepted hour value and day offset.
+const MAX_HOURS: i64 = 47;
+const MAX_DAY_OFFSET: i64 = 7;
+/// Largest accepted time within a journey (offset plus time).
+const MAX_JOURNEY_SECONDS: i64 = (MAX_DAY_OFFSET + 2) * 86_400;
+
+/// Time field state: absent, valid, or malformed (invalidates the journey).
+enum Field {
+    Absent,
+    Valid(i64),
+    Invalid,
+}
+
+fn field(node: &Node, name: &str) -> Field {
+    match node.text_of(name) {
+        None => Field::Absent,
+        Some(text) => parse_time(text).map_or(Field::Invalid, Field::Valid),
+    }
+}
+
+fn day_offset(node: &Node, name: &str) -> Option<i64> {
+    match node.text_of(name) {
+        None => Some(0),
+        Some(text) => text
+            .parse::<i64>()
+            .ok()
+            .filter(|value| (0..=MAX_DAY_OFFSET).contains(value)),
+    }
+}
+
+/// Lifts `value` by whole days (one arithmetic step, no loop) until it is at least
+/// `floor`; `None` when the result would leave the accepted range.
+fn at_least(value: i64, floor: i64) -> Option<i64> {
+    let lifted = if value >= floor {
+        value
+    } else {
+        let days = (floor - value).checked_add(86_399)? / 86_400;
+        value.checked_add(days.checked_mul(86_400)?)?
+    };
+    (lifted <= MAX_JOURNEY_SECONDS).then_some(lifted)
 }
 
 fn fmt_time(seconds: i64) -> String {
@@ -138,22 +219,7 @@ struct Emitter<'a> {
 
 impl Emitter<'_> {
     fn stop_location(&self, stop_id: &str) -> bool {
-        let c = self.catalog;
-        if let Some(parent) = c.quay_parent.get(stop_id) {
-            let place = &c.stop_places[parent];
-            return place
-                .quays
-                .iter()
-                .find(|(id, _)| id == stop_id)
-                .is_some_and(|(_, q)| q.location.is_some())
-                || place.location.is_some();
-        }
-        if let Some(place) = c.stop_places.get(stop_id) {
-            return place.location.is_some();
-        }
-        c.scheduled_points
-            .get(stop_id)
-            .is_some_and(|p| p.location.is_some())
+        self.catalog.stop_ref(stop_id).is_some()
     }
 
     fn resolve_stop(&mut self, point: &str) -> Option<String> {
@@ -256,7 +322,8 @@ impl Emitter<'_> {
         // Stop times.
         let mut rows: Vec<[String; 5]> = Vec::new();
         let mut previous = 0i64;
-        let journey_departure = parse_time(node.text_of("DepartureTime"));
+        let journey_departure = field(node, "DepartureTime");
+        let mut invalid_times = matches!(journey_departure, Field::Invalid);
         let passing = node
             .child("passingTimes")
             .map(|p| {
@@ -283,35 +350,42 @@ impl Emitter<'_> {
                 self.report.stop_times_dropped_unresolved_stop += 1;
                 continue;
             };
-            let mut arrival = parse_time(time_node.text_of("ArrivalTime"));
-            let mut departure = parse_time(time_node.text_of("DepartureTime"));
-            if index == 0 && departure.is_none() {
-                departure = journey_departure;
+            let mut arrival = field(time_node, "ArrivalTime");
+            let mut departure = field(time_node, "DepartureTime");
+            if index == 0 && matches!(departure, Field::Absent) {
+                departure = match journey_departure {
+                    Field::Valid(value) => Field::Valid(value),
+                    Field::Absent => Field::Absent,
+                    Field::Invalid => Field::Invalid,
+                };
             }
-            if arrival.is_none() {
-                arrival = departure;
+            if matches!(arrival, Field::Invalid) || matches!(departure, Field::Invalid) {
+                invalid_times = true;
+                break;
             }
-            if departure.is_none() {
-                departure = arrival;
-            }
-            let (Some(mut arr), Some(mut dep)) = (arrival, departure) else {
-                continue;
+            let (arr_clock, dep_clock) = match (&arrival, &departure) {
+                (Field::Valid(a), Field::Valid(d)) => (*a, *d),
+                (Field::Valid(a), Field::Absent) => (*a, *a),
+                (Field::Absent, Field::Valid(d)) => (*d, *d),
+                _ => continue,
             };
-            let offset = |name: &str| -> Option<i64> {
-                time_node.text_of(name).and_then(|v| v.parse::<i64>().ok())
+            let _ = (&mut arrival, &mut departure);
+            let (Some(arr_offset), Some(dep_offset)) = (
+                day_offset(time_node, "ArrivalDayOffset"),
+                day_offset(time_node, "DepartureDayOffset"),
+            ) else {
+                invalid_times = true;
+                break;
             };
-            let arr_offset = offset("ArrivalDayOffset");
-            let dep_offset = offset("DepartureDayOffset");
-            arr += arr_offset.unwrap_or(0) * 86_400;
-            dep += dep_offset.unwrap_or(0) * 86_400;
-            // Journeys without explicit offsets still wrap past midnight: enforce
-            // monotonically non-decreasing times by rolling over whole days.
-            while arr < previous {
-                arr += 86_400;
-            }
-            while dep < arr {
-                dep += 86_400;
-            }
+            // Journeys without explicit offsets still wrap past midnight: lift to
+            // be monotonically non-decreasing in one arithmetic step per value.
+            let lifted = at_least(arr_clock + arr_offset * 86_400, previous).and_then(|arr| {
+                at_least(dep_clock + dep_offset * 86_400, arr).map(|dep| (arr, dep))
+            });
+            let Some((arr, dep)) = lifted else {
+                invalid_times = true;
+                break;
+            };
             previous = dep;
             rows.push([
                 trip_id.to_string(),
@@ -320,6 +394,10 @@ impl Emitter<'_> {
                 stop_id,
                 String::new(),
             ]);
+        }
+        if invalid_times {
+            self.report.journeys_skipped_invalid_times += 1;
+            return Ok(());
         }
         if rows.len() < 2 {
             self.report.journeys_skipped_too_few_stops += 1;
@@ -435,32 +513,68 @@ fn convert_inner(
     options: &ConvertOptions,
     work: &Path,
 ) -> Result<ConversionReport> {
-    let roots = discover_roots(input, &work.join("nested"))?;
-
-    // Pass 1: reference data.
-    let mut catalog = Catalog::default();
-    let mut calendar = Calendar::new(options.max_period_days);
-    let mut documents = 0usize;
-    let wanted_first = |name: &str| {
-        CATALOG_ENTITIES.contains(&name)
-            || matches!(
-                name,
-                "DayType"
-                    | "DatedServiceJourney"
-                    | "DayTypeAssignment"
-                    | "OperatingDay"
-                    | "OperatingPeriod"
-                    | "UicOperatingPeriod"
-            )
+    let roots = discover_roots(input, &work.join("nested"), &options.limits)?;
+    let gazetteer = match &options.gazetteer {
+        Some(path) => Some(Gazetteer::load(path)?),
+        None => None,
     };
-    for_each_document(&roots, &mut |_, reader| {
-        documents += 1;
-        stream_entities(reader, &wanted_first, &mut |node| {
-            catalog.ingest(&node);
-            calendar.ingest(&node);
-            Ok(())
-        })
-    })?;
+
+    // Pass 1: reference data. With `IdScope::Auto` a collision of day type or
+    // journey pattern ids across documents restarts the pass with per-document
+    // scoping.
+    let mut per_document = options.id_scope == IdScope::PerDocument;
+    let (catalog, calendar, documents) = loop {
+        let mut catalog = Catalog::default();
+        let mut calendar = Calendar::new(options.max_period_days);
+        let mut documents = 0usize;
+        let mut seen_ids: HashMap<String, usize> = HashMap::new();
+        let mut collision = false;
+        let wanted_first = |name: &str| {
+            CATALOG_ENTITIES.contains(&name)
+                || matches!(
+                    name,
+                    "DayType"
+                        | "DatedServiceJourney"
+                        | "DayTypeAssignment"
+                        | "OperatingDay"
+                        | "OperatingPeriod"
+                        | "UicOperatingPeriod"
+                )
+        };
+        for_each_document(&roots, &options.limits, &mut |_, reader| {
+            let document = documents;
+            documents += 1;
+            stream_entities(
+                reader,
+                &options.node_limits,
+                &wanted_first,
+                &mut |mut node| {
+                    if per_document {
+                        scope_node(&mut node, document);
+                    } else if matches!(
+                        node.name.as_str(),
+                        "DayType" | "JourneyPattern" | "ServiceJourneyPattern"
+                    ) && let Some(id) = node.id()
+                        && seen_ids
+                            .insert(id.to_string(), document)
+                            .is_some_and(|previous| previous != document)
+                    {
+                        collision = true;
+                    }
+                    catalog.ingest(&node);
+                    calendar.ingest(&node);
+                    Ok(())
+                },
+            )
+        })?;
+        if collision && options.id_scope == IdScope::Auto && !per_document {
+            per_document = true;
+            continue;
+        }
+        break (catalog, calendar, documents);
+    };
+    let mut catalog = catalog;
+    catalog.finish(gazetteer.as_ref());
 
     // Pass 2: service journeys.
     let mut emitter = Emitter {
@@ -479,6 +593,9 @@ fn convert_inner(
         report: ConversionReport {
             documents_read: documents,
             sites_without_wgs84: catalog.stops_without_wgs84,
+            duplicate_quay_ids: catalog.duplicate_quay_ids,
+            stops_located_by_gazetteer: catalog.located_by_gazetteer,
+            id_scope_per_document: per_document,
             ..ConversionReport::default()
         },
     };
@@ -496,10 +613,21 @@ fn convert_inner(
         "stop_id",
         "stop_sequence",
     ])?;
-    for_each_document(&roots, &mut |_, reader| {
-        stream_entities(reader, &|name| name == "ServiceJourney", &mut |node| {
-            emitter.journey(&node)
-        })
+    let mut document = 0usize;
+    for_each_document(&roots, &options.limits, &mut |_, reader| {
+        let current = document;
+        document += 1;
+        stream_entities(
+            reader,
+            &options.node_limits,
+            &|name| name == "ServiceJourney",
+            &mut |mut node| {
+                if per_document {
+                    scope_node(&mut node, current);
+                }
+                emitter.journey(&node)
+            },
+        )
     })?;
     emitter.trips.flush()?;
     emitter.stop_times.flush()?;
@@ -617,13 +745,20 @@ fn write_static_tables(emitter: &mut Emitter<'_>, work: &Path) -> Result<()> {
     let coord = |lat: f64, lon: f64| (format!("{lat:.6}"), format!("{lon:.6}"));
     let mut stations_with_quays: BTreeSet<&str> = BTreeSet::new();
     for stop in &emitter.used_stops {
-        if let Some(parent) = catalog.quay_parent.get(stop) {
-            stations_with_quays.insert(parent.as_str());
+        if let Some(StopRef::Quay { place_id, .. }) = catalog.stop_ref(stop) {
+            stations_with_quays.insert(place_id);
         }
     }
     for place_id in &stations_with_quays {
-        let place = &catalog.stop_places[*place_id];
-        let location = place.location.expect("resolved stops have coordinates");
+        let Some(place) = catalog.stop_places.get(*place_id) else {
+            emitter.report.stops_skipped_inconsistent += 1;
+            continue;
+        };
+        let Some(location) = place.location else {
+            // A station without its own centroid is derived from located quays.
+            emitter.report.stops_skipped_inconsistent += 1;
+            continue;
+        };
         let (lat, lon) = coord(location.lat, location.lon);
         stops.write_record([
             *place_id,
@@ -639,61 +774,68 @@ fn write_static_tables(emitter: &mut Emitter<'_>, work: &Path) -> Result<()> {
         emitter.report.stations += 1;
     }
     for stop in &emitter.used_stops {
-        if let Some(parent) = catalog.quay_parent.get(stop) {
-            let place = &catalog.stop_places[parent];
-            let quay = &place
-                .quays
-                .iter()
-                .find(|(id, _)| id == stop)
-                .expect("indexed quay")
-                .1;
-            let location = quay.location.or(place.location).expect("resolved");
-            let (lat, lon) = coord(location.lat, location.lon);
-            stops.write_record([
-                stop.as_str(),
-                place.name.as_str(),
-                lat.as_str(),
-                lon.as_str(),
-                "0",
-                parent.as_str(),
-                "",
-                quay.public_code
-                    .as_deref()
-                    .or(quay.name.as_deref())
-                    .unwrap_or(""),
-                quay.uic.as_deref().or(place.uic.as_deref()).unwrap_or(""),
-            ])?;
-        } else if let Some(place) = catalog.stop_places.get(stop) {
-            if stations_with_quays.contains(stop.as_str()) {
+        match catalog.stop_ref(stop) {
+            Some(StopRef::Quay {
+                place_id,
+                place,
+                quay,
+                location,
+            }) => {
+                if !stations_with_quays.contains(place_id) || place.location.is_none() {
+                    emitter.report.stops_skipped_inconsistent += 1;
+                    continue;
+                }
+                let (lat, lon) = coord(location.lat, location.lon);
+                stops.write_record([
+                    stop.as_str(),
+                    place.name.as_str(),
+                    lat.as_str(),
+                    lon.as_str(),
+                    "0",
+                    place_id,
+                    "",
+                    quay.public_code
+                        .as_deref()
+                        .or(quay.name.as_deref())
+                        .unwrap_or(""),
+                    quay.uic.as_deref().or(place.uic.as_deref()).unwrap_or(""),
+                ])?;
+            }
+            Some(StopRef::Place { place, location }) => {
+                if stations_with_quays.contains(stop.as_str()) {
+                    continue;
+                }
+                let (lat, lon) = coord(location.lat, location.lon);
+                stops.write_record([
+                    stop.as_str(),
+                    place.name.as_str(),
+                    lat.as_str(),
+                    lon.as_str(),
+                    "0",
+                    "",
+                    place.private_code.as_deref().unwrap_or(""),
+                    "",
+                    place.uic.as_deref().unwrap_or(""),
+                ])?;
+            }
+            Some(StopRef::Point { point, location }) => {
+                let (lat, lon) = coord(location.lat, location.lon);
+                stops.write_record([
+                    stop.as_str(),
+                    point.name.as_deref().unwrap_or(stop.as_str()),
+                    lat.as_str(),
+                    lon.as_str(),
+                    "0",
+                    "",
+                    "",
+                    "",
+                    "",
+                ])?;
+            }
+            None => {
+                emitter.report.stops_skipped_inconsistent += 1;
                 continue;
             }
-            let location = place.location.expect("resolved");
-            let (lat, lon) = coord(location.lat, location.lon);
-            stops.write_record([
-                stop.as_str(),
-                place.name.as_str(),
-                lat.as_str(),
-                lon.as_str(),
-                "0",
-                "",
-                place.private_code.as_deref().unwrap_or(""),
-                "",
-                place.uic.as_deref().unwrap_or(""),
-            ])?;
-        } else if let Some(point) = catalog.scheduled_points.get(stop) {
-            let location = point.location.expect("resolved");
-            let (lat, lon) = coord(location.lat, location.lon);
-            stops.write_record([
-                stop.as_str(),
-                point.name.as_deref().unwrap_or(stop.as_str()),
-                lat.as_str(),
-                lon.as_str(),
-                "0",
-                "",
-                "",
-                "",
-                "",
-            ])?;
         }
         emitter.report.stops += 1;
     }

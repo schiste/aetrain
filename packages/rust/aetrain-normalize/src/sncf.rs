@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs::File,
+    io::Read,
     path::Path,
 };
 
@@ -335,12 +336,6 @@ struct GtfsServiceCalendarSummary {
     date_count: u32,
     first_date: Option<String>,
     last_date: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct GtfsCalendarDateRow {
-    service_id: String,
-    date: String,
 }
 
 #[derive(Clone, Debug)]
@@ -2155,43 +2150,162 @@ fn load_service_calendar_summaries_from_gtfs(
     let file =
         File::open(gtfs_path).with_context(|| format!("failed to open {}", gtfs_path.display()))?;
     let mut archive = ZipArchive::new(file).context("failed to open GTFS archive")?;
-    let Some(calendar_dates_entry) =
-        resolve_gtfs_archive_member_name(&mut archive, "calendar_dates.txt")
-    else {
-        return Ok(HashMap::new());
-    };
-    let calendar_dates = archive
-        .by_name(&calendar_dates_entry)
-        .context("missing calendar_dates.txt in GTFS archive")?;
-    let mut reader = ReaderBuilder::new()
-        .trim(Trim::All)
-        .from_reader(calendar_dates);
-    let mut summaries = HashMap::<String, GtfsServiceCalendarSummary>::new();
-    for row in reader.deserialize::<GtfsCalendarDateRow>() {
-        let row = row.context("failed to parse GTFS calendar date")?;
+    let calendar_entry = resolve_gtfs_archive_member_name(&mut archive, "calendar.txt");
+    let calendar_dates_entry = resolve_gtfs_archive_member_name(&mut archive, "calendar_dates.txt");
+    let mut days = HashMap::<String, BTreeSet<i32>>::new();
+    if let Some(entry) = calendar_entry {
+        let member = archive
+            .by_name(&entry)
+            .context("missing calendar.txt in GTFS archive")?;
+        expand_gtfs_calendar(member, &mut days)?;
+    }
+    if let Some(entry) = calendar_dates_entry {
+        let member = archive
+            .by_name(&entry)
+            .context("missing calendar_dates.txt in GTFS archive")?;
+        apply_gtfs_calendar_dates(member, &mut days)?;
+    }
+    Ok(days
+        .into_iter()
+        .filter(|(_, set)| !set.is_empty())
+        .map(|(service_id, set)| {
+            let summary = GtfsServiceCalendarSummary {
+                date_count: u32::try_from(set.len()).unwrap_or(u32::MAX),
+                first_date: set.first().map(|day| format_gtfs_day(*day)),
+                last_date: set.last().map(|day| format_gtfs_day(*day)),
+            };
+            (service_id, summary)
+        })
+        .collect())
+}
+
+/// Longest `calendar.txt` range expanded per service (guards hostile feeds).
+const MAX_GTFS_CALENDAR_SPAN_DAYS: i32 = 366 * 20;
+
+#[derive(Deserialize)]
+struct GtfsCalendarRow {
+    service_id: String,
+    monday: String,
+    tuesday: String,
+    wednesday: String,
+    thursday: String,
+    friday: String,
+    saturday: String,
+    sunday: String,
+    start_date: String,
+    end_date: String,
+}
+
+fn expand_gtfs_calendar(
+    reader: impl Read,
+    days: &mut HashMap<String, BTreeSet<i32>>,
+) -> Result<()> {
+    let mut reader = ReaderBuilder::new().trim(Trim::All).from_reader(reader);
+    for row in reader.deserialize::<GtfsCalendarRow>() {
+        let row = row.context("failed to parse GTFS calendar row")?;
         let service_id = row.service_id.trim();
-        let date = row.date.trim();
-        if service_id.is_empty() || date.is_empty() {
+        let (Some(start), Some(end)) = (
+            parse_gtfs_day(&row.start_date),
+            parse_gtfs_day(&row.end_date),
+        ) else {
+            continue;
+        };
+        if service_id.is_empty() || end < start || end - start > MAX_GTFS_CALENDAR_SPAN_DAYS {
             continue;
         }
-        let summary = summaries.entry(service_id.to_string()).or_default();
-        summary.date_count = summary.date_count.saturating_add(1);
-        if summary
-            .first_date
-            .as_deref()
-            .is_none_or(|existing| date < existing)
-        {
-            summary.first_date = Some(date.to_string());
-        }
-        if summary
-            .last_date
-            .as_deref()
-            .is_none_or(|existing| date > existing)
-        {
-            summary.last_date = Some(date.to_string());
+        let mask = [
+            row.monday,
+            row.tuesday,
+            row.wednesday,
+            row.thursday,
+            row.friday,
+            row.saturday,
+            row.sunday,
+        ]
+        .map(|flag| flag == "1");
+        let set = days.entry(service_id.to_string()).or_default();
+        for day in start..=end {
+            // 1970-01-01 (day 0) was a Thursday; Monday is index 0.
+            if mask[(day + 3).rem_euclid(7) as usize] {
+                set.insert(day);
+            }
         }
     }
-    Ok(summaries)
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct GtfsCalendarExceptionRow {
+    service_id: String,
+    date: String,
+    #[serde(default)]
+    exception_type: String,
+}
+
+fn apply_gtfs_calendar_dates(
+    reader: impl Read,
+    days: &mut HashMap<String, BTreeSet<i32>>,
+) -> Result<()> {
+    let mut reader = ReaderBuilder::new().trim(Trim::All).from_reader(reader);
+    let mut removals = Vec::<(String, i32)>::new();
+    for row in reader.deserialize::<GtfsCalendarExceptionRow>() {
+        let row = row.context("failed to parse GTFS calendar date")?;
+        let service_id = row.service_id.trim();
+        let Some(day) = parse_gtfs_day(&row.date) else {
+            continue;
+        };
+        if service_id.is_empty() {
+            continue;
+        }
+        // A missing exception_type keeps the historical meaning: an added date.
+        match row.exception_type.trim() {
+            "2" => removals.push((service_id.to_string(), day)),
+            _ => {
+                days.entry(service_id.to_string()).or_default().insert(day);
+            }
+        }
+    }
+    // Removals apply after all additions so file order never matters.
+    for (service_id, day) in removals {
+        if let Some(set) = days.get_mut(&service_id) {
+            set.remove(&day);
+        }
+    }
+    Ok(())
+}
+
+/// Days since 1970-01-01 for a `YYYYMMDD` GTFS date.
+fn parse_gtfs_day(text: &str) -> Option<i32> {
+    let text = text.trim();
+    if text.len() != 8 || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let year: i32 = text[..4].parse().ok()?;
+    let month: i32 = text[4..6].parse().ok()?;
+    let day: i32 = text[6..].parse().ok()?;
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some(era * 146_097 + doe - 719_468)
+}
+
+fn format_gtfs_day(days: i32) -> String {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i32::from(month <= 2);
+    format!("{year:04}{month:02}{day:02}")
 }
 
 fn service_pattern_mode_for_trip(
@@ -5453,6 +5567,58 @@ ref-saint-cyr,Saint-Cyr-en-Val,\"47.819215,1.947581\",45272,87543116\n",
         let _ = fs::remove_file(zip_path);
         let _ = fs::remove_file(stations_csv_path);
         let _ = fs::remove_file(rail_geojson_path);
+    }
+
+    #[test]
+    fn calendar_txt_weekday_masks_combine_with_calendar_date_exceptions() {
+        // 2026-05-04 is a Monday. WEEK runs Mon-Fri for two weeks (10 days), minus one
+        // removed day, plus one added Saturday; ONLY_ADDS has no calendar.txt row;
+        // GONE loses every date and disappears.
+        let zip_path = write_test_gtfs_zip(
+            "aetrain-calendar-txt-test.zip",
+            &[
+                (
+                    "calendar.txt",
+                    "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n\
+WEEK,1,1,1,1,1,0,0,20260504,20260515\n\
+GONE,0,0,0,0,0,0,1,20260503,20260503\n",
+                ),
+                (
+                    "calendar_dates.txt",
+                    "service_id,date,exception_type\n\
+WEEK,20260506,2\n\
+WEEK,20260516,1\n\
+WEEK,20260601,2\n\
+GONE,20260503,2\n\
+ONLY_ADDS,20260701,1\n\
+ONLY_ADDS,20260702,1\n",
+                ),
+            ],
+        )
+        .expect("test GTFS zip should be created");
+        let summaries = load_service_calendar_summaries_from_gtfs(&zip_path)
+            .expect("calendar summaries should load");
+        let _ = fs::remove_file(zip_path);
+
+        let week = &summaries["WEEK"];
+        assert_eq!(week.date_count, 10, "10 weekdays - 1 removed + 1 added");
+        assert_eq!(week.first_date.as_deref(), Some("20260504"));
+        assert_eq!(week.last_date.as_deref(), Some("20260516"));
+        let adds = &summaries["ONLY_ADDS"];
+        assert_eq!(adds.date_count, 2);
+        assert_eq!(adds.first_date.as_deref(), Some("20260701"));
+        assert!(!summaries.contains_key("GONE"));
+    }
+
+    #[test]
+    fn gtfs_day_conversion_round_trips() {
+        for text in ["19700101", "20000229", "20261231", "20240229", "21000301"] {
+            let day = parse_gtfs_day(text).expect("valid date");
+            assert_eq!(format_gtfs_day(day), text);
+        }
+        assert_eq!(parse_gtfs_day("19700101"), Some(0));
+        assert_eq!(parse_gtfs_day("20261301"), None);
+        assert_eq!(parse_gtfs_day("2026-05-01"), None);
     }
 
     #[test]

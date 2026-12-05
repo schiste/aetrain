@@ -288,12 +288,13 @@ impl Calendar {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::xml::stream_entities;
+    use crate::xml::{NodeLimits, stream_entities};
 
     fn calendar_from(xml: &str) -> Calendar {
         let mut calendar = Calendar::new(800);
         stream_entities(
             xml.as_bytes(),
+            &NodeLimits::default(),
             &|name| {
                 matches!(
                     name,

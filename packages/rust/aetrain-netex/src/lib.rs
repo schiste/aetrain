@@ -15,9 +15,15 @@
 mod calendar;
 mod catalog;
 mod convert;
+mod gazetteer;
 mod input;
+mod scope;
 mod xml;
 
-pub use convert::{ConversionReport, ConvertOptions, convert_to_gtfs_zip, gtfs_route_type};
+pub use convert::{
+    ConversionReport, ConvertOptions, IdScope, convert_to_gtfs_zip, gtfs_route_type,
+};
+pub use input::ExtractionLimits;
+pub use xml::NodeLimits;
 
 pub use convert::parse_cli_date;
