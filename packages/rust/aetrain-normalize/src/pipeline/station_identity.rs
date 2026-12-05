@@ -337,7 +337,80 @@ pub(super) fn station_name_core(name: &str) -> BTreeSet<String> {
         .collect()
 }
 
+/// Aligns the two token sets of an abbreviated and a spelled-out name of the
+/// same station, as feeds write them across borders: DELFI "Kirchberg in
+/// Tirol" / ÖBB "Kirchberg i. T. Bahnhof", "Hopfgarten im Brixental" /
+/// "Hopfgarten i. Br.", "Pörtschach am Wörther See" / "Pörtschach/Wörthersee".
+///
+/// - a compound on one side replaces the two tokens it is made of on the
+///   other side ("worther" + "see" -> "worthersee");
+/// - a one- or two-letter token that is the prefix of a longer token on the
+///   other side is expanded to it ("t" -> "tirol", "br" -> "brixental");
+/// - a remaining single letter carries no identity ("i." for in/im) and is
+///   dropped.
+fn reconcile_abbreviations(
+    left: &BTreeSet<String>,
+    right: &BTreeSet<String>,
+) -> (BTreeSet<String>, BTreeSet<String>) {
+    fn join_compounds(target: &mut BTreeSet<String>, other: &BTreeSet<String>) {
+        for compound in other {
+            if target.contains(compound) {
+                continue;
+            }
+            let parts = target
+                .iter()
+                .flat_map(|first| target.iter().map(move |second| (first, second)))
+                .find(|(first, second)| {
+                    first != second
+                        && compound.len() == first.len() + second.len()
+                        && compound.starts_with(first.as_str())
+                        && compound.ends_with(second.as_str())
+                })
+                .map(|(first, second)| (first.clone(), second.clone()));
+            if let Some((first, second)) = parts {
+                target.remove(&first);
+                target.remove(&second);
+                target.insert(compound.clone());
+            }
+        }
+    }
+    fn expand_initials(target: &mut BTreeSet<String>, other: &BTreeSet<String>) {
+        let short = target
+            .iter()
+            .filter(|token| token.chars().count() <= 2 && !other.contains(*token))
+            .cloned()
+            .collect::<Vec<_>>();
+        for token in short {
+            let expansions = other
+                .iter()
+                .filter(|candidate| {
+                    candidate.len() > token.len()
+                        && candidate.starts_with(token.as_str())
+                        && !target.contains(*candidate)
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+            target.remove(&token);
+            if let [expansion] = expansions.as_slice() {
+                target.insert(expansion.clone());
+            } else if token.chars().count() > 1 {
+                target.insert(token);
+            }
+        }
+    }
+    let (mut left, mut right) = (left.clone(), right.clone());
+    join_compounds(&mut left, &right);
+    join_compounds(&mut right, &left);
+    expand_initials(&mut left, &right);
+    expand_initials(&mut right, &left);
+    (left, right)
+}
+
 fn names_strongly_match(left: &BTreeSet<String>, right: &BTreeSet<String>) -> bool {
+    if left.is_empty() || right.is_empty() {
+        return false;
+    }
+    let (left, right) = &reconcile_abbreviations(left, right);
     if left.is_empty() || right.is_empty() {
         return false;
     }
@@ -367,6 +440,7 @@ fn names_compatible(left: &BTreeSet<String>, right: &BTreeSet<String>) -> bool {
         // against, and the distance bound does the rest.
         return true;
     }
+    let (left, right) = &reconcile_abbreviations(left, right);
     let (small, large) = if left.len() <= right.len() {
         (left, right)
     } else {
@@ -1013,6 +1087,35 @@ mod tests {
             ),
         ]);
         assert_eq!(outcome.report.stats.merged_by_name_and_distance_count, 1);
+    }
+
+    #[test]
+    fn abbreviated_cross_border_names_merge_within_300_m() {
+        // DELFI and ÖBB views of the same Tyrolean and Carinthian stations.
+        for (delfi, oebb) in [
+            ("Kirchberg in Tirol", "Kirchberg i. T. Bahnhof"),
+            ("Seefeld in Tirol", "Seefeld i. T. Bahnhof"),
+            ("Hopfgarten im Brixental", "Hopfgarten i. Br. Bahnhof"),
+            ("Pörtschach am Wörther See", "Pörtschach/Wörthersee Bahnhof"),
+        ] {
+            let outcome = run(&[
+                ("de-delfi-gtfs", station("de-1", delfi, 47.0, 12.0, "x1")),
+                ("at-oebb-gtfs", station("at-1", oebb, 47.0002, 12.0, "y1")),
+            ]);
+            assert_eq!(
+                outcome.remap.resolve(&sid("de-1")),
+                outcome.remap.resolve(&sid("at-1")),
+                "{delfi} / {oebb}"
+            );
+        }
+        // An unrelated short token is not an abbreviation of anything.
+        let left = station_name_core("Frankfurt (M) Hbf");
+        let right = station_name_core("Frankfurt Höchst");
+        assert!(!names_strongly_match(&left, &right));
+        assert!(!names_strongly_match(
+            &station_name_core("Kirchberg i. T."),
+            &station_name_core("Kirchberg an der Pielach")
+        ));
     }
 
     #[test]
