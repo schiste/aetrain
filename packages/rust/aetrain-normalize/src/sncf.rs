@@ -626,7 +626,7 @@ pub fn build_gtfs_basic_dataset_with_loaded_rail_geometry(
     let mut issues = Vec::new();
     let (
         cities,
-        stations,
+        mut stations,
         station_mappings,
         rejected_city_candidates,
         aliases,
@@ -668,6 +668,7 @@ pub fn build_gtfs_basic_dataset_with_loaded_rail_geometry(
         &station_mappings,
         &station_key_to_city,
     )?;
+    assign_station_operators(&mut stations, &services.patterns);
     let duplicates =
         detect_duplicate_cities(&cities, generated_at, DEFAULT_DUPLICATE_DISTANCE_METERS);
 
@@ -1062,7 +1063,7 @@ fn normalize_stations(
     })?;
 
     let (stations, station_mappings) =
-        build_stations_from_pending(pending_stations, &city_id_by_cluster)?;
+        build_stations_from_pending(pending_stations, &city_id_by_cluster, &["SNCF".to_string()])?;
 
     for override_entry in &overrides.city_overrides {
         if !applied_override_ids.contains(&override_entry.id) {
@@ -1222,8 +1223,10 @@ fn normalize_gtfs_only_stations(
         )
     })?;
 
+    // Operators come from the agencies of the trips serving each station,
+    // assigned once service patterns exist (see `assign_station_operators`).
     let (stations, station_mappings) =
-        build_stations_from_pending(pending_stations, &city_id_by_cluster)?;
+        build_stations_from_pending(pending_stations, &city_id_by_cluster, &[])?;
 
     for override_entry in &overrides.city_overrides {
         if !applied_override_ids.contains(&override_entry.id) {
@@ -3263,6 +3266,7 @@ fn build_cities_from_clusters(
 fn build_stations_from_pending(
     pending_stations: Vec<PendingStation>,
     city_id_by_cluster: &HashMap<String, CityId>,
+    operators: &[String],
 ) -> Result<(Vec<Station>, StationMappingReport)> {
     let mut station_mappings = Vec::<StationMappingRecord>::new();
     let mut stations = pending_stations
@@ -3304,7 +3308,7 @@ fn build_stations_from_pending(
                 wikidata_qid: None,
                 uic_code: station.uic_code,
                 aliases: Vec::new(),
-                operators: vec!["SNCF".to_string()],
+                operators: operators.to_vec(),
                 networks: Vec::new(),
                 prominence: None,
                 source_refs: station.source_refs,
@@ -3319,6 +3323,56 @@ fn build_stations_from_pending(
             records: station_mappings,
         },
     ))
+}
+
+/// Sets each station's operators to the GTFS agencies of the rail patterns
+/// that call there, most trips first. Every GTFS-basic station used to be
+/// stamped with a hard-coded `SNCF`, which mislabelled all non-French
+/// stations. Stations without an agency-attributed rail pattern get none.
+fn assign_station_operators(stations: &mut [Station], patterns: &[ServicePatternRecord]) {
+    let mut trips_by_station = HashMap::<&str, HashMap<&str, u64>>::new();
+    for pattern in patterns {
+        if pattern.replacement_bus || pattern.mode != ServicePatternMode::Rail {
+            continue;
+        }
+        let Some(agency) = pattern
+            .agency_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        else {
+            continue;
+        };
+        let mut seen = HashSet::new();
+        for stop in &pattern.stops {
+            let Some(station_id) = stop.station_id.as_ref() else {
+                continue;
+            };
+            if seen.insert(station_id.as_str()) {
+                *trips_by_station
+                    .entry(station_id.as_str())
+                    .or_default()
+                    .entry(agency)
+                    .or_default() += u64::from(pattern.trip_count.max(1));
+            }
+        }
+    }
+    for station in stations {
+        let mut operators = trips_by_station
+            .get(station.station_id.as_str())
+            .map(|weights| {
+                weights
+                    .iter()
+                    .map(|(name, weight)| (*name, *weight))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        operators.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(right.0)));
+        station.operators = operators
+            .into_iter()
+            .map(|(name, _)| name.to_string())
+            .collect();
+    }
 }
 
 fn resolve_gtfs_basic_ineligible_clusters(
@@ -5650,7 +5704,112 @@ T1,09:05:00,09:05:00,S2,2\n",
         assert_eq!(edge.service_class, ServiceClass::HighSpeed);
         assert_eq!(edge.itinerary.operators, vec!["Deutsche Bahn".to_string()]);
         assert_eq!(edge.itinerary.frequency_per_weekday, Some(1));
+        // Station operators come from the feed's agencies, not a hard-coded
+        // "SNCF" (which used to label e.g. Werfen Bahnhof in Austria).
+        assert_eq!(output.stations.len(), 2);
+        for station in &output.stations {
+            assert_eq!(
+                station.operators,
+                vec!["Deutsche Bahn".to_string()],
+                "{}",
+                station.display_name
+            );
+        }
         let _ = fs::remove_file(zip_path);
+    }
+
+    fn operator_test_pattern(
+        agency: Option<&str>,
+        trip_count: u32,
+        replacement_bus: bool,
+        station_ids: &[&str],
+    ) -> ServicePatternRecord {
+        ServicePatternRecord {
+            pattern_id: "p".to_string(),
+            source_id: "at-oebb-gtfs".to_string(),
+            route_id: "r".to_string(),
+            route_type: 2,
+            mode: if replacement_bus {
+                ServicePatternMode::ReplacementBus
+            } else {
+                ServicePatternMode::Rail
+            },
+            replacement_bus,
+            trip_count,
+            sample_trip_ids: Vec::new(),
+            service_ids: Vec::new(),
+            headsigns: Vec::new(),
+            service_date_count: 0,
+            first_service_date: None,
+            last_service_date: None,
+            stop_count: station_ids.len() as u16,
+            mapped_city_count: 0,
+            direct_journey_pair_count: 0,
+            stops: station_ids
+                .iter()
+                .enumerate()
+                .map(|(index, station_id)| ServicePatternStopRecord {
+                    stop_index: index as u16,
+                    stop_sequence: index as u32,
+                    source_stop_id: (*station_id).to_string(),
+                    station_key: (*station_id).to_string(),
+                    station_id: Some(StationId::new(*station_id).unwrap()),
+                    city_id: None,
+                    display_name: (*station_id).to_string(),
+                    lat_e5: 0,
+                    lon_e5: 0,
+                    arrival_seconds: None,
+                    departure_seconds: None,
+                })
+                .collect(),
+            agency_name: agency.map(str::to_string),
+            route_short_name: None,
+            route_long_name: None,
+            representative_weekday: None,
+            weekday_departure_minutes: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn station_operators_follow_serving_agencies_by_trip_share() {
+        let station = |id: &str| Station {
+            station_id: StationId::new(id).unwrap(),
+            city_id: CityId::new("werfen-at-03ffa377").unwrap(),
+            display_name: id.to_string(),
+            location: GeoPoint::new(47.47, 13.19).unwrap(),
+            rail_anchor_location: None,
+            station_kind: aetrain_domain::StationKind::MainlineRail,
+            station_scope: aetrain_domain::StationScope::CustomerStation,
+            station_complex_id: None,
+            wikidata_qid: None,
+            uic_code: None,
+            aliases: Vec::new(),
+            operators: vec!["SNCF".to_string()],
+            networks: Vec::new(),
+            prominence: None,
+            source_refs: Vec::new(),
+        };
+        let mut stations = vec![
+            station("werfen"),
+            station("bischofshofen"),
+            station("orphan"),
+        ];
+        let patterns = vec![
+            operator_test_pattern(Some("Westbahn"), 3, false, &["werfen", "bischofshofen"]),
+            operator_test_pattern(
+                Some("ÖBB"),
+                20,
+                false,
+                &["werfen", "werfen", "bischofshofen"],
+            ),
+            operator_test_pattern(Some("ÖBB"), 5, false, &["bischofshofen"]),
+            operator_test_pattern(Some("Postbus"), 99, true, &["werfen"]),
+            operator_test_pattern(None, 50, false, &["werfen"]),
+        ];
+        assign_station_operators(&mut stations, &patterns);
+        assert_eq!(stations[0].operators, vec!["ÖBB", "Westbahn"]);
+        assert_eq!(stations[1].operators, vec!["ÖBB", "Westbahn"]);
+        assert!(stations[2].operators.is_empty());
     }
 
     #[test]
