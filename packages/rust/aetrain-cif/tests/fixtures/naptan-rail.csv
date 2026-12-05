@@ -1,0 +1,11 @@
+ATCOCode,NaptanCode,CommonName,Longitude,Latitude,StopType,Status
+9100KNGX,,London Kings Cross Rail Station,-0.123,51.5308,RLY,active
+9100PETERBO,,Peterborough Rail Station,-0.2506,52.5748,RLY,active
+9100DONCSTR,,Doncaster Rail Station,-1.1396,53.5217,RLY,active
+9100YORK,,York Rail Station,-1.0930,53.9580,RLY,active
+9100NWCSTLE,,Newcastle Rail Station,-1.6174,54.9684,RLY,active
+9100EDINBUR,,Edinburgh Waverley Rail Station,-3.1892,55.9521,RLY,active
+9100YORKSUB,,York Subsidiary Rail Station,-1.0,53.0,RLY,active
+9100KNGX1,,London Kings Cross Platform,-0.1,51.5,RPL,active
+490000001A,,Some Bus Stop,-0.5,51.0,BCT,active
+9100INACT,,Inactive Rail Station,-0.5,51.0,RLY,inactive
