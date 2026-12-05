@@ -57,3 +57,7 @@ pub(super) const CITY_RAIL_MAX_RENDER_ANCHOR_SPREAD_METERS: u32 = 12_000;
 pub(super) const CITY_RAIL_MAX_CIVIC_TO_MAP_ANCHOR_DISTANCE_METERS: u32 = 7_500;
 
 pub(super) const CITY_RAIL_ENDPOINT_MISMATCH_AUDIT_DISTANCE_METERS: u32 = 750;
+
+/// Manifest `role` of a city-enrichment snapshot source (Wikidata settlements).
+/// Aggregate targets may list such sources in `source_ids`.
+pub(super) const CITY_ENRICHMENT_SOURCE_ROLE: &str = "city_enrichment";

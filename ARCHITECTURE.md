@@ -441,6 +441,30 @@ ID format (minted in `packages/rust/aetrain-normalize/src/sncf.rs`):
   IDs do not change with the Rust toolchain). Normalization rejects collisions.
 - Example from the production dataset: `a-coruna-es-ded13bdd`
 
+The `<country>` part is the city's geometric country, not the feed's. A feed
+routinely references stops across a border (Prague in a German feed), so the
+aggregate step assigns each city's `country_code` by point-in-polygon against
+the vendored Natural Earth boundaries (`data/reference/europe-countries.geojson`,
+`packages/rust/aetrain-normalize/src/country.rs`). Points within 2 km of a
+polygon but inside none snap to the nearest one; points with no country
+(open sea) keep the feed value and are reported as unresolved. Correcting a
+country swaps the `<country>` segment of the ID and keeps the suffix
+(`praha-de-979d6318` becomes `praha-cz-979d6318`).
+
+Because IDs are persisted in shared URLs, every ID change is published in
+`city-id-redirects.json` (old ID -> current ID), computed against the previous
+production `cities.json` (`--previous-runtime`). The web app loads it as an
+optional artifact (`apps/web/src/data/city-id-redirects.ts`) and
+`resolvePlannerUrlTrip` follows it, so old `#v2;t=...` links keep resolving.
+Datasets without the artifact load exactly as before.
+
+`population`, `interest_score`, `wikidata_qid` and `aliases` are enrichment,
+never identity. They come from the cached Wikidata snapshot
+(`data/manifests/README.md`, "City enrichment"): QID, multilingual labels and
+aliases (so "Vienna" finds Wien), latest population, and a deterministic
+`interest_score` (1-10) blended from sitelinks, population, station count and
+rail degree. `display_name` is never changed by enrichment.
+
 URL and routing use these IDs throughout. The routing planner
 (`packages/rust/aetrain-routing/src/planner.rs`) is keyed by `city_id`, and
 `PlannerGraph::new` rejects duplicate or empty IDs and non-finite coordinates.
@@ -521,6 +545,12 @@ override must record:
 ## Decision 8: Wikidata is build-time only
 
 The frontend must not call Wikidata directly.
+
+The pipeline consumes a cached Wikidata snapshot of European settlements with a
+railway station (`wikidata-settlements` source, `adapter = "wikidata_sparql"`).
+It is fetched per country with paged, rate-limited SPARQL queries, cached under
+`cache/raw/`, and pinned in `sources.lock.toml` like every other source, so
+enrichment never touches the network during a build.
 
 Wikidata enrichment is an offline step that produces cached, versioned fields
 for the app dataset.
@@ -651,6 +681,13 @@ The pipeline should build an alias/search index containing:
 - country hints where useful
 
 The browser then loads a ready-to-use search structure keyed to `city_id`.
+
+Both engines (TypeScript `searchCities` in `planner-core.ts`, Rust
+`PlannerGraph::search_cities`) match diacritic-folded names and aliases and rank
+identically: exact name/alias, then name/alias prefix, then any substring
+(country or combined text), each tier ordered by interest, population, name,
+id. Aliases ride along in the search index (`aliasesNormalized`) and in
+`PlannerNode.aliases` for the wasm engine.
 
 ## Decision 14: Attribution is a first-class artifact
 

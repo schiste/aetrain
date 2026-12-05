@@ -9,6 +9,7 @@ Subdirectories:
 - `inventory/`: source discovery registries and onboarding status
 - `registry/`: canonical city/station registry seed, state, overrides, and outputs
 - `overrides/`: tracked manual exceptions with rationale
+- `reference/`: small vendored reference datasets (country boundaries) with provenance
 - `cache/`: raw fetch cache and update state
 - `build/`: target-scoped generated outputs
 

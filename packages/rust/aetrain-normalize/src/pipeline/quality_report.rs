@@ -619,6 +619,7 @@ pub(super) fn build_quality_report(inputs: QualityReportInputs<'_>) -> PipelineQ
                 "gtfs_duplicate_station_key_count",
             ),
         },
+        city_data_report: build_city_data_report(counters),
         country_quality,
         station_like_cities,
         zz_cities,
@@ -706,6 +707,30 @@ pub(super) fn insert_route_geometry_coverage_counters(
         "straight_line_route_geometry_count".to_string(),
         straight_line_count,
     );
+}
+
+pub(super) fn build_city_data_report(counters: &BTreeMap<String, u64>) -> PipelineCityDataReport {
+    let count = |key: &str| counter_value(counters, key);
+    PipelineCityDataReport {
+        country_geometry_checked_city_count: count("country_geometry_checked_city_count"),
+        country_geometry_corrected_count: count("country_geometry_corrected_count"),
+        country_geometry_filled_unknown_count: count("country_geometry_filled_unknown_count"),
+        country_geometry_border_kept_feed_count: count("country_geometry_border_kept_feed_count"),
+        country_geometry_unresolved_count: count("country_geometry_unresolved_count"),
+        country_geometry_id_collision_count: count("country_geometry_id_collision_count"),
+        station_country_geometry_mismatch_count: count("station_country_geometry_mismatch_count"),
+        wikidata_matched_existing_qid_count: count("wikidata_matched_existing_qid_count"),
+        wikidata_matched_by_name_count: count("wikidata_matched_by_name_count"),
+        wikidata_ambiguous_count: count("wikidata_ambiguous_count"),
+        wikidata_qid_conflict_count: count("wikidata_qid_conflict_count"),
+        wikidata_unmatched_count: count("wikidata_unmatched_count"),
+        wikidata_population_filled_count: count("wikidata_population_filled_count"),
+        wikidata_aliases_added_count: count("wikidata_aliases_added_count"),
+        city_total_count: count("city_total_count"),
+        city_population_known_count: count("city_population_known_count"),
+        city_wikidata_qid_count: count("city_wikidata_qid_count"),
+        city_id_redirect_count: count("city_id_redirect_count"),
+    }
 }
 
 pub(super) fn counter_value(counters: &BTreeMap<String, u64>, key: &str) -> u64 {

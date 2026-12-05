@@ -1,3 +1,4 @@
+mod country;
 mod fetch;
 mod geo;
 mod manifest;
@@ -7,7 +8,12 @@ mod sncf;
 mod stable_id;
 #[cfg(test)]
 mod test_util;
+mod wikidata_snapshot;
 
+pub use country::{
+    BORDER_SLACK_M, CountryDecision, CountryIndex, CountryMatch, CountryMatchKind, CountryOutcome,
+    DEFAULT_NEAREST_TOLERANCE_M,
+};
 pub use fetch::{
     DEFAULT_LOCK_FILE, DEFAULT_MAX_DOWNLOAD_BYTES, FetchOptions, FetchStatus, FetchedSource,
     SourceLockEntry, SourceStateRecord, SourceStateRegistry, SourcesLock, fetch_sources,
@@ -24,8 +30,9 @@ pub use manifest::{
 };
 pub use pipeline::{
     AdapterBuildArtifacts, AdapterBuildRequest, PipelineAdapter, PipelineArtifactManifest,
-    PipelineAttributionFile, PipelineBuildSummary, PipelineOutputPaths, PipelineSourceArtifact,
-    build_pipeline_target, sync_web_debug_artifacts,
+    PipelineAttributionFile, PipelineBuildOptions, PipelineBuildSummary, PipelineOutputPaths,
+    PipelineSourceArtifact, build_pipeline_target, build_pipeline_target_with_options,
+    sync_web_debug_artifacts,
 };
 pub use sncf::{
     BasicGtfsBuildOutput, BasicGtfsBuildSummary, DEFAULT_DUPLICATE_DISTANCE_METERS,
@@ -35,4 +42,8 @@ pub use sncf::{
     build_gtfs_basic_dataset, build_gtfs_basic_dataset_with_loaded_rail_geometry,
     build_gtfs_basic_dataset_with_rail_geometry, build_sncf_dataset, bundle_from_basic_output,
     bundle_from_output,
+};
+pub use wikidata_snapshot::{
+    WIKIDATA_ADAPTER_ID, WIKIDATA_COUNTRY_QIDS, WIKIDATA_LANGUAGES, WikidataEntity,
+    WikidataFetchOptions, WikidataSnapshot, fetch_wikidata_snapshot,
 };

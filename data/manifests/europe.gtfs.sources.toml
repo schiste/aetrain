@@ -15,7 +15,7 @@ notes = "Official SNCF Stage 1 target with rail-geometry fallback. Included here
 [[target]]
 id = "europe-validated"
 adapter = "aggregate_bundle"
-source_ids = []
+source_ids = ["wikidata-settlements"]
 input_target_ids = [
   "sncf-fr",
   "lu-national",
@@ -38,7 +38,7 @@ notes = "Aggregate Europe target built from the currently validated national rai
 [[target]]
 id = "europe-customer-facing"
 adapter = "aggregate_bundle"
-source_ids = []
+source_ids = ["wikidata-settlements"]
 input_target_ids = [
   "sncf-fr",
   "lu-national",
@@ -650,3 +650,19 @@ active = true
 role = "schedule"
 include_service_classes = ["regional"]
 notes = "Official Renfe GTFS feed for Cercanías and Rodalies services."
+
+[[source]]
+id = "wikidata-settlements"
+kind = "supplementary"
+country_code = "ZZ"
+adapter = "wikidata_sparql"
+role = "city_enrichment"
+url = "https://query.wikidata.org/sparql"
+file_name = "wikidata-settlements.json"
+active = true
+sparql_country_codes = [
+  "AD", "AL", "AT", "BA", "BE", "BG", "BY", "CH", "CY", "CZ", "DE", "DK", "EE", "ES", "FI",
+  "FR", "GB", "GR", "HR", "HU", "IE", "IS", "IT", "LI", "LT", "LU", "LV", "MC", "MD", "ME",
+  "MK", "MT", "NL", "NO", "PL", "PT", "RO", "RS", "SE", "SI", "SK", "SM", "TR", "UA", "XK",
+]
+notes = "Wikidata (CC0) snapshot of European settlements that contain a railway station: QID, labels/aliases in 15 languages plus native names, latest population (P1082), coordinates, sitelink count. Fetched from the SPARQL endpoint per country (paged, rate limited) and cached like any other source; refresh only with --force. Pin its sha256 after refreshing so --locked builds are reproducible (see data/manifests/README.md)."

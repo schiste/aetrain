@@ -6,9 +6,9 @@ use std::{
 
 use aetrain_normalize::{
     DEFAULT_LOCK_FILE, FetchOptions, FetchStatus, FetchedSource, ManualOverrideRegistry,
-    PipelineArtifactManifest, SourceManifest, TargetDefinition, build_pipeline_target,
-    fetch_sources_with_options, resolve_cached_sources, sync_web_debug_artifacts,
-    verify_cached_sources,
+    PipelineArtifactManifest, PipelineBuildOptions, SourceManifest, TargetDefinition,
+    build_pipeline_target_with_options, fetch_sources_with_options, resolve_cached_sources,
+    sync_web_debug_artifacts, verify_cached_sources,
 };
 use anyhow::{Context, Result, bail};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -47,6 +47,7 @@ struct Args {
     output_root: PathBuf,
     target_ids: Vec<String>,
     sync_web_debug: Option<PathBuf>,
+    previous_runtime: Option<PathBuf>,
     force: bool,
     locked: bool,
 }
@@ -69,6 +70,7 @@ impl Args {
             output_root: PathBuf::from("data/build/stage1"),
             target_ids: Vec::new(),
             sync_web_debug: None,
+            previous_runtime: None,
             force: false,
             locked: false,
         };
@@ -97,6 +99,10 @@ impl Args {
                     .push(Self::value(&args, &mut index, flag)?.to_string()),
                 "--sync-web-debug" => {
                     parsed.sync_web_debug =
+                        Some(PathBuf::from(Self::value(&args, &mut index, flag)?))
+                }
+                "--previous-runtime" => {
+                    parsed.previous_runtime =
                         Some(PathBuf::from(Self::value(&args, &mut index, flag)?))
                 }
                 "--force" => parsed.force = true,
@@ -202,9 +208,12 @@ fn build_targets(
         .replace('T', "-")
         .replace('Z', "");
 
+    let build_options = PipelineBuildOptions {
+        previous_runtime_dir: args.previous_runtime.clone(),
+    };
     let mut artifacts = Vec::new();
     for target in targets {
-        let artifact = build_pipeline_target(
+        let artifact = build_pipeline_target_with_options(
             manifest,
             args.manifest_path.parent().unwrap_or(Path::new(".")),
             target,
@@ -213,6 +222,7 @@ fn build_targets(
             &args.output_root,
             &dataset_version,
             &generated_at,
+            &build_options,
         )
         .with_context(|| format!("failed to build target {}", target.id))?;
         artifacts.push(artifact);
@@ -363,6 +373,8 @@ fn help_text() -> String {
         "  --output-root DIR       Build artifact root (default: data/build/stage1)",
         "  --target TARGET_ID      Target to build (repeatable)",
         "  --sync-web-debug DIR    Copy runtime/web-debug artifacts into DIR after build",
+        "  --previous-runtime DIR  Previous production runtime dir (its cities.json); aggregate",
+        "                          targets publish city-id-redirects.json against it",
         "  --force                 Force source re-download during fetch/run",
         "  --locked                Require sha256 pins on every source and verify them (and",
         "                          data/manifests/sources.lock.toml) during fetch/run/build;",
@@ -400,8 +412,23 @@ mod tests {
         assert_eq!(args.output_root, PathBuf::from("data/build/stage1"));
         assert!(args.target_ids.is_empty());
         assert_eq!(args.sync_web_debug, None);
+        assert_eq!(args.previous_runtime, None);
         assert!(!args.force);
         assert!(!args.locked);
+    }
+
+    #[test]
+    fn parses_previous_runtime_flag() {
+        let args = parse_args(&[
+            "run",
+            "--previous-runtime",
+            "apps/web/public/data/production",
+        ]);
+        assert_eq!(
+            args.previous_runtime,
+            Some(PathBuf::from("apps/web/public/data/production"))
+        );
+        assert!(help_text().contains("--previous-runtime"));
     }
 
     #[test]
