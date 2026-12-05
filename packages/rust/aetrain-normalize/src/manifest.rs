@@ -207,6 +207,15 @@ pub struct TargetDefinition {
     pub complete_registry_country_codes: Vec<String>,
     #[serde(default)]
     pub geometry_authority_registry_path: Option<String>,
+    /// `rail_geometry` sources (also listed in `source_ids`) that form the
+    /// second geometry tier: OpenStreetMap-derived networks consulted only when
+    /// the primary authority and the feed's own shapes cannot produce a
+    /// plausible railway path. The fallback network is the merge of the
+    /// primary authority and these sources, so legs that leave the primary
+    /// authority's footprint (cross-border legs, gaps in the authority) can
+    /// still follow real track instead of a straight line.
+    #[serde(default)]
+    pub fallback_rail_geometry_source_ids: Vec<String>,
     /// How the expected-cross-border-corridor quality gate reacts when both
     /// countries of an expected corridor are present but no edge crosses it.
     #[serde(default)]
@@ -408,7 +417,47 @@ impl SourceManifest {
                 .validated_credential_origins()
                 .with_context(|| format!("invalid manifest {}", path.display()))?;
         }
+        manifest
+            .validate_fallback_rail_geometry_sources()
+            .with_context(|| format!("invalid manifest {}", path.display()))?;
         Ok(manifest)
+    }
+
+    /// Every fallback geometry source must be one of the target's own sources
+    /// and carry the `rail_geometry` role, so it is fetched and snapshotted
+    /// like any other input and can never be mistaken for a schedule.
+    pub fn validate_fallback_rail_geometry_sources(&self) -> Result<()> {
+        for target in &self.targets {
+            for source_id in &target.fallback_rail_geometry_source_ids {
+                if !target.source_ids.contains(source_id) {
+                    bail!(
+                        "target {} lists fallback rail geometry source {} that is not in its source_ids",
+                        target.id,
+                        source_id
+                    );
+                }
+                let role = self
+                    .sources
+                    .iter()
+                    .find(|source| &source.id == source_id)
+                    .with_context(|| {
+                        format!(
+                            "target {} references unknown fallback rail geometry source {}",
+                            target.id, source_id
+                        )
+                    })?
+                    .role
+                    .as_deref();
+                if role != Some("rail_geometry") {
+                    bail!(
+                        "target {} fallback rail geometry source {} must have role rail_geometry",
+                        target.id,
+                        source_id
+                    );
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn active_sources(&self) -> Vec<&SourceDefinition> {
@@ -581,6 +630,97 @@ fn default_true() -> bool {
 mod tests {
     use super::*;
 
+    fn fallback_manifest(target_extra: &str, osm_role: &str) -> SourceManifest {
+        toml::from_str(&format!(
+            r#"
+dataset_id = "t"
+schema_version = 1
+description = "t"
+
+[[target]]
+id = "x"
+adapter = "gtfs_basic"
+source_ids = ["feed", "osm"]
+{target_extra}
+
+[[source]]
+id = "feed"
+kind = "gtfs"
+country_code = "NO"
+adapter = "gtfs_basic"
+role = "schedule"
+url = "https://example.invalid/feed.zip"
+file_name = "feed.zip"
+active = true
+
+[[source]]
+id = "osm"
+kind = "supplementary"
+country_code = "NO"
+adapter = "gtfs_basic"
+role = "{osm_role}"
+url = "https://example.invalid/osm.gpkg.zip"
+file_name = "osm.gpkg.zip"
+active = true
+"#
+        ))
+        .expect("manifest should parse")
+    }
+
+    #[test]
+    fn fallback_rail_geometry_sources_default_to_empty_and_validate() {
+        let manifest = fallback_manifest("", "rail_geometry");
+        assert!(
+            manifest.targets[0]
+                .fallback_rail_geometry_source_ids
+                .is_empty()
+        );
+        manifest
+            .validate_fallback_rail_geometry_sources()
+            .expect("no fallback is valid");
+
+        let manifest = fallback_manifest(
+            r#"fallback_rail_geometry_source_ids = ["osm"]"#,
+            "rail_geometry",
+        );
+        assert_eq!(
+            manifest.targets[0].fallback_rail_geometry_source_ids,
+            vec!["osm".to_string()]
+        );
+        manifest
+            .validate_fallback_rail_geometry_sources()
+            .expect("declared rail_geometry fallback is valid");
+    }
+
+    #[test]
+    fn fallback_rail_geometry_sources_must_be_target_rail_geometry_sources() {
+        let not_listed = fallback_manifest(
+            r#"fallback_rail_geometry_source_ids = ["other"]"#,
+            "rail_geometry",
+        );
+        assert!(
+            not_listed
+                .validate_fallback_rail_geometry_sources()
+                .is_err()
+        );
+
+        let wrong_role = fallback_manifest(
+            r#"fallback_rail_geometry_source_ids = ["osm"]"#,
+            "stations_reference",
+        );
+        assert!(
+            wrong_role
+                .validate_fallback_rail_geometry_sources()
+                .is_err()
+        );
+
+        let schedule = fallback_manifest(
+            r#"fallback_rail_geometry_source_ids = ["feed"]"#,
+            "rail_geometry",
+        );
+        assert!(schedule.validate_fallback_rail_geometry_sources().is_err());
+    }
+
     #[test]
     fn stage_one_source_can_include_ferry() {
         let source = SourceDefinition {
@@ -748,6 +888,7 @@ mod tests {
                     registry_source_manifest_path: None,
                     complete_registry_country_codes: Vec::new(),
                     geometry_authority_registry_path: None,
+                    fallback_rail_geometry_source_ids: Vec::new(),
                     cross_border_corridor_gate: Default::default(),
                     expected_cross_border_corridors: Vec::new(),
                     notes: None,
@@ -765,6 +906,7 @@ mod tests {
                     registry_source_manifest_path: None,
                     complete_registry_country_codes: Vec::new(),
                     geometry_authority_registry_path: None,
+                    fallback_rail_geometry_source_ids: Vec::new(),
                     cross_border_corridor_gate: Default::default(),
                     expected_cross_border_corridors: Vec::new(),
                     notes: None,
@@ -801,6 +943,7 @@ mod tests {
                     registry_source_manifest_path: None,
                     complete_registry_country_codes: Vec::new(),
                     geometry_authority_registry_path: None,
+                    fallback_rail_geometry_source_ids: Vec::new(),
                     cross_border_corridor_gate: Default::default(),
                     expected_cross_border_corridors: Vec::new(),
                     notes: None,
@@ -818,6 +961,7 @@ mod tests {
                     registry_source_manifest_path: None,
                     complete_registry_country_codes: Vec::new(),
                     geometry_authority_registry_path: None,
+                    fallback_rail_geometry_source_ids: Vec::new(),
                     cross_border_corridor_gate: Default::default(),
                     expected_cross_border_corridors: Vec::new(),
                     notes: None,
@@ -835,6 +979,7 @@ mod tests {
                     registry_source_manifest_path: None,
                     complete_registry_country_codes: Vec::new(),
                     geometry_authority_registry_path: None,
+                    fallback_rail_geometry_source_ids: Vec::new(),
                     cross_border_corridor_gate: Default::default(),
                     expected_cross_border_corridors: Vec::new(),
                     notes: None,
