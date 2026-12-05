@@ -286,6 +286,8 @@ struct GtfsStopRow {
 struct GtfsRouteRow {
     route_id: String,
     route_type: i16,
+    #[serde(default)]
+    route_short_name: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -2084,6 +2086,9 @@ fn build_gtfs_service_patterns(
             gtfs_source_id,
             &descriptor.route_id,
             descriptor.route_type,
+            route_meta
+                .get(&descriptor.route_id)
+                .and_then(|meta| meta.short_name.as_deref()),
             &stops,
         ) else {
             continue;
@@ -2443,6 +2448,7 @@ fn service_pattern_mode_for_trip(
     gtfs_source_id: &str,
     route_id: &str,
     route_type: i16,
+    route_short_name: Option<&str>,
     stops: &[RawServiceStop],
 ) -> Option<ServicePatternMode> {
     let contains_source_non_rail_stop = stops
@@ -2455,6 +2461,7 @@ fn service_pattern_mode_for_trip(
     let route = GtfsRouteRow {
         route_id: route_id.to_string(),
         route_type,
+        route_short_name: route_short_name.map(str::to_string),
     };
     is_supported_rail_route(&route, gtfs_source_id).then_some(ServicePatternMode::Rail)
 }
@@ -4176,12 +4183,37 @@ fn is_supported_rail_route(route: &GtfsRouteRow, gtfs_source_id: &str) -> bool {
         {
             return false;
         }
-        return matches!(
-            route.route_type,
-            2 | 101 | 102 | 103 | 105 | 107 | 109 | 116 | 117
-        );
+        return match route.route_type {
+            2 | 101 | 102 | 103 | 105 | 107 | 109 | 116 | 117 => true,
+            // DELFI publishes most RB/RE lines as the generic railway types
+            // 100/106 (the 2026-11 feed has ~900 such routes, e.g. RB40/RE99
+            // through Dillenburg). A few regional bus lines are mis-tagged
+            // with the same types, so reject the ones that look like buses.
+            100 | 106 => !is_delfi_bus_like_railway_route(route),
+            _ => false,
+        };
     }
     is_supported_rail_route_type(route.route_type)
+}
+
+/// Bus lines that DELFI tags with a generic railway `route_type`: German
+/// regional bus lines carry three-or-more digit numbers (`841`, `877`), and
+/// regional-authority (`de:<verbund>:`) route ids with a purely numeric line
+/// name (`de:rvv:20`) are buses too. Trains keep a letter prefix (`RB40`,
+/// `RE99`, `S1`) or come from DELFI's numeric national route ids.
+fn is_delfi_bus_like_railway_route(route: &GtfsRouteRow) -> bool {
+    let Some(short_name) = route
+        .route_short_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    else {
+        return false;
+    };
+    if !short_name.bytes().all(|byte| byte.is_ascii_digit()) {
+        return false;
+    }
+    short_name.len() >= 3 || route.route_id.starts_with("de:")
 }
 
 fn is_source_non_rail_stop_id(gtfs_source_id: &str, stop_id: &str) -> bool {
@@ -5241,23 +5273,59 @@ T1,08:00:00,08:05:00,StopArea:GOLDAU,1\n",
         );
     }
 
+    fn delfi_route(route_id: &str, route_type: i16, short_name: Option<&str>) -> GtfsRouteRow {
+        GtfsRouteRow {
+            route_id: route_id.to_string(),
+            route_type,
+            route_short_name: short_name.map(str::to_string),
+        }
+    }
+
     #[test]
     fn german_route_policy_rejects_bus_and_urban_transit_route_ids() {
-        let bus_route = GtfsRouteRow {
-            route_id: "de:VBB:12063036|Bus|686:_".to_string(),
-            route_type: 106,
-        };
-        let urban_route = GtfsRouteRow {
-            route_id: "de:VBB:11000000|U-Ba".to_string(),
-            route_type: 400,
-        };
-        let rail_route = GtfsRouteRow {
-            route_id: "7138187_109".to_string(),
-            route_type: 109,
-        };
+        let bus_route = delfi_route("de:VBB:12063036|Bus|686:_", 106, None);
+        let urban_route = delfi_route("de:VBB:11000000|U-Ba", 400, None);
+        let rail_route = delfi_route("7138187_109", 109, None);
         assert!(!is_supported_rail_route(&bus_route, "de-delfi-gtfs"));
         assert!(!is_supported_rail_route(&urban_route, "de-delfi-gtfs"));
         assert!(is_supported_rail_route(&rail_route, "de-delfi-gtfs"));
+    }
+
+    #[test]
+    fn german_route_policy_keeps_regional_trains_on_generic_railway_types() {
+        // Route ids and names from the 2026-11 DELFI feed: the RB/RE lines
+        // through Dillenburg are route_type 100, RE20 (NASA) is 106.
+        for route in [
+            delfi_route("5587115_100", 100, Some("RB40")),
+            delfi_route("162030_100", 100, Some("RE99")),
+            delfi_route("de:nasa:15|RZug|RE20:DBRegio_D_D_106", 106, Some("RE20")),
+            delfi_route("162216_100", 100, Some("A1")),
+            delfi_route("7137717_106", 106, Some("6")),
+            delfi_route("7150787_100", 100, Some("82")),
+        ] {
+            assert!(
+                is_supported_rail_route(&route, "de-delfi-gtfs"),
+                "{} should be rail",
+                route.route_id
+            );
+        }
+    }
+
+    #[test]
+    fn german_route_policy_rejects_buses_tagged_as_generic_railway() {
+        for route in [
+            delfi_route("de:vgn:700_877:0-r_100", 100, Some("877")),
+            delfi_route("de:vrn:02841:_100", 100, Some("841")),
+            delfi_route("de:rvv:20:_100", 100, Some("20")),
+            delfi_route("de:nvm:rg|Bus|831:26-r_100", 100, Some("831")),
+            delfi_route("7146925_3", 3, Some("EV")),
+        ] {
+            assert!(
+                !is_supported_rail_route(&route, "de-delfi-gtfs"),
+                "{} should not be rail",
+                route.route_id
+            );
+        }
     }
 
     #[test]
