@@ -7,8 +7,8 @@
     <link rel="icon" href="data:," />
     <!-- Start fetching the dataset pointer the moment the HTML is parsed, in
          parallel with the JS bundle. The pointer names the current immutable
-         dataset version; the main thread requests the same URL (credentials
-         omitted, CORS) so this preload satisfies it. VITE_DATA_BASE_URL is the
+         dataset version; the main thread requests the same URL (CORS,
+         credentials "same-origin" to match crossorigin=anonymous) so this preload satisfies it. VITE_DATA_BASE_URL is the
          data root (R2 in production, the fixture in e2e builds). -->
     <link rel="preload" href="%VITE_DATA_BASE_URL%datasets/current.json" as="fetch" type="application/json" crossorigin="anonymous" />
     <link rel="stylesheet" href="./src/ui/tokens.css" />

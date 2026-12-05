@@ -65,9 +65,12 @@ export function resolveDataset(): Promise<ResolvedDataset> {
     );
     const pending = diagnostics.timeAsync("resolve-dataset-location", () =>
       resolveDatasetLocation(root, async (url) => {
-        // Mirrors the <link rel="preload" crossorigin="anonymous"> in
-        // index.html so the preload satisfies this request.
-        const response = await fetch(url, { credentials: "omit" });
+        // Must match the <link rel="preload" crossorigin="anonymous"> in
+        // index.html or the browser discards the preload and fetches again.
+        // `anonymous` is credentials mode "same-origin" (there is no
+        // crossorigin value for "omit"); for the cross-origin R2 root that
+        // sends no cookies either, so it is as private as "omit".
+        const response = await fetch(url, { credentials: "same-origin" });
         if (!response.ok) {
           return { status: response.status };
         }
@@ -901,9 +904,9 @@ async function fetchJsonFromBasePath(
   });
   // See worker counterpart: no cache: "no-store" so the document-level
   // preload hints can satisfy these requests without a second round-trip.
-  // credentials: "omit" matches the preload link's `crossorigin="anonymous"`
-  // so the browser can serve this fetch from the preload cache instead of
-  // refusing to dedupe (and emitting a console warning).
+  // credentials: "omit": data artifacts live on a cross-origin bucket and
+  // never need cookies. index.html preloads only datasets/current.json
+  // (versioned artifact paths are not known until the pointer resolves).
   const response = await fetch(new URL(fileName, basePath), { credentials: "omit" });
   if (!response.ok) {
     const error: FetchAssetError = new Error(`HTTP ${response.status}`);
