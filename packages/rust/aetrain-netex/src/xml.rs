@@ -6,7 +6,7 @@
 //! `ServiceJourney`, ...), hands it to the caller and drops it. Memory is bounded
 //! by the largest single entity, not by the file.
 
-use std::io::BufRead;
+use std::io::{self, BufRead, Read};
 
 use anyhow::{Context, Result, bail};
 use quick_xml::{Reader, events::BytesStart, events::Event};
@@ -64,10 +64,19 @@ fn local_name(raw: &[u8]) -> String {
     String::from_utf8_lossy(local).into_owned()
 }
 
-fn node_from_start(start: &BytesStart<'_>) -> Result<Node> {
+/// Builds a node from a start tag. Attribute names and values count toward the
+/// entity's `budget` (checked on the raw bytes, before anything is cloned), so a
+/// huge attribute cannot allocate past the per-entity cap.
+fn node_from_start(start: &BytesStart<'_>, budget: &mut usize, entity: &str) -> Result<Node> {
+    let name = local_name(start.name().as_ref());
     let mut attrs = Vec::new();
     for attr in start.attributes() {
         let attr = attr.context("malformed XML attribute")?;
+        let cost = attr.key.as_ref().len().saturating_add(attr.value.len());
+        if cost > *budget {
+            bail!("<{entity}> exceeds the entity byte limit (attributes)");
+        }
+        *budget -= cost;
         let key = local_name(attr.key.as_ref());
         let value = attr
             .normalized_value(quick_xml::XmlVersion::Implicit1_0)
@@ -76,11 +85,54 @@ fn node_from_start(start: &BytesStart<'_>) -> Result<Node> {
         attrs.push((key, value));
     }
     Ok(Node {
-        name: local_name(start.name().as_ref()),
+        name,
         attrs,
         text: String::new(),
         children: Vec::new(),
     })
+}
+
+/// `BufRead` adapter that fails once more than `max` bytes have been consumed
+/// since the last [`LimitedReader::reset`]. The parser resets it before every
+/// event, so a single oversized start tag, text node, comment or CDATA section
+/// can never grow the event buffer past the cap (plus one read chunk).
+struct LimitedReader<R> {
+    inner: R,
+    consumed: usize,
+    max: usize,
+}
+
+impl<R> LimitedReader<R> {
+    fn reset(&mut self) {
+        self.consumed = 0;
+    }
+}
+
+impl<R: Read> Read for LimitedReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.inner.read(buf)
+    }
+}
+
+impl<R: BufRead> BufRead for LimitedReader<R> {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        if self.consumed > self.max {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "a single XML event exceeds the size limit",
+            ));
+        }
+        // Never expose more than the remaining allowance (+1 so overflow is
+        // detected), even when the inner reader holds the whole document in memory.
+        let allowance = self.max.saturating_add(1).saturating_sub(self.consumed);
+        let chunk = self.inner.fill_buf()?;
+        Ok(&chunk[..chunk.len().min(allowance)])
+    }
+
+    fn consume(&mut self, amount: usize) {
+        self.consumed = self.consumed.saturating_add(amount);
+        self.inner.consume(amount);
+    }
 }
 
 /// Hard bounds on a single entity subtree so hostile input cannot exhaust memory.
@@ -92,6 +144,8 @@ pub struct NodeLimits {
     pub max_nodes: usize,
     /// Total text bytes inside one entity.
     pub max_text_bytes: usize,
+    /// Largest single raw XML event (start tag, text node, comment, CDATA).
+    pub max_event_bytes: usize,
 }
 
 impl Default for NodeLimits {
@@ -100,21 +154,26 @@ impl Default for NodeLimits {
             max_depth: 64,
             max_nodes: 200_000,
             max_text_bytes: 4 << 20,
+            max_event_bytes: 8 << 20,
         }
     }
 }
 
 fn read_subtree<R: BufRead>(
-    reader: &mut Reader<R>,
+    reader: &mut Reader<LimitedReader<R>>,
     start: &BytesStart<'_>,
     buf: &mut Vec<u8>,
     limits: &NodeLimits,
 ) -> Result<Node> {
-    let mut stack = vec![node_from_start(start)?];
+    // Attributes share the text budget so one entity's total payload is bounded.
+    let mut budget = limits.max_text_bytes;
+    let entity = local_name(start.name().as_ref());
+    let mut stack = vec![node_from_start(start, &mut budget, &entity)?];
     let mut nodes = 1usize;
     let mut text_bytes = 0usize;
     loop {
         buf.clear();
+        reader.get_mut().reset();
         match reader.read_event_into(buf)? {
             Event::Start(element) => {
                 nodes += 1;
@@ -124,14 +183,14 @@ fn read_subtree<R: BufRead>(
                         stack[0].name
                     );
                 }
-                stack.push(node_from_start(&element)?);
+                stack.push(node_from_start(&element, &mut budget, &entity)?);
             }
             Event::Empty(element) => {
                 nodes += 1;
                 if nodes > limits.max_nodes {
                     bail!("<{}> exceeds the element count limit", stack[0].name);
                 }
-                let node = node_from_start(&element)?;
+                let node = node_from_start(&element, &mut budget, &entity)?;
                 stack
                     .last_mut()
                     .expect("stack is never empty inside a subtree")
@@ -202,10 +261,15 @@ pub fn stream_entities<R: BufRead>(
     wanted: &dyn Fn(&str) -> bool,
     on_entity: &mut dyn FnMut(Node) -> Result<()>,
 ) -> Result<()> {
-    let mut xml = Reader::from_reader(reader);
+    let mut xml = Reader::from_reader(LimitedReader {
+        inner: reader,
+        consumed: 0,
+        max: limits.max_event_bytes,
+    });
     let mut buf = Vec::new();
     loop {
         buf.clear();
+        xml.get_mut().reset();
         match xml.read_event_into(&mut buf)? {
             Event::Start(element) => {
                 let name = local_name(element.name().as_ref());
@@ -219,7 +283,8 @@ pub fn stream_entities<R: BufRead>(
             Event::Empty(element) => {
                 let name = local_name(element.name().as_ref());
                 if wanted(&name) {
-                    on_entity(node_from_start(&element)?)?;
+                    let mut budget = limits.max_text_bytes;
+                    on_entity(node_from_start(&element, &mut budget, &name)?)?;
                 }
             }
             Event::Eof => return Ok(()),
@@ -271,6 +336,7 @@ mod tests {
             max_depth: 4,
             max_nodes: 10,
             max_text_bytes: 16,
+            max_event_bytes: 1 << 20,
         };
         let run =
             |xml: &str| stream_entities(xml.as_bytes(), &tight, &|n| n == "L", &mut |_| Ok(()));
@@ -278,5 +344,37 @@ mod tests {
         assert!(run(&format!("<L>{}{}</L>", "<a>".repeat(8), "</a>".repeat(8))).is_err());
         assert!(run(&format!("<L><a>{}</a></L>", "x".repeat(64))).is_err());
         assert!(run("<L><a>ok</a></L>").is_ok());
+    }
+
+    #[test]
+    fn hostile_attribute_and_text_are_rejected_before_cloning() {
+        let tight = NodeLimits {
+            max_depth: 8,
+            max_nodes: 100,
+            max_text_bytes: 1024,
+            max_event_bytes: 4096,
+        };
+        let run =
+            |xml: &str| stream_entities(xml.as_bytes(), &tight, &|n| n == "L", &mut |_| Ok(()));
+        // Attribute over the entity budget but under the event cap.
+        let attr = format!("<L a=\"{}\"/>", "x".repeat(2000));
+        assert!(run(&attr).is_err());
+        let nested_attr = format!("<L><c a=\"{}\"/></L>", "x".repeat(2000));
+        assert!(run(&nested_attr).is_err());
+        // Many modest attributes add up across the entity.
+        let many: String = (0..40)
+            .map(|i| format!(" k{i}=\"{}\"", "v".repeat(40)))
+            .collect();
+        assert!(run(&format!("<L>{}</L>", format!("<c{many}/>").repeat(2))).is_err());
+        // A single raw event far beyond the event cap fails without being buffered whole.
+        let huge_attr = format!("<L a=\"{}\"/>", "x".repeat(16 << 20));
+        let error = run(&huge_attr).unwrap_err();
+        assert!(format!("{error:#}").contains("size limit"), "{error:#}");
+        let huge_text = format!("<L><a>{}</a></L>", "x".repeat(16 << 20));
+        assert!(run(&huge_text).is_err());
+        // Oversized text between entities is bounded as well.
+        let huge_outside = format!("<R>{}<L/></R>", "y".repeat(16 << 20));
+        assert!(run(&huge_outside).is_err());
+        assert!(run("<L a=\"ok\"><a>fine</a></L>").is_ok());
     }
 }
