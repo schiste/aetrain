@@ -200,19 +200,38 @@ fn language_filter() -> String {
         .join(", ")
 }
 
-/// Page of settlement items for one country: P17 country, coordinates, a
-/// railway station located in the item (P131), and a settlement/municipality
-/// type. Returns item, coordinate, sitelink count and the population
-/// statements as `value|point-in-time` entries.
-pub fn core_query(country_qid: &str, limit: usize, offset: usize) -> String {
+/// Cheap first stage: one page of distinct items that contain a railway
+/// station (P131) in the country, ordered by item. Large countries (Germany)
+/// make the one-shot core query exceed the endpoint's time limit, so paging
+/// happens here and the expensive type/population join only sees one page.
+pub fn candidate_query(country_qid: &str, limit: usize, offset: usize) -> String {
+    format!(
+        r#"SELECT DISTINCT ?item
+WHERE {{
+  ?station wdt:P17 wd:{country_qid} ;
+           wdt:P31 wd:Q55488 ;
+           wdt:P131 ?item .
+}}
+ORDER BY ?item
+LIMIT {limit}
+OFFSET {offset}"#
+    )
+}
+
+/// Settlement details for one page of candidate items: coordinates, sitelink
+/// count, a settlement/municipality type, and the population statements as
+/// `value|point-in-time` entries. Items that are not settlements are dropped.
+pub fn core_query(qids: &[String]) -> String {
+    let values = qids
+        .iter()
+        .map(|qid| format!("wd:{qid}"))
+        .collect::<Vec<_>>()
+        .join(" ");
     format!(
         r#"SELECT ?item (SAMPLE(?coord) AS ?coordinate) (MAX(?links) AS ?sitelinks)
        (GROUP_CONCAT(DISTINCT ?popEntry; separator=";") AS ?populations)
 WHERE {{
-  hint:Query hint:optimizer "None" .
-  ?station wdt:P17 wd:{country_qid} ;
-           wdt:P31 wd:Q55488 ;
-           wdt:P131 ?item .
+  VALUES ?item {{ {values} }}
   ?item wdt:P625 ?coord ;
         wikibase:sitelinks ?links ;
         wdt:P31 ?type .
@@ -225,11 +244,16 @@ WHERE {{
     BIND(CONCAT(STR(?pop), "|", COALESCE(STR(?popDate), "")) AS ?popEntry)
   }}
 }}
-GROUP BY ?item
-ORDER BY ?item
-LIMIT {limit}
-OFFSET {offset}"#
+GROUP BY ?item"#
     )
+}
+
+/// Item QIDs of a candidate-query response.
+pub fn parse_candidate_qids(response: &Value) -> Result<Vec<String>> {
+    Ok(parse_bindings(response)?
+        .iter()
+        .filter_map(|row| row.get("item").and_then(|uri| qid_from_uri(uri)))
+        .collect())
 }
 
 /// Labels, aliases and native names (P1705) for a page of items.
@@ -451,13 +475,24 @@ pub fn fetch_wikidata_snapshot(
         let qid = country_qid(country_code)
             .ok_or_else(|| anyhow!("no Wikidata country QID known for {country_code}"))?;
         for page in 0..options.max_pages_per_country {
-            let query = core_query(qid, options.page_size, page * options.page_size);
-            let response = run_query(client, endpoint, &query, options)
-                .with_context(|| format!("core query for {country_code} page {page}"))?;
+            let candidates = run_query(
+                client,
+                endpoint,
+                &candidate_query(qid, options.page_size, page * options.page_size),
+                options,
+            )
+            .with_context(|| format!("candidate query for {country_code} page {page}"))?;
             thread::sleep(options.request_delay);
-            let mut page_entities = parse_core_page(&response, country_code)?;
-            let fetched = page_entities.len();
-            if fetched > 0 {
+            let candidate_qids = parse_candidate_qids(&candidates)?;
+            let candidate_count = candidate_qids.len();
+            let mut page_entities = Vec::new();
+            if candidate_count > 0 {
+                let core = run_query(client, endpoint, &core_query(&candidate_qids), options)
+                    .with_context(|| format!("core query for {country_code} page {page}"))?;
+                thread::sleep(options.request_delay);
+                page_entities = parse_core_page(&core, country_code)?;
+            }
+            if !page_entities.is_empty() {
                 let qids = page_entities
                     .iter()
                     .map(|entity| entity.qid.clone())
@@ -470,7 +505,7 @@ pub fn fetch_wikidata_snapshot(
             for entity in page_entities {
                 entities.entry(entity.qid.clone()).or_insert(entity);
             }
-            if fetched < options.page_size {
+            if candidate_count < options.page_size {
                 break;
             }
         }
@@ -518,10 +553,18 @@ mod tests {
 
     #[test]
     fn queries_embed_country_paging_and_languages() {
-        let core = core_query("Q213", 400, 800);
-        assert!(core.contains("wd:Q213"));
-        assert!(core.contains("LIMIT 400"));
-        assert!(core.contains("OFFSET 800"));
+        let candidates = candidate_query("Q213", 400, 800);
+        assert!(candidates.contains("wd:Q213"));
+        assert!(candidates.contains("LIMIT 400"));
+        assert!(candidates.contains("OFFSET 800"));
+        let core = core_query(&["Q1085".to_string(), "Q64".to_string()]);
+        assert!(core.contains("VALUES ?item { wd:Q1085 wd:Q64 }"));
+        let parsed = parse_candidate_qids(&json!({"results": {"bindings": [
+            {"item": {"value": "http://www.wikidata.org/entity/Q1085"}},
+            {"item": {"value": "http://www.wikidata.org/entity/Q64"}}
+        ]}}))
+        .unwrap();
+        assert_eq!(parsed, vec!["Q1085".to_string(), "Q64".to_string()]);
         let names = names_query(&["Q1085".to_string(), "Q64".to_string()]);
         assert!(names.contains("wd:Q1085 wd:Q64"));
         assert!(names.contains("\"hu\""));
