@@ -435,10 +435,9 @@ async function fetchJsonFromBasePath(
   // preload hints in index.html, defeating the cold-load overlap.
   // Dataset URLs are stable; meta.json carries the version; the
   // service worker invalidates the data cache by dataset_version.
-  // credentials: "omit" matches the `crossorigin="anonymous"` on the
-  // preload links in index.html. Mismatched credentials make the browser
-  // treat the preload as unused and trigger a console warning even
-  // though both requests target the same same-origin URL.
+  // credentials: "omit": data artifacts live on a cross-origin bucket and
+  // never need cookies. index.html preloads only datasets/current.json
+  // (versioned artifact paths are not known until the pointer resolves).
   const response = await fetch(new URL(fileName, basePath), { credentials: "omit" });
   if (!response.ok) {
     const error: FetchAssetError = new Error(`HTTP ${response.status}`);
