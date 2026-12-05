@@ -12,12 +12,7 @@ import {
   assertRuntimePlaceManifest,
   assertServicePatternManifest
 } from "../data/artifact-guards.ts";
-import {
-  assertRuntimeArtifactMeta,
-  assertRuntimeCities,
-  assertRuntimeEdges,
-  assertRuntimeStationArtifact
-} from "../data/planner-dataset-contracts.ts";
+import { loadPlannerDatasetFromArtifacts } from "../data/boot-loader.ts";
 import {
   fetchServicePatternArtifact,
   type ServicePatternChunkResult
@@ -26,8 +21,6 @@ import {
   fetchRuntimePlaceArtifact,
   type RuntimePlaceChunkResult
 } from "../data/runtime-place-artifacts.ts";
-import { buildProductionPlannerData } from "../data/production-adapter.ts";
-import type { ProductionArtifactBundle } from "../types/planner-dataset.ts";
 
 interface IncomingMessage {
   type?: string;
@@ -104,32 +97,18 @@ async function handleLoadDataset(message: IncomingMessage): Promise<void> {
   });
 
   try {
-    // Geometry is intentionally omitted on the cold path. We feed an empty
-    // RawEdgeGeometries to buildProductionPlannerData and let the adapter
-    // synthesise straight-line fallback geometry. The full geometry chunks
-    // arrive later via the load-edge-geometries message and augment the
-    // planner model in place.
+    // Geometry is intentionally omitted on the cold path: the adapter
+    // synthesises straight-line fallback geometry and real polylines stream in
+    // per spatial tile after the shell is interactive. The cold path prefers
+    // the compact boot.json over cities.json + edges.json.
     const dataset = await diagnostics.timeAsync("load-production-dataset", async () => {
-      const [meta, rawCities, rawEdges, rawStationsResult] = await Promise.all([
-        fetchJsonWithFallback(basePaths, "meta.json"),
-        fetchJsonWithFallback(basePaths, "cities.json"),
-        fetchJsonWithFallback(basePaths, "edges.json"),
-        fetchOptionalJsonWithFallback(basePaths, "stations.json", assertRuntimeStationArtifact)
-      ]);
-      // Single validation pass per artifact (each assert narrows its
-      // argument); replaces the former unchecked `as` casts on fetched JSON.
-      assertRuntimeArtifactMeta(meta, "meta.json");
-      assertRuntimeCities(rawCities, "cities.json");
-      assertRuntimeEdges(rawEdges, "edges.json");
-
-      const bundle: ProductionArtifactBundle = {
-        meta,
-        rawCities,
-        rawEdges,
-        rawEdgeGeometries: { geometries: [] },
-        rawStations: rawStationsResult?.json ?? null
-      };
-      return buildProductionPlannerData(bundle);
+      const { dataset: built, source } = await loadPlannerDatasetFromArtifacts({
+        fetchJson: (fileName) => fetchJsonWithFallback(basePaths, fileName),
+        fetchOptionalJson: (fileName, assertShape) =>
+          fetchOptionalJsonWithFallback(basePaths, fileName, assertShape)
+      });
+      diagnostics.info("runtime data worker cold path source", { source });
+      return built;
     }, {
       request_id: requestId
     });

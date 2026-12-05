@@ -24,6 +24,7 @@
 import { createDiagnostics, summarizeError } from "../app-shell/diagnostics.ts";
 import {
   decodeRawEdgeGeometriesById,
+  decodeRawEdgeGeometryLods,
   geometryKey
 } from "../data/production-adapter.ts";
 import { makeRouteKey, parseRouteKey } from "../data/route-keys.ts";
@@ -205,7 +206,8 @@ export async function createWasmPlannerModel(
     findInterestingStops,
     deriveTripPlan,
     searchCities,
-    augmentGeometry
+    augmentGeometry,
+    releaseGeometry
   };
 
   diagnostics.info("wasm planner model constructed", {
@@ -392,6 +394,7 @@ export async function createWasmPlannerModel(
     // Decode raw geometry into an id-keyed lookup. Geometries whose
     // endpoints are not in the runtime city set never match an edge below.
     const geometryById = decodeRawEdgeGeometriesById(rawEdgeGeometries);
+    const lodById = decodeRawEdgeGeometryLods(rawEdgeGeometries);
 
     let updatedAdjacency = 0;
     // Edges that received a real polyline this call. Returned to the worker so
@@ -406,6 +409,7 @@ export async function createWasmPlannerModel(
       if (directGeometry) {
         edge.geometry = directGeometry;
         edge.isStubGeometry = false;
+        edge.geometryLod = lodById.get(geometryKey(edge.from, edge.to));
         edgeGeometryIndex.set(geometryKey(edge.from, edge.to), directGeometry);
         const reversed = reverseGeometry(directGeometry);
         if (reversed) {
@@ -422,6 +426,7 @@ export async function createWasmPlannerModel(
           if (forward) {
             edge.geometry = forward;
             edge.isStubGeometry = false;
+            edge.geometryLod = lodById.get(geometryKey(edge.to, edge.from));
             edgeGeometryIndex.set(geometryKey(edge.from, edge.to), forward);
             // Only echo edges that actually carry geometry now: the
             // main-thread merge keys off fresh.geometry, so an edge left
@@ -473,6 +478,50 @@ export async function createWasmPlannerModel(
       duration_ms: elapsedSince(startedAt)
     });
 
+    return touchedEdges;
+  }
+
+  function releaseGeometry(pairs: ReadonlyArray<readonly [string, string]>): PlannerEdge[] {
+    const keys = new Set<string>();
+    for (const [from, to] of pairs) {
+      keys.add(geometryKey(from, to));
+      keys.add(geometryKey(to, from));
+    }
+    const touchedEdges: PlannerEdge[] = [];
+    for (const edge of edges) {
+      if (!keys.has(geometryKey(edge.from, edge.to))) {
+        continue;
+      }
+      const fromCity = cityMap[edge.from];
+      const toCity = cityMap[edge.to];
+      if (!fromCity || !toCity) {
+        continue;
+      }
+      // Same stub the data adapter synthesises for a not-yet-loaded corridor.
+      const stub = defaultEdgeGeometry(fromCity, toCity);
+      edge.geometry = stub;
+      edge.isStubGeometry = true;
+      edgeGeometryIndex.set(geometryKey(edge.from, edge.to), stub);
+      const reversed = reverseGeometry(stub);
+      if (reversed) {
+        edgeGeometryIndex.set(geometryKey(edge.to, edge.from), reversed);
+      }
+      for (const entry of adjacency[edge.fromIndex] ?? []) {
+        if (entry.toIndex === edge.toIndex) {
+          entry.geometry = stub;
+          entry.isStubGeometry = true;
+          break;
+        }
+      }
+      for (const entry of adjacency[edge.toIndex] ?? []) {
+        if (entry.toIndex === edge.fromIndex) {
+          entry.geometry = reversed;
+          entry.isStubGeometry = true;
+          break;
+        }
+      }
+      touchedEdges.push(edge);
+    }
     return touchedEdges;
   }
 }

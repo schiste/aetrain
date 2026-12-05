@@ -114,8 +114,14 @@ jobs:
       - name: Unit tests (node --test)
         run: npm test
 
-      - name: Production build
+      - name: Production build (R2 data root)
         run: npm run build
+
+      # e2e must be hermetic: rebuild against the checked-in fixture dataset
+      # (apps/web/public/data/fixture) instead of the production R2 bucket.
+      # Only the data-root constant differs; this is the artifact e2e uses.
+      - name: E2E build (fixture data root)
+        run: npm run build:e2e
 
       - name: Bundle size budget (initial JS gzipped <= 80 KB)
         run: |

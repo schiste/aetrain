@@ -6,7 +6,6 @@ import {
 import type { DiagnosticsEvent } from "../types/diagnostics.ts";
 import type {
   PlannerDataset,
-  ProductionArtifactBundle,
   RawEdgeGeometries
 } from "../types/planner-dataset.ts";
 import {
@@ -14,18 +13,22 @@ import {
   assertRuntimePlaceManifest,
   assertServicePatternManifest
 } from "./artifact-guards.ts";
+import { loadPlannerDatasetFromArtifacts } from "./boot-loader.ts";
 import {
-  assertRuntimeArtifactMeta,
-  assertRuntimeCities,
-  assertRuntimeEdges,
-  assertRuntimeStationArtifact
-} from "./planner-dataset-contracts.ts";
+  isTileManifest,
+  legacyManifestToTiles,
+  type TileManifest
+} from "./geometry-tiles.ts";
+import {
+  configuredDataRoot,
+  resolveDatasetLocation,
+  type ResolvedDataset
+} from "./dataset-location.ts";
 import {
   fetchEdgeGeometryArtifact,
   type EdgeGeometryBoundingBox,
   type EdgeGeometryChunkResult
 } from "./edge-geometry-artifacts.ts";
-import { buildProductionPlannerData } from "./production-adapter.ts";
 import {
   fetchServicePatternArtifact,
   type RawServicePatternArtifact,
@@ -37,16 +40,55 @@ import {
   type RuntimePlaceChunkResult
 } from "./runtime-place-artifacts.ts";
 
-// Vite serves `apps/web/public/` contents at the site root in both dev
-// (vite serve) and prod (vite build copies them to dist/). Anchoring the
-// path to the page origin gives a stable absolute URL in both modes.
-//
-// We previously used `new URL("../../public/data/production/", import.meta.url)`
-// here, but in dev Vite rewrites that to `/@fs/...` and drops the
-// `production/` segment, so the JSON fetch returns the SPA-fallback HTML.
-const PRODUCTION_BASE_PATHS: readonly string[] = [
-  new URL("/data/production/", window.location.origin).href
-];
+// The data root is `VITE_DATA_BASE_URL` (R2 in production builds, same-origin
+// `/data/production/` in dev, the checked-in fixture for e2e builds). The
+// versioned artifact directory is discovered through `datasets/current.json`;
+// see dataset-location.ts. Anchoring relative roots to the page origin gives a
+// stable absolute URL in dev and prod.
+let datasetLocationPromise: Promise<ResolvedDataset> | null = null;
+
+/**
+ * Resolve (once per page load) which dataset version is current and the
+ * absolute base URL its immutable artifacts are served from. A failed
+ * resolution is not cached so a retry can succeed.
+ */
+export function resolveDataset(): Promise<ResolvedDataset> {
+  if (!datasetLocationPromise) {
+    const root = configuredDataRoot(
+      (import.meta as { env?: { VITE_DATA_BASE_URL?: string } }).env,
+      window.location.origin
+    );
+    const pending = diagnostics.timeAsync("resolve-dataset-location", () =>
+      resolveDatasetLocation(root, async (url) => {
+        // Mirrors the <link rel="preload" crossorigin="anonymous"> in
+        // index.html so the preload satisfies this request.
+        const response = await fetch(url, { credentials: "omit" });
+        if (!response.ok) {
+          return { status: response.status };
+        }
+        return { status: response.status, json: await response.json() };
+      })
+    );
+    datasetLocationPromise = pending;
+    pending.then(
+      (resolved) => {
+        diagnostics.info("resolved dataset location", {
+          base_path: resolved.basePath,
+          dataset_version: resolved.datasetVersion
+        });
+      },
+      () => {
+        datasetLocationPromise = null;
+      }
+    );
+  }
+  return datasetLocationPromise;
+}
+
+async function getBasePaths(): Promise<string[]> {
+  return [(await resolveDataset()).basePath];
+}
+
 const diagnostics = createDiagnostics("web/data/runtime");
 const WORKER_DIAG_SCOPE_PREFIX = "worker:runtime-data";
 
@@ -271,38 +313,18 @@ export interface LoadEdgeGeometriesOptions {
 
 async function loadProductionDataSourceInline(): Promise<PlannerDataset> {
   return diagnostics.timeAsync("load-production-inline", async () => {
-    // Treat raw fetch results as `unknown` and let
-    // assertProductionArtifactBundle (called inside buildProductionPlannerData)
-    // do the type narrowing. Casting at the fetch site looks safe but hides
-    // the fact that the bytes have not yet been validated.
-    //
     // Geometry is intentionally omitted here: the cold path emits an empty
     // geometry artifact and lets buildProductionPlannerData synthesise
     // straight-line fallback geometry per edge. The real curves arrive via
-    // loadEdgeGeometries() once the shell is interactive.
-    const [meta, rawCities, rawEdges, rawStationsResult] = await Promise.all([
-      fetchJsonWithFallback("meta.json"),
-      fetchJsonWithFallback("cities.json"),
-      fetchJsonWithFallback("edges.json"),
-      fetchOptionalJsonWithFallback("stations.json", assertRuntimeStationArtifact)
-    ]);
-    // Single validation pass per artifact; each assert narrows its argument,
-    // so no casts are needed to build the typed bundle.
-    assertRuntimeArtifactMeta(meta, "meta.json");
-    assertRuntimeCities(rawCities, "cities.json");
-    assertRuntimeEdges(rawEdges, "edges.json");
-
-    const emptyGeometries: RawEdgeGeometries = { geometries: [] };
-    const bundle: ProductionArtifactBundle = {
-      meta,
-      rawCities,
-      rawEdges,
-      rawEdgeGeometries: emptyGeometries,
-      rawStations: rawStationsResult?.json ?? null
-    };
-    const dataset = buildProductionPlannerData(bundle);
+    // the geometry tile streamer once the shell is interactive.
+    const { dataset, source } = await loadPlannerDatasetFromArtifacts({
+      fetchJson: fetchJsonWithFallback,
+      fetchOptionalJson: (fileName, assertShape) =>
+        fetchOptionalJsonWithFallback(fileName, assertShape)
+    });
     diagnostics.info("built production dataset inline (no geometry)", {
       dataset_version: dataset.meta?.dataset_version || null,
+      source,
       city_count: dataset.cities.length,
       route_count: Object.keys(dataset.routeData).length
     });
@@ -314,9 +336,10 @@ async function loadEdgeGeometriesInline(
   options: LoadEdgeGeometriesOptions
 ): Promise<LoadEdgeGeometriesResult> {
   return diagnostics.timeAsync("load-edge-geometries-inline", async () => {
+    const basePaths = await getBasePaths();
     const result = await fetchEdgeGeometryArtifact(
       {
-        basePaths: PRODUCTION_BASE_PATHS,
+        basePaths: basePaths,
         fetchJsonWithFallback,
         fetchOptionalJsonWithFallback: (fileName: string) =>
           fetchOptionalJsonWithFallback(fileName, assertEdgeGeometryManifest),
@@ -341,9 +364,10 @@ async function loadServicePatternsInline(
   options: LoadServicePatternsOptions
 ): Promise<LoadServicePatternsResult> {
   return diagnostics.timeAsync("load-service-patterns-inline", async () => {
+    const basePaths = await getBasePaths();
     const result = await fetchServicePatternArtifact(
       {
-        basePaths: PRODUCTION_BASE_PATHS,
+        basePaths: basePaths,
         fetchJsonWithFallback,
         fetchOptionalJsonWithFallback: (fileName: string) =>
           fetchOptionalJsonWithFallback(fileName, assertServicePatternManifest),
@@ -367,9 +391,10 @@ async function loadRuntimePlacesInline(
   options: LoadRuntimePlacesOptions
 ): Promise<LoadRuntimePlacesResult> {
   return diagnostics.timeAsync("load-runtime-places-inline", async () => {
+    const basePaths = await getBasePaths();
     const result = await fetchRuntimePlaceArtifact(
       {
-        basePaths: PRODUCTION_BASE_PATHS,
+        basePaths: basePaths,
         fetchOptionalJsonWithFallback: (fileName: string) =>
           fetchOptionalJsonWithFallback(fileName, assertRuntimePlaceManifest),
         fetchJsonFromBasePath,
@@ -394,6 +419,7 @@ async function loadProductionDataSourceFromWorker(): Promise<PlannerDataset> {
   if (typeof Worker === "undefined") {
     throw new Error("Worker API unavailable");
   }
+  const basePaths = await getBasePaths();
 
   return diagnostics.timeAsync("load-production-from-worker", async () => {
     const worker = new Worker(new URL("../workers/runtime-data.worker.ts", import.meta.url), {
@@ -451,12 +477,12 @@ async function loadProductionDataSourceFromWorker(): Promise<PlannerDataset> {
 
       diagnostics.debug("posting runtime data worker request", {
         request_id: requestId,
-        base_paths: PRODUCTION_BASE_PATHS
+        base_paths: basePaths
       });
       worker.postMessage({
         type: "load-production-dataset",
         requestId,
-        basePaths: PRODUCTION_BASE_PATHS
+        basePaths: basePaths
       });
     });
   });
@@ -468,6 +494,7 @@ async function loadEdgeGeometriesFromWorker(
   if (typeof Worker === "undefined") {
     throw new Error("Worker API unavailable");
   }
+  const basePaths = await getBasePaths();
 
   return diagnostics.timeAsync("load-edge-geometries-from-worker", async () => {
     const worker = new Worker(new URL("../workers/runtime-data.worker.ts", import.meta.url), {
@@ -550,12 +577,12 @@ async function loadEdgeGeometriesFromWorker(
 
       diagnostics.debug("posting runtime data worker geometry request", {
         request_id: requestId,
-        base_paths: PRODUCTION_BASE_PATHS
+        base_paths: basePaths
       });
       worker.postMessage({
         type: "load-edge-geometries",
         requestId,
-        basePaths: PRODUCTION_BASE_PATHS,
+        basePaths: basePaths,
         viewport: options.viewport,
         seenChunkFiles: options.seenChunkFiles
           ? Array.from(options.seenChunkFiles)
@@ -572,6 +599,7 @@ async function loadServicePatternsFromWorker(
   if (typeof Worker === "undefined") {
     throw new Error("Worker API unavailable");
   }
+  const basePaths = await getBasePaths();
 
   return diagnostics.timeAsync("load-service-patterns-from-worker", async () => {
     const worker = new Worker(new URL("../workers/runtime-data.worker.ts", import.meta.url), {
@@ -642,12 +670,12 @@ async function loadServicePatternsFromWorker(
 
       diagnostics.debug("posting runtime data worker service request", {
         request_id: requestId,
-        base_paths: PRODUCTION_BASE_PATHS
+        base_paths: basePaths
       });
       worker.postMessage({
         type: "load-service-patterns",
         requestId,
-        basePaths: PRODUCTION_BASE_PATHS,
+        basePaths: basePaths,
         seenChunkFiles: options.seenChunkFiles
           ? Array.from(options.seenChunkFiles)
           : undefined,
@@ -663,6 +691,7 @@ async function loadRuntimePlacesFromWorker(
   if (typeof Worker === "undefined") {
     throw new Error("Worker API unavailable");
   }
+  const basePaths = await getBasePaths();
 
   return diagnostics.timeAsync("load-runtime-places-from-worker", async () => {
     const worker = new Worker(new URL("../workers/runtime-data.worker.ts", import.meta.url), {
@@ -737,12 +766,12 @@ async function loadRuntimePlacesFromWorker(
       diagnostics.debug("posting runtime data worker place request", {
         request_id: requestId,
         manifest_file: options.manifestFile,
-        base_paths: PRODUCTION_BASE_PATHS
+        base_paths: basePaths
       });
       worker.postMessage({
         type: "load-runtime-places",
         requestId,
-        basePaths: PRODUCTION_BASE_PATHS,
+        basePaths: basePaths,
         manifestFile: options.manifestFile,
         layerId: options.layerId,
         seenChunkFiles: options.seenChunkFiles
@@ -765,7 +794,8 @@ async function fetchOptionalJsonWithFallback<T>(
 ): Promise<{ basePath: string; json: T } | null> {
   let lastError: unknown = null;
   let sawNonNotFoundError = false;
-  for (const basePath of PRODUCTION_BASE_PATHS) {
+  const basePaths = await getBasePaths();
+  for (const basePath of basePaths) {
     try {
       const json = await fetchJsonFromBasePath(basePath, fileName);
       assertShape(json, `${basePath}${fileName}`);
@@ -789,7 +819,8 @@ async function fetchJsonAssetWithFallback(
   fileName: string
 ): Promise<{ basePath: string; json: unknown }> {
   let lastError: unknown = null;
-  for (const basePath of PRODUCTION_BASE_PATHS) {
+  const basePaths = await getBasePaths();
+  for (const basePath of basePaths) {
     try {
       const json = await fetchJsonFromBasePath(basePath, fileName);
       return { basePath, json };
@@ -831,6 +862,50 @@ async function fetchJsonFromBasePath(
     base_path: basePath
   });
   return json;
+}
+
+/**
+ * Load the edge-geometry tile manifest (spatial chunks with bbox + LODs).
+ * Legacy size-chunked manifests are adapted to a single-LOD tile manifest.
+ * Returns an empty manifest when the dataset has no geometry artifact.
+ */
+export async function loadGeometryTileManifest(): Promise<TileManifest> {
+  return diagnostics.timeAsync("load-geometry-tile-manifest", async () => {
+    const result = await fetchOptionalJsonWithFallback(
+      "edge-geometries.manifest.json",
+      assertEdgeGeometryManifest
+    );
+    if (!result) {
+      return { version: 2, lods: [], chunks: [] };
+    }
+    const manifest: unknown = result.json;
+    const tileManifest = isTileManifest(manifest) ? manifest : legacyManifestToTiles(result.json);
+    diagnostics.info("loaded geometry tile manifest", {
+      base_path: result.basePath,
+      version: tileManifest.version,
+      tile_count: tileManifest.chunks.length,
+      lod_count: tileManifest.lods.length
+    });
+    return tileManifest;
+  });
+}
+
+/**
+ * Fetch one geometry tile (or legacy chunk) from the dataset directory.
+ * Cancellable: aborting `signal` rejects with an AbortError and drops the body.
+ */
+export async function fetchGeometryTile(file: string, signal: AbortSignal): Promise<unknown> {
+  const [basePath] = await getBasePaths();
+  if (!basePath) {
+    throw new Error("no dataset base path");
+  }
+  const response = await fetch(new URL(file, basePath), { credentials: "omit", signal });
+  if (!response.ok) {
+    const error: FetchAssetError = new Error(`HTTP ${response.status}`);
+    error.artifactStatus = response.status;
+    throw error;
+  }
+  return response.json();
 }
 
 function deserializeWorkerError(

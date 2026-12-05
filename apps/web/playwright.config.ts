@@ -1,6 +1,6 @@
 import { defineConfig, devices } from "@playwright/test";
 
-const PREVIEW_PORT = 4317;
+const PREVIEW_PORT = Number(process.env.E2E_PREVIEW_PORT ?? 4317);
 
 export default defineConfig({
   testDir: "./e2e",

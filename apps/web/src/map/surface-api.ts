@@ -104,12 +104,14 @@ export function createSurfaceApi(ctx: SurfaceContext): CanvasMapSurface {
         // (augmentGeometry flipped it to false where it merged a chunk)
         // and recompute the render-side confidence/suspect flags.
         prepared.isStubGeometry = edge.isStubGeometry === true;
-        prepared.isLowConfidence = prepared.geometryWorld.length <= 3;
-        prepared.isStraightLineSuspect = isStraightLineSuspect(
-          prepared.fromWorld,
-          prepared.toWorld,
-          prepared.geometryWorld
-        );
+        // A polyline simplified to a coarser LOD (geometryLod > 0) is short by
+        // construction, so its vertex count / chord ratio says nothing about
+        // data quality; only full-detail geometry is judged on shape.
+        const simplified = (edge.geometryLod ?? 0) > 0;
+        prepared.isLowConfidence = !simplified && prepared.geometryWorld.length <= 3;
+        prepared.isStraightLineSuspect =
+          !simplified &&
+          isStraightLineSuspect(prepared.fromWorld, prepared.toWorld, prepared.geometryWorld);
         updated += 1;
       }
       // Monotonic: once real geometry has loaded the network stays visible.
