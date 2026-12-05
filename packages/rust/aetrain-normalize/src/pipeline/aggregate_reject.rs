@@ -12,6 +12,7 @@ pub(super) fn reject_foreign_domestic_feed_leakage(
         .map(|city| (city.city_id.clone(), city))
         .collect::<BTreeMap<_, _>>();
     let mut rejected_edge_ids = BTreeSet::<(aetrain_domain::CityId, aetrain_domain::CityId)>::new();
+    let covered = covered_feed_country_codes(edges);
 
     edges.retain(|edge| {
         let Some(from_city) = cities_by_id.get(&edge.from_city_id) else {
@@ -24,6 +25,7 @@ pub(super) fn reject_foreign_domestic_feed_leakage(
             &edge.provenance,
             &from_city.country_code,
             &to_city.country_code,
+            &covered,
         ) {
             return true;
         }
@@ -65,6 +67,7 @@ pub(super) fn reject_foreign_cross_border_feed_leakage(
         .map(|city| (city.city_id.clone(), city))
         .collect::<BTreeMap<_, _>>();
     let mut rejected_edge_ids = BTreeSet::<(aetrain_domain::CityId, aetrain_domain::CityId)>::new();
+    let covered = covered_feed_country_codes(edges);
 
     edges.retain(|edge| {
         let Some(from_city) = cities_by_id.get(&edge.from_city_id) else {
@@ -77,6 +80,7 @@ pub(super) fn reject_foreign_cross_border_feed_leakage(
             &edge.provenance,
             &from_city.country_code,
             &to_city.country_code,
+            &covered,
         ) {
             return true;
         }
@@ -106,20 +110,35 @@ pub(super) fn reject_foreign_cross_border_feed_leakage(
     rejected_edge_ids.len() as u64
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct ImpossibleEdgeSpeedStats {
+    pub(super) rejected_count: u64,
+    pub(super) repaired_count: u64,
+}
+
+/// Drops aggregate edges whose duration is physically impossible between the
+/// two city locations. An edge keeps the fastest hop of every feed and station
+/// pair it merged, so one unrepresentative hop (two suburban stations at the
+/// common border of two cities, a bogus stop time) used to discard the whole
+/// city pair, main line included. Before rejecting, the edge duration is
+/// repaired to the fastest plausible hop observed in the service patterns;
+/// only edges without any plausible observation are rejected.
 pub(super) fn reject_impossible_edge_speeds(
     edges: &mut Vec<aetrain_domain::TravelEdge>,
     edge_geometries: &mut EdgeGeometryArtifact,
     cities: &[City],
+    plausible_link_durations: &PlausibleLinkDurations,
     aggregate_source_id: &str,
     issues: &mut Vec<NormalizationIssue>,
-) -> u64 {
+) -> ImpossibleEdgeSpeedStats {
+    let mut repaired_count = 0u64;
     let cities_by_id = cities
         .iter()
         .map(|city| (city.city_id.clone(), city))
         .collect::<BTreeMap<_, _>>();
     let mut rejected_edge_ids = BTreeSet::<(aetrain_domain::CityId, aetrain_domain::CityId)>::new();
 
-    edges.retain(|edge| {
+    edges.retain_mut(|edge| {
         let Some(from_city) = cities_by_id.get(&edge.from_city_id) else {
             return true;
         };
@@ -136,6 +155,28 @@ pub(super) fn reject_impossible_edge_speeds(
             Some(edge.duration_min),
         );
         if !route_geometry_speed_is_physically_impossible(&metrics) {
+            return true;
+        }
+        if let Some(plausible_duration_min) =
+            plausible_link_durations.best(&(edge.from_city_id.clone(), edge.to_city_id.clone()))
+        {
+            // Either a slower hop that is possible between the city points,
+            // or a hop that is only possible between the two stations (border
+            // stations of a large city): the edge is real, keep it.
+            issues.push(NormalizationIssue {
+                severity: crate::IssueSeverity::Info,
+                source_id: aggregate_source_id.to_string(),
+                entity_ref: format!("{}->{}", edge.from_city_id, edge.to_city_id),
+                message: format!(
+                    "repaired impossible aggregate edge speed {} -> {}: duration {}min -> {}min (fastest plausible service hop)",
+                    from_city.display_name,
+                    to_city.display_name,
+                    edge.duration_min,
+                    plausible_duration_min
+                ),
+            });
+            edge.duration_min = plausible_duration_min;
+            repaired_count += 1;
             return true;
         }
 
@@ -160,7 +201,10 @@ pub(super) fn reject_impossible_edge_speeds(
         !rejected_edge_ids.contains(&(geometry.from_city_id.clone(), geometry.to_city_id.clone()))
     });
 
-    rejected_edge_ids.len() as u64
+    ImpossibleEdgeSpeedStats {
+        rejected_count: rejected_edge_ids.len() as u64,
+        repaired_count,
+    }
 }
 
 pub(super) fn reject_invalid_railway_layer_geometries(

@@ -323,12 +323,13 @@ id = "at-oebb-gtfs"
 kind = "gtfs"
 country_code = "AT"
 adapter = "gtfs_basic"
-url = "https://static.web.oebb.at/open-data/soll-fahrplan-gtfs/GTFS_Fahrplan_2026.zip"
+url = "https://data.oebb.at/de/datensaetze~soll-fahrplan-gtfs~"
 file_name = "at-oebb-gtfs.zip"
 active = true
 role = "schedule"
+resolver = { kind = "html_latest_match", page_url = "https://data.oebb.at/de/datensaetze~soll-fahrplan-gtfs~", href_pattern = '^https://static\.web\.oebb\.at/open-data/soll-fahrplan-gtfs/GTFS_Fahrplan_(?P<year>\d{4})\.zip$', timetable_year = true }
 include_service_classes = ["intercity", "regional"]
-notes = "Official ÖBB GTFS static export for the 2025/2026 timetable period. The archive is rooted under a top-level folder and is now handled generically."
+notes = "Official ÖBB GTFS static export (one archive per timetable year, GTFS_Fahrplan_<year>.zip), resolved from the data.oebb.at dataset page so the next timetable year is picked up as soon as ÖBB lists it (timetable_year: from three weeks before the December change). ÖBB has historically published the new year only days before the change (2026: 2025-12-12), so the feed can end inside the 14-day horizon gate for a few days each December. The archive is rooted under a top-level folder and is handled generically."
 
 [[source]]
 id = "de-delfi-gtfs"
@@ -373,13 +374,13 @@ id = "ch-gtfs"
 kind = "gtfs"
 country_code = "CH"
 adapter = "gtfs_basic"
-url = "https://data.opentransportdata.swiss/dataset/timetable-2026-gtfs2020"
+url = "https://data.opentransportdata.swiss/dataset/?q=gtfs2020"
 file_name = "ch-gtfs.zip"
 active = true
 role = "schedule"
-resolver = { kind = "html_latest_match", page_url = "https://data.opentransportdata.swiss/dataset/timetable-2026-gtfs2020", href_pattern = '^https://data\.opentransportdata\.swiss/dataset/[0-9a-f-]+/resource/[0-9a-f-]+/download/gtfs_fp2026_\d{8}\.zip$' }
+resolver = { kind = "directory_listing_cascade", index_url = "https://data.opentransportdata.swiss/dataset/?q=gtfs2020", steps = [{ href_pattern = '^/dataset/timetable-(?P<year>\d{4})-gtfs2020$', timetable_year = true }, { href_pattern = '^https://data\.opentransportdata\.swiss/dataset/[0-9a-f-]+/resource/[0-9a-f-]+/download/gtfs_fp\d{4}_\d{8}\.zip$' }] }
 include_service_classes = ["intercity", "regional", "ferry"]
-notes = "Official Swiss GTFS static feed resolved from the public dataset page. The public dataset redirects to a short-lived signed download URL."
+notes = "Official Swiss GTFS static feed. One dataset per timetable year (timetable-<year>-gtfs2020); the resolver lists them from the catalogue search, takes the year in effect three weeks ahead (the next year is published months early, so later years are skipped until then), then the newest gtfs_fp<year>_<date>.zip on that dataset page. The public dataset redirects to a short-lived signed download URL."
 
 [[source]]
 id = "ch-geofabrik-railways-gpkg"
