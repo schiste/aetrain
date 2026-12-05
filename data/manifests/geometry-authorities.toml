@@ -127,6 +127,536 @@ source_id = "es-geofabrik-valencia-railways-gpkg"
 loader = "geofabrik_railways_gpkg"
 notes = "Spain regional Geofabrik GeoPackage authority source for Valencia."
 
+[[source]]
+source_id = "no-geofabrik-nord-norge-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "NO regional (nord-norge) Geofabrik (OpenStreetMap) railways GeoPackage authority/fallback source."
+
+[[source]]
+source_id = "no-geofabrik-ostlandet-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "NO regional (ostlandet) Geofabrik (OpenStreetMap) railways GeoPackage authority/fallback source."
+
+[[source]]
+source_id = "no-geofabrik-sorlandet-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "NO regional (sorlandet) Geofabrik (OpenStreetMap) railways GeoPackage authority/fallback source."
+
+[[source]]
+source_id = "no-geofabrik-trondelag-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "NO regional (trondelag) Geofabrik (OpenStreetMap) railways GeoPackage authority/fallback source."
+
+[[source]]
+source_id = "no-geofabrik-vestlandet-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "NO regional (vestlandet) Geofabrik (OpenStreetMap) railways GeoPackage authority/fallback source."
+
+[[source]]
+source_id = "se-geofabrik-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "SE country Geofabrik (OpenStreetMap) railways GeoPackage authority/fallback source."
+
+[[source]]
+source_id = "dk-geofabrik-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "DK country Geofabrik (OpenStreetMap) railways GeoPackage authority/fallback source."
+
+[[source]]
+source_id = "at-geofabrik-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "AT country Geofabrik (OpenStreetMap) railways GeoPackage authority/fallback source."
+
+[[source]]
+source_id = "lu-geofabrik-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "LU country Geofabrik (OpenStreetMap) railways GeoPackage authority/fallback source."
+
+[[source]]
+source_id = "pt-geofabrik-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "PT country Geofabrik (OpenStreetMap) railways GeoPackage authority/fallback source."
+
+[[source]]
+source_id = "es-geofabrik-extremadura-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "ES regional (extremadura) Geofabrik (OpenStreetMap) railways GeoPackage authority/fallback source."
+
+[[source]]
+source_id = "es-geofabrik-la-rioja-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "ES regional (la-rioja) Geofabrik (OpenStreetMap) railways GeoPackage authority/fallback source."
+
+[[source]]
+source_id = "es-geofabrik-murcia-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "ES regional (murcia) Geofabrik (OpenStreetMap) railways GeoPackage authority/fallback source."
+
+[[source]]
+source_id = "es-geofabrik-navarra-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "ES regional (navarra) Geofabrik (OpenStreetMap) railways GeoPackage authority/fallback source."
+
+[[source]]
+source_id = "de-geofabrik-freiburg-regbez-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "DE regional (freiburg-regbez) Geofabrik (OpenStreetMap) railways GeoPackage authority/fallback source."
+
+[[source]]
+source_id = "de-geofabrik-hamburg-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "DE regional (hamburg) Geofabrik (OpenStreetMap) railways GeoPackage authority/fallback source."
+
+[[source]]
+source_id = "de-geofabrik-karlsruhe-regbez-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "DE regional (karlsruhe-regbez) Geofabrik (OpenStreetMap) railways GeoPackage authority/fallback source."
+
+[[source]]
+source_id = "de-geofabrik-koeln-regbez-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "DE regional (koeln-regbez) Geofabrik (OpenStreetMap) railways GeoPackage authority/fallback source."
+
+[[source]]
+source_id = "de-geofabrik-niedersachsen-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "DE regional (niedersachsen) Geofabrik (OpenStreetMap) railways GeoPackage authority/fallback source."
+
+[[source]]
+source_id = "de-geofabrik-rheinland-pfalz-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "DE regional (rheinland-pfalz) Geofabrik (OpenStreetMap) railways GeoPackage authority/fallback source."
+
+[[source]]
+source_id = "de-geofabrik-saarland-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "DE regional (saarland) Geofabrik (OpenStreetMap) railways GeoPackage authority/fallback source."
+
+[[source]]
+source_id = "de-geofabrik-sachsen-anhalt-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "DE regional (sachsen-anhalt) Geofabrik (OpenStreetMap) railways GeoPackage authority/fallback source."
+
+[[source]]
+source_id = "de-geofabrik-schleswig-holstein-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "DE regional (schleswig-holstein) Geofabrik (OpenStreetMap) railways GeoPackage authority/fallback source."
+
+[[source]]
+source_id = "de-geofabrik-stuttgart-regbez-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "DE regional (stuttgart-regbez) Geofabrik (OpenStreetMap) railways GeoPackage authority/fallback source."
+
+[[source]]
+source_id = "de-geofabrik-thueringen-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "DE regional (thueringen) Geofabrik (OpenStreetMap) railways GeoPackage authority/fallback source."
+
+[[source]]
+source_id = "it-geofabrik-nord-ovest-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "IT regional (nord-ovest) Geofabrik (OpenStreetMap) railways GeoPackage authority/fallback source."
+
+[[source]]
+source_id = "fr-geofabrik-alsace-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "FR regional (alsace) Geofabrik (OpenStreetMap) railways GeoPackage authority/fallback source."
+
+[[source]]
+source_id = "fr-geofabrik-aquitaine-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "FR regional (aquitaine) Geofabrik (OpenStreetMap) railways GeoPackage authority/fallback source."
+
+[[source]]
+source_id = "fr-geofabrik-auvergne-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "FR regional (auvergne) Geofabrik (OpenStreetMap) railways GeoPackage authority/fallback source."
+
+[[source]]
+source_id = "fr-geofabrik-basse-normandie-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "FR regional (basse-normandie) Geofabrik (OpenStreetMap) railways GeoPackage authority/fallback source."
+
+[[source]]
+source_id = "fr-geofabrik-bourgogne-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "FR regional (bourgogne) Geofabrik (OpenStreetMap) railways GeoPackage authority/fallback source."
+
+[[source]]
+source_id = "fr-geofabrik-bretagne-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "FR regional (bretagne) Geofabrik (OpenStreetMap) railways GeoPackage authority/fallback source."
+
+[[source]]
+source_id = "fr-geofabrik-centre-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "FR regional (centre) Geofabrik (OpenStreetMap) railways GeoPackage authority/fallback source."
+
+[[source]]
+source_id = "fr-geofabrik-champagne-ardenne-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "FR regional (champagne-ardenne) Geofabrik (OpenStreetMap) railways GeoPackage authority/fallback source."
+
+[[source]]
+source_id = "fr-geofabrik-franche-comte-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "FR regional (franche-comte) Geofabrik (OpenStreetMap) railways GeoPackage authority/fallback source."
+
+[[source]]
+source_id = "fr-geofabrik-haute-normandie-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "FR regional (haute-normandie) Geofabrik (OpenStreetMap) railways GeoPackage authority/fallback source."
+
+[[source]]
+source_id = "fr-geofabrik-ile-de-france-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "FR regional (ile-de-france) Geofabrik (OpenStreetMap) railways GeoPackage authority/fallback source."
+
+[[source]]
+source_id = "fr-geofabrik-languedoc-roussillon-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "FR regional (languedoc-roussillon) Geofabrik (OpenStreetMap) railways GeoPackage authority/fallback source."
+
+[[source]]
+source_id = "fr-geofabrik-limousin-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "FR regional (limousin) Geofabrik (OpenStreetMap) railways GeoPackage authority/fallback source."
+
+[[source]]
+source_id = "fr-geofabrik-lorraine-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "FR regional (lorraine) Geofabrik (OpenStreetMap) railways GeoPackage authority/fallback source."
+
+[[source]]
+source_id = "fr-geofabrik-midi-pyrenees-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "FR regional (midi-pyrenees) Geofabrik (OpenStreetMap) railways GeoPackage authority/fallback source."
+
+[[source]]
+source_id = "fr-geofabrik-nord-pas-de-calais-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "FR regional (nord-pas-de-calais) Geofabrik (OpenStreetMap) railways GeoPackage authority/fallback source."
+
+[[source]]
+source_id = "fr-geofabrik-pays-de-la-loire-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "FR regional (pays-de-la-loire) Geofabrik (OpenStreetMap) railways GeoPackage authority/fallback source."
+
+[[source]]
+source_id = "fr-geofabrik-picardie-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "FR regional (picardie) Geofabrik (OpenStreetMap) railways GeoPackage authority/fallback source."
+
+[[source]]
+source_id = "fr-geofabrik-poitou-charentes-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "FR regional (poitou-charentes) Geofabrik (OpenStreetMap) railways GeoPackage authority/fallback source."
+
+[[source]]
+source_id = "fr-geofabrik-provence-alpes-cote-d-azur-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "FR regional (provence-alpes-cote-d-azur) Geofabrik (OpenStreetMap) railways GeoPackage authority/fallback source."
+
+[[source]]
+source_id = "fr-geofabrik-rhone-alpes-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "FR regional (rhone-alpes) Geofabrik (OpenStreetMap) railways GeoPackage authority/fallback source."
+
+[[source]]
+source_id = "it-geofabrik-centro-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
+[[source]]
+source_id = "it-geofabrik-isole-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
+[[source]]
+source_id = "it-geofabrik-nord-est-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
+[[source]]
+source_id = "it-geofabrik-sud-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
+[[source]]
+source_id = "pl-geofabrik-dolnoslaskie-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
+[[source]]
+source_id = "pl-geofabrik-kujawsko-pomorskie-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
+[[source]]
+source_id = "pl-geofabrik-lodzkie-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
+[[source]]
+source_id = "pl-geofabrik-lubelskie-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
+[[source]]
+source_id = "pl-geofabrik-lubuskie-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
+[[source]]
+source_id = "pl-geofabrik-malopolskie-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
+[[source]]
+source_id = "pl-geofabrik-mazowieckie-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
+[[source]]
+source_id = "pl-geofabrik-opolskie-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
+[[source]]
+source_id = "pl-geofabrik-podkarpackie-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
+[[source]]
+source_id = "pl-geofabrik-podlaskie-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
+[[source]]
+source_id = "pl-geofabrik-pomorskie-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
+[[source]]
+source_id = "pl-geofabrik-slaskie-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
+[[source]]
+source_id = "pl-geofabrik-swietokrzyskie-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
+[[source]]
+source_id = "pl-geofabrik-warminsko-mazurskie-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
+[[source]]
+source_id = "pl-geofabrik-wielkopolskie-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
+[[source]]
+source_id = "pl-geofabrik-zachodniopomorskie-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
+[[source]]
+source_id = "cz-geofabrik-jihocesky-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
+[[source]]
+source_id = "cz-geofabrik-jihomoravsky-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
+[[source]]
+source_id = "cz-geofabrik-karlovarsky-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
+[[source]]
+source_id = "cz-geofabrik-kralovehradecky-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
+[[source]]
+source_id = "cz-geofabrik-liberecky-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
+[[source]]
+source_id = "cz-geofabrik-moravskoslezky-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
+[[source]]
+source_id = "cz-geofabrik-olomoucky-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
+[[source]]
+source_id = "cz-geofabrik-pardubicky-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
+[[source]]
+source_id = "cz-geofabrik-plzensky-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
+[[source]]
+source_id = "cz-geofabrik-praha-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
+[[source]]
+source_id = "cz-geofabrik-stredocesky-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
+[[source]]
+source_id = "cz-geofabrik-ustecky-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
+[[source]]
+source_id = "cz-geofabrik-vysocina-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
+[[source]]
+source_id = "cz-geofabrik-zlinsky-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
+[[source]]
+source_id = "hu-geofabrik-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
+[[source]]
+source_id = "si-geofabrik-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
+[[source]]
+source_id = "sk-geofabrik-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
+[[source]]
+source_id = "hr-geofabrik-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
+[[source]]
+source_id = "ro-geofabrik-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
+[[source]]
+source_id = "ua-geofabrik-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
+[[source]]
+source_id = "de-geofabrik-arnsberg-regbez-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
+[[source]]
+source_id = "de-geofabrik-berlin-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
+[[source]]
+source_id = "de-geofabrik-brandenburg-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
+[[source]]
+source_id = "de-geofabrik-bremen-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
+[[source]]
+source_id = "de-geofabrik-detmold-regbez-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
+[[source]]
+source_id = "de-geofabrik-duesseldorf-regbez-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
+[[source]]
+source_id = "de-geofabrik-hessen-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
+[[source]]
+source_id = "de-geofabrik-mecklenburg-vorpommern-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
+[[source]]
+source_id = "de-geofabrik-mittelfranken-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
+[[source]]
+source_id = "de-geofabrik-muenster-regbez-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
+[[source]]
+source_id = "de-geofabrik-niederbayern-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
+[[source]]
+source_id = "de-geofabrik-oberbayern-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
+[[source]]
+source_id = "de-geofabrik-oberfranken-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
+[[source]]
+source_id = "de-geofabrik-oberpfalz-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
+[[source]]
+source_id = "de-geofabrik-sachsen-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
+[[source]]
+source_id = "de-geofabrik-schwaben-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
+[[source]]
+source_id = "de-geofabrik-tuebingen-regbez-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
+[[source]]
+source_id = "de-geofabrik-unterfranken-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
+[[source]]
+source_id = "li-geofabrik-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "Geofabrik (OpenStreetMap) railways GeoPackage authority source."
+
 [[country]]
 country_code = "FR"
 source_id = "sncf-fr-rfn-lines"
@@ -166,6 +696,10 @@ source_ids = [
   "es-geofabrik-madrid-railways-gpkg",
   "es-geofabrik-pais-vasco-railways-gpkg",
   "es-geofabrik-valencia-railways-gpkg",
+  "es-geofabrik-extremadura-railways-gpkg",
+  "es-geofabrik-la-rioja-railways-gpkg",
+  "es-geofabrik-murcia-railways-gpkg",
+  "es-geofabrik-navarra-railways-gpkg",
 ]
 status = "ingested"
 customer_facing = false
@@ -193,15 +727,196 @@ notes = "Dutch domestic geometry backlog is tracked through a composite of provi
 
 [[country]]
 country_code = "AT"
-status = "planned"
+source_id = "at-geofabrik-railways-gpkg"
+status = "ingested"
 customer_facing = false
-notes = "Austrian domestic geometry backlog is tracked, but no onboarded authority layer is promoted yet."
+notes = "Austrian domestic geometry comes from the OeBB GTFS shapes; the Geofabrik country GeoPackage is ingested as the authority layer behind them (fallback tier for at-national, primary-network coverage for foreign feeds). Not promoted until quality gates are measured."
+
+[[country]]
+country_code = "NO"
+source_ids = [
+  "no-geofabrik-nord-norge-railways-gpkg",
+  "no-geofabrik-ostlandet-railways-gpkg",
+  "no-geofabrik-sorlandet-railways-gpkg",
+  "no-geofabrik-trondelag-railways-gpkg",
+  "no-geofabrik-vestlandet-railways-gpkg",
+]
+status = "ingested"
+customer_facing = false
+notes = "Norwegian domestic geometry authority: composite of the five Geofabrik regional GeoPackages (Geofabrik publishes no country-level Norway GeoPackage). Ingested, not promoted until quality gates are measured."
+
+[[country]]
+country_code = "SE"
+source_id = "se-geofabrik-railways-gpkg"
+status = "ingested"
+customer_facing = false
+notes = "Swedish domestic geometry authority from the Geofabrik country GeoPackage. Ingested, not promoted until quality gates are measured."
+
+[[country]]
+country_code = "DK"
+source_id = "dk-geofabrik-railways-gpkg"
+status = "ingested"
+customer_facing = false
+notes = "Danish domestic geometry authority from the Geofabrik country GeoPackage. Ingested, not promoted until quality gates are measured."
+
+[[country]]
+country_code = "IT"
+source_ids = [
+  "it-geofabrik-nord-ovest-railways-gpkg",
+  "it-geofabrik-centro-railways-gpkg",
+  "it-geofabrik-isole-railways-gpkg",
+  "it-geofabrik-nord-est-railways-gpkg",
+  "it-geofabrik-sud-railways-gpkg",
+]
+status = "ingested"
+customer_facing = false
+notes = "Italian geometry authority for foreign-feed edges (no domestic timetable feed in the build): a composite of the 5 Geofabrik regional GeoPackages (no country-level GeoPackage is published). Ingested, not promoted until quality gates are measured."
+
+[[country]]
+country_code = "PL"
+source_ids = [
+  "pl-geofabrik-dolnoslaskie-railways-gpkg",
+  "pl-geofabrik-kujawsko-pomorskie-railways-gpkg",
+  "pl-geofabrik-lodzkie-railways-gpkg",
+  "pl-geofabrik-lubelskie-railways-gpkg",
+  "pl-geofabrik-lubuskie-railways-gpkg",
+  "pl-geofabrik-malopolskie-railways-gpkg",
+  "pl-geofabrik-mazowieckie-railways-gpkg",
+  "pl-geofabrik-opolskie-railways-gpkg",
+  "pl-geofabrik-podkarpackie-railways-gpkg",
+  "pl-geofabrik-podlaskie-railways-gpkg",
+  "pl-geofabrik-pomorskie-railways-gpkg",
+  "pl-geofabrik-slaskie-railways-gpkg",
+  "pl-geofabrik-swietokrzyskie-railways-gpkg",
+  "pl-geofabrik-warminsko-mazurskie-railways-gpkg",
+  "pl-geofabrik-wielkopolskie-railways-gpkg",
+  "pl-geofabrik-zachodniopomorskie-railways-gpkg",
+]
+status = "ingested"
+customer_facing = false
+notes = "Polish geometry authority for foreign-feed edges (no domestic timetable feed in the build): a composite of the 16 Geofabrik regional GeoPackages (no country-level GeoPackage is published). Ingested, not promoted until quality gates are measured."
+
+[[country]]
+country_code = "CZ"
+source_ids = [
+  "cz-geofabrik-jihocesky-railways-gpkg",
+  "cz-geofabrik-jihomoravsky-railways-gpkg",
+  "cz-geofabrik-karlovarsky-railways-gpkg",
+  "cz-geofabrik-kralovehradecky-railways-gpkg",
+  "cz-geofabrik-liberecky-railways-gpkg",
+  "cz-geofabrik-moravskoslezky-railways-gpkg",
+  "cz-geofabrik-olomoucky-railways-gpkg",
+  "cz-geofabrik-pardubicky-railways-gpkg",
+  "cz-geofabrik-plzensky-railways-gpkg",
+  "cz-geofabrik-praha-railways-gpkg",
+  "cz-geofabrik-stredocesky-railways-gpkg",
+  "cz-geofabrik-ustecky-railways-gpkg",
+  "cz-geofabrik-vysocina-railways-gpkg",
+  "cz-geofabrik-zlinsky-railways-gpkg",
+]
+status = "ingested"
+customer_facing = false
+notes = "Czech geometry authority for foreign-feed edges (no domestic timetable feed in the build): a composite of the 14 Geofabrik regional GeoPackages (no country-level GeoPackage is published). Ingested, not promoted until quality gates are measured."
+
+[[country]]
+country_code = "HU"
+source_id = "hu-geofabrik-railways-gpkg"
+status = "ingested"
+customer_facing = false
+notes = "Hungarian geometry authority for foreign-feed edges (no domestic timetable feed in the build): the Geofabrik country GeoPackage. Ingested, not promoted until quality gates are measured."
+
+[[country]]
+country_code = "SI"
+source_id = "si-geofabrik-railways-gpkg"
+status = "ingested"
+customer_facing = false
+notes = "Slovenian geometry authority for foreign-feed edges (no domestic timetable feed in the build): the Geofabrik country GeoPackage. Ingested, not promoted until quality gates are measured."
+
+[[country]]
+country_code = "SK"
+source_id = "sk-geofabrik-railways-gpkg"
+status = "ingested"
+customer_facing = false
+notes = "Slovak geometry authority for foreign-feed edges (no domestic timetable feed in the build): the Geofabrik country GeoPackage. Ingested, not promoted until quality gates are measured."
+
+[[country]]
+country_code = "HR"
+source_id = "hr-geofabrik-railways-gpkg"
+status = "ingested"
+customer_facing = false
+notes = "Croatian geometry authority for foreign-feed edges (no domestic timetable feed in the build): the Geofabrik country GeoPackage. Ingested, not promoted until quality gates are measured."
+
+[[country]]
+country_code = "RO"
+source_id = "ro-geofabrik-railways-gpkg"
+status = "ingested"
+customer_facing = false
+notes = "Romanian geometry authority for foreign-feed edges (no domestic timetable feed in the build): the Geofabrik country GeoPackage. Ingested, not promoted until quality gates are measured."
+
+[[country]]
+country_code = "UA"
+source_id = "ua-geofabrik-railways-gpkg"
+status = "ingested"
+customer_facing = false
+notes = "Ukrainian geometry authority for foreign-feed edges (no domestic timetable feed in the build): the Geofabrik country GeoPackage. Ingested, not promoted until quality gates are measured."
+
+[[country]]
+country_code = "LU"
+source_id = "lu-geofabrik-railways-gpkg"
+status = "ingested"
+customer_facing = false
+notes = "Luxembourg geometry authority from the Geofabrik country GeoPackage (fallback tier for the neighbouring feeds that run into it). Ingested, not promoted until quality gates are measured."
+
+[[country]]
+country_code = "PT"
+source_id = "pt-geofabrik-railways-gpkg"
+status = "ingested"
+customer_facing = false
+notes = "Portuguese geometry authority from the Geofabrik country GeoPackage (fallback tier for the neighbouring feeds that run into it). Ingested, not promoted until quality gates are measured."
+
+[[country]]
+country_code = "LI"
+source_id = "li-geofabrik-railways-gpkg"
+status = "ingested"
+customer_facing = false
+notes = "Liechtenstein geometry authority from the Geofabrik country GeoPackage (OeBB/SBB services Feldkirch-Buchs through Schaan and Nendeln). Ingested, not promoted until quality gates are measured."
 
 [[country]]
 country_code = "DE"
-status = "planned"
+source_ids = [
+  "de-geofabrik-arnsberg-regbez-railways-gpkg",
+  "de-geofabrik-berlin-railways-gpkg",
+  "de-geofabrik-brandenburg-railways-gpkg",
+  "de-geofabrik-bremen-railways-gpkg",
+  "de-geofabrik-detmold-regbez-railways-gpkg",
+  "de-geofabrik-duesseldorf-regbez-railways-gpkg",
+  "de-geofabrik-freiburg-regbez-railways-gpkg",
+  "de-geofabrik-hamburg-railways-gpkg",
+  "de-geofabrik-hessen-railways-gpkg",
+  "de-geofabrik-karlsruhe-regbez-railways-gpkg",
+  "de-geofabrik-koeln-regbez-railways-gpkg",
+  "de-geofabrik-mecklenburg-vorpommern-railways-gpkg",
+  "de-geofabrik-mittelfranken-railways-gpkg",
+  "de-geofabrik-muenster-regbez-railways-gpkg",
+  "de-geofabrik-niederbayern-railways-gpkg",
+  "de-geofabrik-niedersachsen-railways-gpkg",
+  "de-geofabrik-oberbayern-railways-gpkg",
+  "de-geofabrik-oberfranken-railways-gpkg",
+  "de-geofabrik-oberpfalz-railways-gpkg",
+  "de-geofabrik-rheinland-pfalz-railways-gpkg",
+  "de-geofabrik-saarland-railways-gpkg",
+  "de-geofabrik-sachsen-anhalt-railways-gpkg",
+  "de-geofabrik-sachsen-railways-gpkg",
+  "de-geofabrik-schleswig-holstein-railways-gpkg",
+  "de-geofabrik-schwaben-railways-gpkg",
+  "de-geofabrik-stuttgart-regbez-railways-gpkg",
+  "de-geofabrik-thueringen-railways-gpkg",
+  "de-geofabrik-tuebingen-regbez-railways-gpkg",
+  "de-geofabrik-unterfranken-railways-gpkg",
+]
+status = "ingested"
 customer_facing = false
-notes = "German residual domestic geometry backlog is tracked, but no onboarded authority layer is promoted yet."
+notes = "German geometry authority: composite of all 29 Geofabrik state/Regierungsbezirk GeoPackages (Geofabrik publishes no country-level, Bayern, Baden-Wuerttemberg or NRW GeoPackage). DELFI GTFS shapes stay first for de-national; this layer is its fallback tier and the authority for foreign feeds crossing Germany. Ingested, not promoted until quality gates are measured."
 
 [[corridor]]
 corridor_id = "CH-DE"

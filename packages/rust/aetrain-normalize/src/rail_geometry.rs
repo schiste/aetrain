@@ -918,8 +918,21 @@ fn extracted_gpkg_is_fresh(zip_path: &Path, extracted_path: &Path) -> Result<boo
     Ok(extracted_modified >= zip_modified)
 }
 
+/// Geofabrik `gis_osm_railways_free` classes that carry timetabled passenger
+/// trains of the feeds this pipeline ingests.
+///
+/// * `rail`, `narrow_gauge`: heavy and regional rail (including metre gauge).
+/// * `rack`: rack (cog) railways and the rack sections of adhesion lines
+///   (Wengernalpbahn, Gornergrat, Brünig, Furka-Oberalp, Harz Brockenbahn...).
+///   These are timetabled in the national GTFS feeds; dropping them both
+///   loses the mountain lines and cuts mixed adhesion/rack lines into pieces.
+///
+/// Deliberately excluded: `tram`, `subway`, `light_rail`, `monorail`,
+/// `miniature_railway` and `funicular` are not part of the rail services the
+/// pipeline keeps, and letting them into the graph would create urban
+/// shortcuts between heavy-rail stations.
 fn geofabrik_fclass_is_supported_railway(fclass: &str) -> bool {
-    matches!(fclass, "rail" | "narrow_gauge")
+    matches!(fclass, "rail" | "narrow_gauge" | "rack")
 }
 
 fn parse_gpkg_lines(blob: &[u8]) -> Result<Vec<Vec<GeoPoint>>> {
@@ -2053,6 +2066,57 @@ mod tests {
                 )
                 .is_none()
         );
+
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn geofabrik_fclass_filter_keeps_heavy_rail_and_rack_only() {
+        for kept in ["rail", "narrow_gauge", "rack"] {
+            assert!(geofabrik_fclass_is_supported_railway(kept), "{kept}");
+        }
+        for dropped in [
+            "tram",
+            "subway",
+            "light_rail",
+            "monorail",
+            "miniature_railway",
+            "funicular",
+            "",
+        ] {
+            assert!(!geofabrik_fclass_is_supported_railway(dropped), "{dropped}");
+        }
+    }
+
+    #[test]
+    fn geofabrik_gpkg_loader_routes_across_rack_sections() {
+        // An adhesion line whose middle section is a rack railway (Brünig-style).
+        let path = write_test_gpkg().expect("gpkg should be created");
+        let connection = Connection::open(&path).expect("gpkg should open");
+        for (osm_id, code, fclass, points) in [
+            (10i64, 6106i64, "narrow_gauge", [(7.0, 46.0), (7.05, 46.0)]),
+            (11, 6109, "rack", [(7.05, 46.0), (7.10, 46.0)]),
+            (12, 6106, "narrow_gauge", [(7.10, 46.0), (7.15, 46.0)]),
+        ] {
+            connection
+                .execute(
+                    "INSERT INTO gis_osm_railways_free (osm_id, code, fclass, geom) VALUES (?1, ?2, ?3, ?4)",
+                    (osm_id, code, fclass, encode_gpkg_linestring(&points)),
+                )
+                .expect("row should insert");
+        }
+        drop(connection);
+        let network =
+            RailGeometryNetwork::load_geofabrik_railways_gpkg(&path).expect("network should parse");
+
+        let route = network
+            .route_polyline(
+                crate::test_util::point(46.0, 7.0),
+                crate::test_util::point(46.0, 7.15),
+            )
+            .expect("route should cross the rack section");
+        let length = polyline_distance_meters(&route);
+        assert!((11_000..12_500).contains(&length), "length={length}");
 
         let _ = fs::remove_file(path);
     }

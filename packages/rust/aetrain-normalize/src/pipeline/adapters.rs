@@ -50,6 +50,139 @@ fn schedule_gtfs_path(source: &crate::FetchedSource) -> Result<std::path::PathBu
     Ok(converted)
 }
 
+/// Rail geometry networks of a target, split into the primary authority tier
+/// and the fallback tier (primary merged with the target's
+/// `fallback_rail_geometry_source_ids`).
+struct TargetRailGeometry {
+    primary: Option<(String, RailGeometryNetwork)>,
+    fallback: Option<(String, RailGeometryNetwork)>,
+}
+
+impl TargetRailGeometry {
+    fn primary_tier(&self) -> Option<RailGeometryTier<'_>> {
+        self.primary
+            .as_ref()
+            .map(|(source_id, network)| RailGeometryTier {
+                network,
+                source_id: Some(source_id.as_str()),
+            })
+    }
+
+    fn fallback_tier(&self) -> Option<RailGeometryTier<'_>> {
+        self.fallback
+            .as_ref()
+            .map(|(source_id, network)| RailGeometryTier {
+                network,
+                source_id: Some(source_id.as_str()),
+            })
+    }
+}
+
+/// Provenance id for a set of rail geometry sources: the source id itself for
+/// one source, `composite:<a>+<b>...` for several.
+fn rail_geometry_network_id(source_ids: &[String]) -> Option<String> {
+    match source_ids {
+        [] => None,
+        [single] => Some(single.clone()),
+        many => Some(format!("composite:{}", many.join("+"))),
+    }
+}
+
+fn load_rail_geometry_source(
+    authority_registry: Option<&GeometryAuthorityRegistry>,
+    target: &TargetDefinition,
+    source: &crate::FetchedSource,
+) -> Result<RailGeometryNetwork> {
+    let loader = authority_registry
+        .and_then(|registry| authority_loader_for_source_id(registry, &source.definition.id))
+        .with_context(|| {
+            format!(
+                "target {} is missing an authority loader for {}",
+                target.id, source.definition.id
+            )
+        })?;
+    match loader {
+        GeometryAuthorityLoader::SncfRfnGeojson => {
+            RailGeometryNetwork::load_sncf_rfn_geojson(&source.local_path)
+        }
+        GeometryAuthorityLoader::GeofabrikRailwaysGpkg => {
+            RailGeometryNetwork::load_geofabrik_railways_gpkg(&source.local_path)
+        }
+    }
+    .with_context(|| {
+        format!(
+            "failed to load rail geometry authority {} for target {}",
+            source.definition.id, target.id
+        )
+    })
+}
+
+/// Loads the target's rail geometry sources into the two geometry tiers.
+///
+/// `primary_override` lets an adapter supply an already-loaded primary
+/// network (the SNCF adapter loads RFN without a registry lookup).
+fn load_target_rail_geometry(
+    request: &AdapterBuildRequest<'_>,
+    authority_registry: Option<&GeometryAuthorityRegistry>,
+    primary_override: Option<(String, RailGeometryNetwork)>,
+) -> Result<TargetRailGeometry> {
+    let fallback_ids = &request.target.fallback_rail_geometry_source_ids;
+    let (fallback_sources, primary_sources): (Vec<_>, Vec<_>) = request
+        .sources_by_role("rail_geometry")
+        .into_iter()
+        .partition(|source| fallback_ids.contains(&source.definition.id));
+
+    let mut primary_ids = Vec::new();
+    let mut primary_networks = Vec::new();
+    if let Some((source_id, network)) = primary_override {
+        primary_ids.push(source_id);
+        primary_networks.push(network);
+    } else {
+        for source in &primary_sources {
+            primary_networks.push(load_rail_geometry_source(
+                authority_registry,
+                request.target,
+                source,
+            )?);
+            primary_ids.push(source.definition.id.clone());
+        }
+    }
+    let primary_network = match primary_networks.len() {
+        0 => None,
+        1 => primary_networks.pop(),
+        _ => Some(RailGeometryNetwork::merge(
+            &primary_networks.iter().collect::<Vec<_>>(),
+        )),
+    };
+
+    let mut fallback_networks = Vec::new();
+    let mut fallback_source_ids = Vec::new();
+    for source in &fallback_sources {
+        fallback_networks.push(load_rail_geometry_source(
+            authority_registry,
+            request.target,
+            source,
+        )?);
+        fallback_source_ids.push(source.definition.id.clone());
+    }
+    let fallback = if fallback_networks.is_empty() {
+        None
+    } else {
+        let mut refs = primary_network.iter().collect::<Vec<_>>();
+        refs.extend(fallback_networks.iter());
+        let mut all_ids = primary_ids.clone();
+        all_ids.extend(fallback_source_ids);
+        let merged = RailGeometryNetwork::merge(&refs);
+        rail_geometry_network_id(&all_ids).map(|source_id| (source_id, merged))
+    };
+
+    Ok(TargetRailGeometry {
+        primary: primary_network
+            .and_then(|network| rail_geometry_network_id(&primary_ids).map(|id| (id, network))),
+        fallback,
+    })
+}
+
 impl PipelineAdapter for SncfAdapter {
     fn adapter_id(&self) -> &'static str {
         "sncf_fr"
@@ -59,19 +192,36 @@ impl PipelineAdapter for SncfAdapter {
         let gtfs = request.source_by_role_or_kind("schedule", SourceKind::Gtfs)?;
         let stations =
             request.source_by_role_or_kind("stations_reference", SourceKind::Supplementary)?;
-        let rail_geometry = request.optional_source_by_role("rail_geometry");
-
-        let output = build_sncf_dataset(
-            &gtfs.local_path,
-            &stations.local_path,
-            rail_geometry.map(|source| source.local_path.as_path()),
-            &gtfs.definition.id,
-            &stations.definition.id,
-            rail_geometry.map(|source| source.definition.id.as_str()),
-            request.dataset_version,
-            request.generated_at,
-            request.source_snapshots,
-            request.overrides,
+        // The primary SNCF authority is the RFN line geometry: the first
+        // rail_geometry source that is not declared as a fallback.
+        let fallback_ids = &request.target.fallback_rail_geometry_source_ids;
+        let rail_geometry = request
+            .sources_by_role("rail_geometry")
+            .into_iter()
+            .find(|source| !fallback_ids.contains(&source.definition.id));
+        let primary = rail_geometry
+            .map(|source| {
+                RailGeometryNetwork::load_sncf_rfn_geojson(&source.local_path)
+                    .map(|network| (source.definition.id.clone(), network))
+            })
+            .transpose()?;
+        let authority_registry =
+            load_geometry_authority_registry(request.manifest_dir, request.target)?;
+        let rail_geometry =
+            load_target_rail_geometry(&request, authority_registry.as_ref(), primary)?;
+        let output = build_sncf_dataset_with_rail_geometry_tiers(
+            SncfBuildInputs {
+                gtfs_path: &gtfs.local_path,
+                stations_csv_path: &stations.local_path,
+                gtfs_source_id: &gtfs.definition.id,
+                station_reference_source_id: &stations.definition.id,
+                dataset_version: request.dataset_version,
+                generated_at: request.generated_at,
+                source_snapshots: request.source_snapshots.clone(),
+                overrides: request.overrides,
+            },
+            rail_geometry.primary_tier(),
+            rail_geometry.fallback_tier(),
         )?;
 
         let counters = BTreeMap::from([
@@ -184,85 +334,22 @@ impl PipelineAdapter for GtfsBasicAdapter {
         let gtfs = request.source_by_role_or_kind("schedule", SourceKind::Gtfs)?;
         let gtfs_path = schedule_gtfs_path(gtfs)?;
         let country_code = gtfs.definition.country_code.clone();
-        let rail_geometry_sources = request.sources_by_role("rail_geometry");
         let authority_registry =
             load_geometry_authority_registry(request.manifest_dir, request.target)?;
-        let output = if rail_geometry_sources.is_empty() {
-            build_gtfs_basic_dataset_with_rail_geometry(
-                GtfsBasicBuildInputs {
-                    gtfs_path: &gtfs_path,
-                    gtfs_source_id: &gtfs.definition.id,
-                    country_code: &country_code,
-                    dataset_version: request.dataset_version,
-                    generated_at: request.generated_at,
-                    source_snapshots: request.source_snapshots,
-                    overrides: request.overrides,
-                },
-                None,
-                None,
-                None,
-            )?
-        } else {
-            let mut loaded_networks = Vec::new();
-            let mut loaded_network_refs = Vec::new();
-            let mut source_ids = Vec::new();
-            for source in rail_geometry_sources {
-                let loader = authority_registry
-                    .as_ref()
-                    .and_then(|registry| {
-                        authority_loader_for_source_id(registry, &source.definition.id)
-                    })
-                    .with_context(|| {
-                        format!(
-                            "target {} is missing an authority loader for {}",
-                            request.target.id, source.definition.id
-                        )
-                    })?;
-                let network = match loader {
-                    GeometryAuthorityLoader::SncfRfnGeojson => {
-                        RailGeometryNetwork::load_sncf_rfn_geojson(&source.local_path)
-                    }
-                    GeometryAuthorityLoader::GeofabrikRailwaysGpkg => {
-                        RailGeometryNetwork::load_geofabrik_railways_gpkg(&source.local_path)
-                    }
-                }
-                .with_context(|| {
-                    format!(
-                        "failed to load rail geometry authority {} for target {}",
-                        source.definition.id, request.target.id
-                    )
-                })?;
-                source_ids.push(source.definition.id.clone());
-                loaded_networks.push(network);
-            }
-            let single_source_id = (source_ids.len() == 1).then(|| source_ids[0].clone());
-            for network in &loaded_networks {
-                loaded_network_refs.push(network);
-            }
-            let merged_network = (loaded_networks.len() > 1)
-                .then(|| RailGeometryNetwork::merge(&loaded_network_refs));
-            let merged_source_id = if let Some(source_id) = single_source_id.clone() {
-                source_id
-            } else {
-                format!("composite:{}", source_ids.join("+"))
-            };
-            build_gtfs_basic_dataset_with_loaded_rail_geometry(
-                GtfsBasicBuildInputs {
-                    gtfs_path: &gtfs_path,
-                    gtfs_source_id: &gtfs.definition.id,
-                    country_code: &country_code,
-                    dataset_version: request.dataset_version,
-                    generated_at: request.generated_at,
-                    source_snapshots: request.source_snapshots,
-                    overrides: request.overrides,
-                },
-                single_source_id
-                    .as_ref()
-                    .and_then(|_| loaded_networks.first())
-                    .or(merged_network.as_ref()),
-                Some(&merged_source_id),
-            )?
-        };
+        let rail_geometry = load_target_rail_geometry(&request, authority_registry.as_ref(), None)?;
+        let output = build_gtfs_basic_dataset_with_rail_geometry_tiers(
+            GtfsBasicBuildInputs {
+                gtfs_path: &gtfs_path,
+                gtfs_source_id: &gtfs.definition.id,
+                country_code: &country_code,
+                dataset_version: request.dataset_version,
+                generated_at: request.generated_at,
+                source_snapshots: request.source_snapshots.clone(),
+                overrides: request.overrides,
+            },
+            rail_geometry.primary_tier(),
+            rail_geometry.fallback_tier(),
+        )?;
 
         let counters = BTreeMap::from([
             (
