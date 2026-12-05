@@ -5,7 +5,7 @@ roadmap.
 
 ## Current Result
 
-After a country-by-country source pass, Europe falls into five practical
+After a country-by-country source pass, Europe falls into several practical
 groups.
 
 ### 1. Ready now with the current pipeline
@@ -44,52 +44,147 @@ seed manifest until the endpoint or feed scope issue is resolved.
   dump with `stops.txt` and `feed_info.txt`, not a usable national timetable
   feed. Resolved on 2026-12-05 through Entur's aggregated NeTEx, see the NeTEx
   section below
-- Finland: official FINAP and Digitraffic rail APIs were verified, but this
-  pass did not validate a downloadable national GTFS or NeTEx rail package
 
 Required engineering:
 
 - Norway:
   - verify the real timetable publication path in Entur's ecosystem
   - or switch the country to a NeTEx-first ingest path
-- Finland:
-  - either onboard a public national package if one exists
-  - or build a new adapter against the official API surfaces
 
-### 4. Official, but still needs API-key support
+### 4. Credentials and licence gates (implemented)
 
-- Ireland
-- Sweden
+Manifest sources can now declare `auth` (header, query, basic or bearer
+credentials read from environment variables), `licence_acceptance`, `url_env`,
+`request_headers` and `converter`; see `data/manifests/README.md`. Sources
+whose credentials or licence acceptance are missing are skipped with a warning
+(an error with `--locked`), and the targets that depend on them drop out of the
+run and out of aggregates.
 
-Required engineering:
+| Country | Source | Status |
+|---|---|---|
+| Sweden | Trafiklab GTFS Sweden 3, `?key=` query parameter | wired, needs `TRAFIKLAB_API_KEY` |
+| Ireland | NTA `GTFS_Irish_Rail.zip` | wired, **no key needed** |
+| Finland | Fintraffic `gtfs-passenger-stops.zip` | wired, **no key needed** |
+| Belgium | SNCB/NMBS GTFS (iRail mirror) | wired, gated by `AETRAIN_ACCEPT_BE_SNCB=1` |
+| Netherlands | OVapi `gtfs-nl.zip` | wired, no gate (open licence) |
+| Great Britain | RDG timetable CIF via Rail Data Marketplace | wired, needs `RDM_TIMETABLE_URL` |
 
-- environment-driven API key injection
-- explicit secret-free manifest templates
-- per-source auth metadata and fetch diagnostics
+#### Sweden
 
-### 5. Official, but still gated by contract, registration, or licence workflow
+Source: Trafiklab GTFS Sweden 3 static data,
+`https://opendata.samtrafiken.se/gtfs-sweden/sweden.zip?key={apikey}` (from
+<https://www.trafiklab.se/api/gtfs-datasets/gtfs-sweden/>), CC0. The key is
+free but account-bound. Bronze keys allow 50 static downloads per month and 10
+per minute, so the fetch cache (`ETag`/`Last-Modified` change detection) matters
+and CI should not refetch on every run. The feed is a multimodal national
+dataset; rail is selected by the pipeline's route-type filter (2 and 100-117).
+This was verified against the official documentation only; no key was
+available, so a full build has not been run.
 
-- Belgium
-- Netherlands
+#### Ireland
 
-Required engineering:
+`developer.nationaltransport.ie` is the API portal for GTFS-Realtime. The static
+GTFS files are published for free download on
+<https://www.transportforireland.ie/transitData/PT_Data.html> (CC BY 4.0,
+attribution to the National Transport Authority), including a per-operator
+`GTFS_Irish_Rail.zip`. Verified on 2026-12-05: HTTP 200 without any key, a
+rail-only 10.7 MB archive (agency `IR`, all routes `route_type=2`, 152 stops,
+about 6.1k trips, calendar valid to 2027-12-04). The manifest therefore uses no
+`auth` and the `NTA_API_KEY` variable is not needed. (The feed declares the
+agency timezone `Europe/London`; Dublin has the same offset.)
 
-- source gating metadata
-- operator runbook for manual approval / contract completion
-- ability to keep sources inventoried before activation
+#### Finland
 
-### 6. Official, but still needs a new adapter family
+Fintraffic publishes official static GTFS for VR passenger trains at
+`https://rata.digitraffic.fi/api/v1/trains/gtfs-passenger.zip`,
+`gtfs-passenger-stops.zip` (without pass-by stops) and `gtfs-all.zip`
+(<https://www.digitraffic.fi/en/railway-traffic/>), CC BY 4.0, regenerated
+daily, no key. Verified with real requests on 2026-12-05 (3.2 MB for
+`gtfs-passenger-stops.zip`: agency `VR`, 752 stop rows, 16,567 trips, 489
+`route_type=102` and 73 `109` routes, calendar 2026-11-28 to 2027-12-31). One
+quirk: a plain GET without `Accept-Encoding: gzip` is answered with HTTP 406 by
+CloudFront while HEAD works, so the source carries
+`request_headers = { "Accept-Encoding" = "gzip" }` (the ZIP itself is not
+content-encoded). Because an official GTFS exists, no `aetrain-digitraffic`
+adapter crate was built; the REST API (`/metadata/stations`, 566 stations of
+which 215 carry passenger traffic) remains available as a fallback if the GTFS
+feed is ever withdrawn.
+
+#### Belgium and the Netherlands: do the terms require acceptance?
+
+- **Belgium (SNCB/NMBS): yes.** SNCB's developer pages
+  (<https://www.belgiantrain.be/en/3rd-party-services/mobility-service-providers/public-data>)
+  state that access and use of the timetable data is subject to a standard
+  licence agreement that the re-user must request and sign through a form
+  (royalty-free, but it restricts redistribution of the raw data and imposes
+  re-use guidelines, and SNCB gives no support). Checked 2026-12-05. The
+  manifest source `be-sncb-gtfs` therefore has `licence_acceptance` and is
+  skipped until `AETRAIN_ACCEPT_BE_SNCB=1` records that the operator accepted
+  those terms. Note that the pipeline downloads the iRail mirror
+  (`gtfs.irail.be`), which the SNCB licence may not cover; moving to the
+  official `transportdata.be` resource is an open item.
+- **Netherlands (OVapi): no.** `https://gtfs.ovapi.nl/README` states that the
+  feeds are created from open data files published by the transit agencies
+  under an open licence and "You are free to use this data" (best effort, no
+  SLA, no impersonation of the agencies), with only a technical usage policy
+  (identify yourself in `User-Agent`, honour conditional requests, send
+  `Accept-Encoding: gzip`). No registration or acceptance step exists, so no gate
+  was added. The older inventory entry pointed at NDOV Loket, whose raw feeds do
+  need a signed user agreement, but the pipeline does not use NDOV Loket.
+
+#### Great Britain
+
+The adapter is the `aetrain-cif` crate (library plus CLI).
+
+- **Input.** The RDG "Timetable - Full Refresh - Weekly" zip from the Rail Data
+  Marketplace (RDM) containing the CIF schedule file (`...MCA`) and the master
+  station names file (`...MSN`). Multiple MCA files are applied in order.
+- **Records.** `HD`, `BS` (N/D/R transactions), `BX` (ATOC code), `LO`/`LI`/`LT`
+  are decoded; `TI`/`TA`/`AA`/`CR`/`ZZ` are skipped, so associations and
+  change-en-route are ignored for now. Column offsets follow RSPS5046 and match
+  community parsers; they are covered by checked-in 80-column fixtures but have
+  not yet been exercised on a real RDM extract.
+- **STP.** For each train UID and calendar date the highest-priority schedule
+  that runs on that date wins: `C` (cancellation) over `O` (overlay) over `N`
+  (new) over `P` (permanent), later file order breaking ties. Days-of-week masks
+  and date ranges apply per schedule, so an overlay with a different mask only
+  replaces the permanent schedule on matching weekdays.
+- **Bank holidays.** `X` schedules do not run on England and Wales bank holiday
+  Mondays (gov.uk list, 2025-2029, embedded; override via
+  `ConvertOptions::bank_holidays`). `G` (Glasgow holidays) needs a caller-supplied
+  list and is a no-op by default.
+- **Passenger filter.** Status `P` and `1` only, excluding ECS (`EE`, `EL`,
+  `ES`) and staff (`OS`) categories; buses and ships are opt-in. Only stops with
+  a public time are calling points; passing points, operational stops and timing
+  points without CRS are dropped. Public times are used in `stop_times.txt`;
+  services crossing midnight get times of 24:00:00 and later and run on the
+  origin date.
+- **Stations.** Keyed by CRS via the MSN TIPLOC-to-CRS mapping. CIF has no
+  coordinates, so they come from NaPTAN rail access areas
+  (`https://naptan.api.dft.gov.uk/v1/access-nodes?dataFormat=csv&atcoAreaCodes=910`,
+  ATCO code `9100<TIPLOC>`, 2,716 `RLY` rows on 2026-12-05). Licence: NaPTAN is
+  published by the Department for Transport under the Open Government Licence
+  v3.0 (the `feed_info.txt` of the converted feed carries the attribution).
+  Calls at stations NaPTAN cannot locate are dropped and counted.
+- **Download mechanism (RDM).** Per RDM's own guide, "Access file data and
+  automate transfers" (<https://raildata.org.uk/helpAndInformation/guides/how-to-access-automate-file-data>),
+  a file product is accessed by subscribing (accepting the platform agreement and
+  the publisher's licence), then downloading from the product's *Data files* tab
+  or configuring *File transfers* to push each new file to your own AWS S3,
+  Google Cloud Storage, Azure Blob container or an SFTP destination. There is no
+  documented pull API with a long-lived key for file products (RDM's API key and
+  bearer-token auth applies to API products), and the old National Rail Data
+  Portal token flow is being retired. The manifest therefore reads the zip
+  location from `RDM_TIMETABLE_URL` (a `file://` path, or an HTTPS/presigned URL
+  to your own bucket) and is skipped until it is set. Subscribing to the
+  timetable product is a manual, account-bound step.
+- **Scope.** The target `gb-national` is active but intentionally not an input of
+  `europe-validated` until a real extract has been converted and reviewed.
+
+### 5. Still needs a new adapter family
 
 - Slovenia: NeTEx-first national access point (the NeTEx converter now exists,
-  see below; the data itself still needs B2B registration)
-- United Kingdom: official rail timetable/open-data ecosystem, but not a
-  national GTFS feed
-
-Required engineering:
-
-- NeTEx adapter for timetable/stops import
-- non-GTFS rail adapter for UK rail timetable formats if UK national coverage is
-  a Stage 1 requirement
+  see the NeTEx section; the data itself still needs B2B registration)
 
 ## Geometry Direction
 

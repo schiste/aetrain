@@ -26,6 +26,9 @@ input_target_ids = [
   "ch-national",
   "es-renfe-mainline",
   "es-renfe-cercanias",
+  "se-national",
+  "ie-national",
+  "fi-national",
 ]
 active = true
 canonical_export = true
@@ -203,6 +206,42 @@ web_debug_export = false
 geometry_authority_registry_path = "geometry-authorities.toml"
 notes = "Spain official Renfe GTFS for Cercanías and Rodalies services. Validated on 2026-05-09 after adding CSV trimming for padded official headers/values. The authority path uses a hotspot-driven composite of regional Geofabrik GeoPackages because Geofabrik does not publish a single country GeoPackage for Spain."
 
+[[target]]
+id = "se-national"
+adapter = "gtfs_basic"
+source_ids = ["se-trafiklab-gtfs"]
+active = true
+canonical_export = true
+web_debug_export = false
+notes = "Sweden national GTFS (GTFS Sweden 3, Trafiklab/Samtrafiken, CC0). Requires a free Trafiklab key in TRAFIKLAB_API_KEY; skipped (with a warning) while the key is absent. Bronze keys allow only 50 static downloads per month."
+
+[[target]]
+id = "ie-national"
+adapter = "gtfs_basic"
+source_ids = ["ie-nta-irish-rail-gtfs"]
+active = true
+canonical_export = true
+web_debug_export = false
+notes = "Ireland: Irish Rail (Iarnrod Eireann) GTFS published by the National Transport Authority on transportforireland.ie under CC BY 4.0. No key is needed for static GTFS (verified 2026-12-05); only the GTFS-Realtime API needs a developer.nationaltransport.ie key."
+
+[[target]]
+id = "fi-national"
+adapter = "gtfs_basic"
+source_ids = ["fi-digitraffic-gtfs"]
+active = true
+canonical_export = true
+web_debug_export = false
+notes = "Finland: official Fintraffic/Digitraffic passenger-train GTFS (VR), CC BY 4.0, no key. No adapter crate is needed because the official static feed exists."
+
+[[target]]
+id = "gb-national"
+adapter = "gtfs_basic"
+source_ids = ["gb-rdm-timetable-cif"]
+active = true
+canonical_export = true
+web_debug_export = false
+notes = "Great Britain: RDG timetable CIF from the Rail Data Marketplace converted to GTFS by aetrain-cif during fetch. Skipped until RDM_TIMETABLE_URL is set. Deliberately not part of europe-validated until a first real conversion has been reviewed."
+
 [[source]]
 id = "sncf-fr-gtfs"
 kind = "gtfs"
@@ -313,7 +352,8 @@ file_name = "be-sncb-gtfs.zip"
 active = true
 role = "schedule"
 include_service_classes = ["intercity", "regional"]
-notes = "Public NMBS/SNCB static GTFS endpoint indexed by Transitland and linked from Belgian public-data listings. Rail-only route filtering is applied by the pipeline."
+licence_acceptance = { terms_url = "https://www.belgiantrain.be/en/3rd-party-services/mobility-service-providers/public-data", accepted_by_env = "AETRAIN_ACCEPT_BE_SNCB" }
+notes = "NMBS/SNCB static GTFS via the iRail mirror. SNCB publishes this data under a standard licence agreement that every re-user must accept (checked 2026-12-05), so the source is skipped until AETRAIN_ACCEPT_BE_SNCB=1 records that acceptance. Rail-only route filtering is applied by the pipeline."
 
 [[source]]
 id = "nl-ovapi-gtfs"
@@ -871,3 +911,55 @@ active = false
 canonical_export = true
 web_debug_export = false
 notes = "Inactive: CIS JR NeTEx has no stop coordinates; see source cz-cisjr-netex-gvd."
+
+[[source]]
+id = "se-trafiklab-gtfs"
+kind = "gtfs"
+country_code = "SE"
+adapter = "gtfs_basic"
+role = "schedule"
+url = "https://opendata.samtrafiken.se/gtfs-sweden/sweden.zip"
+file_name = "se-trafiklab-gtfs.zip"
+active = true
+auth = { kind = "query", param = "key", env = "TRAFIKLAB_API_KEY" }
+include_service_classes = ["intercity", "regional"]
+notes = "Trafiklab GTFS Sweden 3 static feed (CC0). Key is a query parameter named key; it is attached to requests only and never stored in the lock file or source state."
+
+[[source]]
+id = "ie-nta-irish-rail-gtfs"
+kind = "gtfs"
+country_code = "IE"
+adapter = "gtfs_basic"
+role = "schedule"
+url = "https://www.transportforireland.ie/transitData/Data/GTFS_Irish_Rail.zip"
+file_name = "ie-nta-irish-rail-gtfs.zip"
+active = true
+include_service_classes = ["intercity", "regional"]
+notes = "NTA per-operator GTFS for Irish Rail (CC BY 4.0, attribution: National Transport Authority). Rail-only; agency timezone is declared Europe/London in the feed but is the same offset as Europe/Dublin."
+
+[[source]]
+id = "fi-digitraffic-gtfs"
+kind = "gtfs"
+country_code = "FI"
+adapter = "gtfs_basic"
+role = "schedule"
+url = "https://rata.digitraffic.fi/api/v1/trains/gtfs-passenger-stops.zip"
+file_name = "fi-digitraffic-gtfs.zip"
+active = true
+include_service_classes = ["intercity", "regional"]
+request_headers = { "Accept-Encoding" = "gzip", "Digitraffic-User" = "aetrain-pipeline" }
+notes = "Fintraffic Digitraffic passenger-train GTFS without pass-by stops (CC BY 4.0, attribution: Traffic data source Fintraffic / digitraffic.fi). The CloudFront front end answers 406 to GET requests that lack Accept-Encoding: gzip, hence the static header; the ZIP itself is not content-encoded."
+
+[[source]]
+id = "gb-rdm-timetable-cif"
+kind = "gtfs"
+country_code = "GB"
+adapter = "gtfs_basic"
+role = "schedule"
+url = "https://raildata.org.uk/"
+url_env = "RDM_TIMETABLE_URL"
+file_name = "gb-rdm-timetable-cif.zip"
+active = true
+include_service_classes = ["intercity", "regional"]
+converter = { kind = "cif_gtfs", stations_url = "https://naptan.api.dft.gov.uk/v1/access-nodes?dataFormat=csv&atcoAreaCodes=910" }
+notes = "RDG 'Timetable - Full Refresh - Weekly' CIF zip (MCA + MSN) from the Rail Data Marketplace. RDM file products have no stable pull API: download the zip from the product Data files tab (or let RDM push it to your own bucket/SFTP) and point RDM_TIMETABLE_URL at it (file:///abs/path.zip, or an HTTPS/presigned URL). The url field is a placeholder. Station coordinates come from NaPTAN rail access areas (OGL v3.0)."
