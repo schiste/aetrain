@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<PublicationDelivery xmlns="http://www.netex.org.uk/netex" version="1.1">
+  <dataObjects>
+    <CompositeFrame id="EP:CompositeFrame:common" version="1">
+      <frames>
+        <ResourceFrame id="EP:ResourceFrame:1" version="1">
+          <organisations>
+            <Operator id="EP:Operator:RAIL" version="1"><Name>Example Rail</Name>
+              <ContactDetails><Url>https://rail.example.org</Url></ContactDetails></Operator>
+            <Operator id="EP:Operator:BUS" version="1"><Name>Example Bus</Name></Operator>
+          </organisations>
+        </ResourceFrame>
+        <ServiceCalendarFrame id="EP:ServiceCalendarFrame:1" version="1">
+          <ServiceCalendar id="EP:ServiceCalendar:1" version="1">
+            <dayTypes>
+              <DayType id="EP:DayType:weekdays" version="1">
+                <properties><PropertyOfDay><DaysOfWeek>Monday Tuesday Wednesday Thursday Friday</DaysOfWeek></PropertyOfDay></properties>
+              </DayType>
+              <DayType id="EP:DayType:sunday" version="1">
+                <properties><PropertyOfDay><DaysOfWeek>Sunday</DaysOfWeek></PropertyOfDay></properties>
+              </DayType>
+              <DayType id="EP:DayType:orphan" version="1"/>
+            </dayTypes>
+            <operatingPeriods>
+              <OperatingPeriod id="EP:OperatingPeriod:week" version="1">
+                <FromDate>2026-03-02T00:00:00</FromDate><ToDate>2026-03-08T00:00:00</ToDate>
+              </OperatingPeriod>
+            </operatingPeriods>
+            <dayTypeAssignments>
+              <DayTypeAssignment id="EP:DTA:1" order="1" version="1"><OperatingPeriodRef ref="EP:OperatingPeriod:week"/><DayTypeRef ref="EP:DayType:weekdays"/></DayTypeAssignment>
+              <DayTypeAssignment id="EP:DTA:2" order="2" version="1"><OperatingPeriodRef ref="EP:OperatingPeriod:week"/><DayTypeRef ref="EP:DayType:sunday"/></DayTypeAssignment>
+              <DayTypeAssignment id="EP:DTA:3" order="3" version="1"><Date>2026-03-04</Date><DayTypeRef ref="EP:DayType:weekdays"/><isAvailable>false</isAvailable></DayTypeAssignment>
+            </dayTypeAssignments>
+          </ServiceCalendar>
+        </ServiceCalendarFrame>
+      </frames>
+    </CompositeFrame>
+  </dataObjects>
+</PublicationDelivery>

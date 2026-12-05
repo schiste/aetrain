@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<PublicationDelivery xmlns="http://www.netex.org.uk/netex" version="1.12:NO-NeTEx-networktimetable:1.4">
+  <dataObjects>
+    <CompositeFrame id="SJN:CompositeFrame:1" version="1">
+      <frames>
+        <SiteFrame id="SJN:SiteFrame:1" version="1">
+          <stopPlaces>
+            <StopPlace id="NSR:StopPlace:1" version="1"><Name>Trondheim S</Name>
+              <Centroid><Location><Longitude>10.3990</Longitude><Latitude>63.4366</Latitude></Location></Centroid></StopPlace>
+            <StopPlace id="NSR:StopPlace:2" version="1"><Name>Steinkjer</Name>
+              <Centroid><Location><Longitude>11.4950</Longitude><Latitude>64.0150</Latitude></Location></Centroid></StopPlace>
+          </stopPlaces>
+        </SiteFrame>
+        <ServiceCalendarFrame id="SJN:ServiceCalendarFrame:1" version="1">
+          <ServiceCalendar id="SJN:ServiceCalendar:1" version="1">
+            <operatingDays>
+              <OperatingDay id="SJN:OperatingDay:2026-12-05" version="1"><CalendarDate>2026-12-05</CalendarDate></OperatingDay>
+              <OperatingDay id="SJN:OperatingDay:2026-12-06" version="1"><CalendarDate>2026-12-06</CalendarDate></OperatingDay>
+              <OperatingDay id="SJN:OperatingDay:2026-12-07" version="1"><CalendarDate>2026-12-07</CalendarDate></OperatingDay>
+            </operatingDays>
+          </ServiceCalendar>
+        </ServiceCalendarFrame>
+        <ServiceFrame id="SJN:ServiceFrame:1" version="1">
+          <lines>
+            <Line id="SJN:Line:26" version="1"><Name>Trondelag commuter</Name><TransportMode>rail</TransportMode>
+              <TransportSubmode><RailSubmode>local</RailSubmode></TransportSubmode></Line>
+          </lines>
+          <scheduledStopPoints>
+            <ScheduledStopPoint id="SJN:SSP:1" version="1"/>
+            <ScheduledStopPoint id="SJN:SSP:2" version="1"/>
+          </scheduledStopPoints>
+          <stopAssignments>
+            <PassengerStopAssignment id="SJN:PSA:1" order="1" version="1"><ScheduledStopPointRef ref="SJN:SSP:1"/><StopPlaceRef ref="NSR:StopPlace:1"/></PassengerStopAssignment>
+            <PassengerStopAssignment id="SJN:PSA:2" order="1" version="1"><ScheduledStopPointRef ref="SJN:SSP:2"/><StopPlaceRef ref="NSR:StopPlace:2"/></PassengerStopAssignment>
+          </stopAssignments>
+          <journeyPatterns>
+            <JourneyPattern id="SJN:JP:26" version="1"><LineRef ref="SJN:Line:26"/>
+              <pointsInSequence>
+                <StopPointInJourneyPattern id="SJN:SPIJP:1" order="1" version="1"><ScheduledStopPointRef ref="SJN:SSP:1"/></StopPointInJourneyPattern>
+                <StopPointInJourneyPattern id="SJN:SPIJP:2" order="2" version="1"><ScheduledStopPointRef ref="SJN:SSP:2"/></StopPointInJourneyPattern>
+              </pointsInSequence>
+            </JourneyPattern>
+          </journeyPatterns>
+        </ServiceFrame>
+        <TimetableFrame id="SJN:TimetableFrame:1" version="1">
+          <vehicleJourneys>
+            <ServiceJourney id="SJN:ServiceJourney:438" version="0">
+              <JourneyPatternRef ref="SJN:JP:26"/>
+              <passingTimes>
+                <TimetabledPassingTime id="SJN:TPT:1" version="0"><StopPointInJourneyPatternRef ref="SJN:SPIJP:1"/><DepartureTime>13:37:00</DepartureTime></TimetabledPassingTime>
+                <TimetabledPassingTime id="SJN:TPT:2" version="0"><StopPointInJourneyPatternRef ref="SJN:SPIJP:2"/><DepartureTime>14:53:00</DepartureTime></TimetabledPassingTime>
+              </passingTimes>
+            </ServiceJourney>
+          </vehicleJourneys>
+          <datedServiceJourneys>
+            <DatedServiceJourney id="SJN:DSJ:a" version="1"><ServiceJourneyRef ref="SJN:ServiceJourney:438"/><OperatingDayRef ref="SJN:OperatingDay:2026-12-05"/></DatedServiceJourney>
+            <DatedServiceJourney id="SJN:DSJ:b" version="1"><ServiceJourneyRef ref="SJN:ServiceJourney:438"/><OperatingDayRef ref="SJN:OperatingDay:2026-12-06"/></DatedServiceJourney>
+            <DatedServiceJourney id="SJN:DSJ:c" version="1"><ServiceAlteration>cancellation</ServiceAlteration><ServiceJourneyRef ref="SJN:ServiceJourney:438"/><OperatingDayRef ref="SJN:OperatingDay:2026-12-07"/></DatedServiceJourney>
+          </datedServiceJourneys>
+        </TimetableFrame>
+      </frames>
+    </CompositeFrame>
+  </dataObjects>
+</PublicationDelivery>
