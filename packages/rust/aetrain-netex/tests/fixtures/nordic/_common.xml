@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<PublicationDelivery xmlns="http://www.netex.org.uk/netex" version="1.12:NO-NeTEx-networktimetable:1.4">
+  <dataObjects>
+    <CompositeFrame id="NSB:CompositeFrame:common" version="1">
+      <frames>
+        <ResourceFrame id="NSB:ResourceFrame:1" version="1">
+          <organisations>
+            <Authority id="NSB:Authority:1" version="1"><Name>Norsk Tog</Name></Authority>
+            <Operator id="NSB:Operator:VY" version="1"><Name>Vy</Name><ShortName>VY</ShortName></Operator>
+            <Operator id="NSB:Operator:FERRY" version="1"><Name>Fjord Ferry</Name></Operator>
+          </organisations>
+        </ResourceFrame>
+        <ServiceCalendarFrame id="NSB:ServiceCalendarFrame:1" version="1">
+          <ServiceCalendar id="NSB:ServiceCalendar:1" version="1">
+            <dayTypes>
+              <DayType id="NSB:DayType:A" version="1"/>
+              <DayType id="NSB:DayType:B" version="1"/>
+            </dayTypes>
+            <operatingDays>
+              <OperatingDay id="NSB:OperatingDay:d1" version="1"><CalendarDate>2026-05-01</CalendarDate></OperatingDay>
+              <OperatingDay id="NSB:OperatingDay:d2" version="1"><CalendarDate>2026-05-02</CalendarDate></OperatingDay>
+            </operatingDays>
+            <uicOperatingPeriods>
+              <UicOperatingPeriod id="NSB:UicOperatingPeriod:u1" version="1"><FromDate>2026-05-10T00:00:00</FromDate><ToDate>2026-05-14T00:00:00</ToDate><ValidDayBits>11010</ValidDayBits></UicOperatingPeriod>
+            </uicOperatingPeriods>
+            <dayTypeAssignments>
+              <DayTypeAssignment id="NSB:DTA:1" version="1" order="0"><isAvailable>true</isAvailable><DayTypeRef ref="NSB:DayType:A"/><OperatingDayRef ref="NSB:OperatingDay:d1"/></DayTypeAssignment>
+              <DayTypeAssignment id="NSB:DTA:2" version="1" order="0"><isAvailable>true</isAvailable><DayTypeRef ref="NSB:DayType:A"/><OperatingDayRef ref="NSB:OperatingDay:d2"/></DayTypeAssignment>
+              <DayTypeAssignment id="NSB:DTA:3" version="1" order="0"><isAvailable>true</isAvailable><DayTypeRef ref="NSB:DayType:B"/><UicOperatingPeriodRef ref="NSB:UicOperatingPeriod:u1"/></DayTypeAssignment>
+            </dayTypeAssignments>
+          </ServiceCalendar>
+        </ServiceCalendarFrame>
+      </frames>
+    </CompositeFrame>
+  </dataObjects>
+</PublicationDelivery>

@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<PublicationDelivery xmlns="http://www.netex.org.uk/netex" xmlns:gml="http://www.opengis.net/gml/3.2" version="1.1">
+  <dataObjects>
+    <SiteFrame id="EP:SiteFrame:1" version="1">
+      <stopPlaces>
+        <StopPlace id="EP:StopPlace:A" version="1">
+          <keyList><KeyValue><Key>uicCode</Key><Value>8700001</Value></KeyValue></keyList>
+          <Name>Alpha Central</Name>
+          <Centroid><Location><Longitude>2.350000</Longitude><Latitude>48.850000</Latitude></Location></Centroid>
+          <StopPlaceType>railStation</StopPlaceType>
+          <quays>
+            <Quay id="EP:Quay:A1" version="1"><Name>Platform 1</Name><PublicCode>1</PublicCode>
+              <Centroid><Location><Longitude>2.350100</Longitude><Latitude>48.850100</Latitude></Location></Centroid></Quay>
+            <Quay id="EP:Quay:A2" version="1"><Name>Platform 2</Name><PublicCode>2</PublicCode></Quay>
+          </quays>
+        </StopPlace>
+        <StopPlace id="EP:StopPlace:B" version="1">
+          <Name>Beta Junction</Name>
+          <Centroid><Location><Longitude>3.100000</Longitude><Latitude>49.100000</Latitude></Location></Centroid>
+          <quays><Quay id="EP:Quay:B1" version="1"><PublicCode>A</PublicCode></Quay></quays>
+        </StopPlace>
+        <StopPlace id="EP:StopPlace:C" version="1">
+          <Name>Gamma Terminus</Name>
+          <Centroid><Location><Longitude>4.000000</Longitude><Latitude>50.000000</Latitude></Location></Centroid>
+        </StopPlace>
+        <StopPlace id="EP:StopPlace:BUS" version="1">
+          <Name>Bus Stop Only</Name>
+          <Centroid><Location><Longitude>2.0</Longitude><Latitude>48.0</Latitude></Location></Centroid>
+        </StopPlace>
+      </stopPlaces>
+    </SiteFrame>
+  </dataObjects>
+</PublicationDelivery>

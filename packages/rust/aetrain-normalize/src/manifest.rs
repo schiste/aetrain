@@ -8,6 +8,9 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "snake_case")]
 pub enum SourceKind {
     Gtfs,
+    /// A NeTEx delivery (xml, zip, nested zips). Converted to a GTFS archive in the
+    /// cache by `aetrain-netex` before the GTFS ingestion runs.
+    Netex,
     Supplementary,
 }
 
