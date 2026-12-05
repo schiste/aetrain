@@ -230,3 +230,25 @@ of the quality report): `gtfs_invalid_coordinate_row_count`,
 (first occurrence wins; includes ordinary child stops that share a parent
 station). Coordinates must be finite with latitude in [-90, 90] and longitude
 in [-180, 180].
+
+Aggregate targets also accept two cross-border quality settings:
+
+- `cross_border_corridor_gate`: `"warn"` (default), `"fail"` or `"off"`. Controls
+  the `cross_border_expected_corridor_zero_edge_count_zero` gate, which counts
+  expected corridors that have zero edges although both countries are present
+  in the build. `"fail"` makes it a failing (and, for customer-facing targets,
+  release-blocking) gate.
+- `expected_cross_border_corridors`: extra corridors such as `["BE-NL", "DE-PL"]`
+  added to the built-in list (FR-ES, FR-CH, FR-DE, FR-BE, FR-IT, DE-AT, DE-CH,
+  DE-NL, DE-DK, AT-IT, CH-IT, NO-SE, SE-DK). Add the corridors of every newly
+  onboarded country here so a missing border link is caught by the gate.
+
+Station identity across feeds is not configured per target: the aggregate stage
+always unifies stations by UIC, Wikidata QID, and name+distance evidence (see
+`docs/city-registry-layer.md`, "Cross-Feed Station And City Identity" for the
+rules and per-feed UIC conventions). When onboarding a feed, check that its
+`stop_id`/`parent_station` carry a UIC (7 or 8 digits, optionally wrapped such
+as `StopArea:OCE87686006` or platform-suffixed such as `8503000:0:7`); feeds
+that publish only IFOPT ids rely on the name+distance rules, and their
+decisions appear in `quality/station-identity.json`. The aggregate also writes
+`quality/cross-border-connectivity.json`.
