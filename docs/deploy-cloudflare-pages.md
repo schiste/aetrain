@@ -31,18 +31,44 @@ CF Pages reads the build config in this order:
    Vite's static-asset pipeline. It sets:
    - Security headers on every response: a Content-Security-Policy
      (`script-src 'self' 'wasm-unsafe-eval'`, `worker-src 'self'`,
-     `connect-src 'self'`, `frame-ancestors 'none'`, and no third-party
-     origins), `Strict-Transport-Security`, `X-Content-Type-Options`,
+     `connect-src 'self' https://<bucket>.r2.dev`, `frame-ancestors 'none'`),
+     `Strict-Transport-Security`, `X-Content-Type-Options`,
      `Referrer-Policy`, and a `Permissions-Policy` that disables unused
-     browser features. Fonts are self-hosted, so the policy needs no
-     external origins. Any change to scripts, styles, or fonts must keep
-     the CSP valid.
+     browser features. Fonts are self-hosted. The only third-party origin
+     is the public R2 bucket that serves the dataset (it must match
+     `VITE_DATA_BASE_URL` in `apps/web/.env.production`; `e2e/csp.spec.ts`
+     enforces this). Any change to scripts, styles, or fonts must keep the
+     CSP valid.
    - `Content-Type: text/javascript` for any `.ts` URL that ever
      leaks into the deploy (defensive against the original symptom).
    - Long cache for `/assets/*` (vite-fingerprinted).
-   - Short cache + SWR for `/data/production/*` (versioned via
-     `meta.json` and the service worker).
+   - Short cache + SWR for same-origin `/data/*` (local pipeline output and
+     the e2e fixture). Production data is not served from Pages: it comes from
+     R2 with its own headers (immutable versioned artifacts, 60 s pointer).
    - Never-cache for the HTML shell.
+
+## Dataset hosting (R2)
+
+The Pages deploy no longer carries any dataset. `npm run build` bakes
+`VITE_DATA_BASE_URL` (from `apps/web/.env.production`) into the bundle, and the
+app fetches `datasets/current.json` and the immutable `datasets/<version>/`
+artifacts from the public R2 bucket `aetrain-data`. A data release is therefore
+independent of a code deploy: publish with `scripts/publish-dataset.mjs`
+(see `docs/data-storage.md`), and clients pick up the new version on their next
+`current.json` revalidation (at most about a minute, then the service worker
+swaps versions). Publishing needs wrangler authenticated to the Cloudflare
+account (`npx wrangler login`); the Pages build itself needs no Cloudflare
+credentials for data. Switching the data origin (for example to a custom
+domain) means changing `.env.production`, the `_headers` `connect-src`, and
+`infra/r2/cors.json` together.
+
+Data releases are normally produced by the weekly `data-refresh` workflow
+(quality-gated, publishes on schedule); its secrets, dry runs and the rollback
+procedure (`scripts/rollback-dataset.sh`) are in
+[data-refresh.md](./data-refresh.md).
+
+To build against the checked-in test fixture instead (what CI e2e does), run
+`npm run build:e2e` in `apps/web`.
 
 ## Dashboard settings (one-time)
 
@@ -69,7 +95,7 @@ showing:
 
 ```
 TypeError: 'video/mp2t' is not a valid JavaScript MIME type.
-The resource …/data/production/meta.json was preloaded …
+The resource …/datasets/current.json was preloaded …
   but not used within a few seconds…
 ```
 

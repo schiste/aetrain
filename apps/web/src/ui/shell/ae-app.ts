@@ -12,29 +12,41 @@
 import { createDiagnostics, summarizeError } from "../../app-shell/diagnostics.ts";
 import { notifyServiceWorkerDatasetVersion } from "../../app-shell/service-worker.ts";
 import { borderData as rawBorderData } from "../../data/landmass-borders.ts";
-import { loadEdgeGeometries, loadPlannerDataset, loadRuntimePlaces } from "../../data/runtime-data.ts";
+import type { ItineraryIndex } from "../../data/itinerary.ts";
+import {
+  loadItineraryIndex,
+  loadPlannerDataset,
+  loadRuntimePlaces
+} from "../../data/runtime-data.ts";
 import type { PlannerPlace } from "../../data/runtime-place-artifacts.ts";
 import {
   createPlannerClient,
   prewarmPlannerClient
 } from "../../engine/planner-client.ts";
 import { createCanvasMapSurface } from "../../map/canvas-map-surface.ts";
+import { startGeometryStreaming } from "../../map/geometry-streaming.ts";
 import type { LabelThresholdValue } from "../../map/render-model.ts";
 import type { RawBorderRecord } from "../../map/landmass-model.ts";
 import { derivePopThresholdForZoom } from "../../state/auto-pop-scale.ts";
 import { createPlannerStore } from "../../state/planner-store.ts";
 import type { PlannerState } from "../../state/planner-store.ts";
-import { bindPlannerUrlState } from "../../state/planner-url-state.ts";
+import { bindPlannerUrlState, parsePlannerUrlHash } from "../../state/planner-url-state.ts";
+import { DATA_SOURCES } from "../attribution/sources.ts";
+import { interestIsMeaningful } from "../runtime/city-facts.ts";
+import { coveredCountriesOf } from "../runtime/coverage.ts";
+import { isDebugControlsVisible } from "../runtime/debug-mode.ts";
+import { buildShareText, describeDataset, formatCityCount } from "../runtime/trip-copy.ts";
 import type { PlannerDataset } from "../../types/planner-dataset.ts";
 
 import "../components/ae-sidebar.ts";
 import "../components/ae-debug-toggles.ts";
+import "../components/ae-help.ts";
 import "../components/ae-map-loader.ts";
 import "../components/ae-undo-toast.ts";
 import "../attribution/ae-attribution.ts";
 import { setAppContext, type AppContext } from "../runtime/context.ts";
 import { beginMapLoading, updateMapLoadingLabel } from "./map-loading.ts";
-import { signal } from "../runtime/signal.ts";
+import { signal, type Signal } from "../runtime/signal.ts";
 import {
   escapeHtml,
   formatMinutes,
@@ -105,9 +117,16 @@ function ensureShellMarkup(host: HTMLElement): void {
         tabindex="0"
       ></div>
       <ae-map-loader></ae-map-loader>
-      <ae-debug-toggles></ae-debug-toggles>
-      <div id="citycount" role="status" aria-live="polite">
-        Showing <b id="cc-n">0</b> / <b id="cc-t">0</b> cities
+      ${isDebugControlsVisible() ? html`<ae-debug-toggles></ae-debug-toggles>` : null}
+      <ae-help></ae-help>
+      <div class="map-hud">
+        <div id="citycount">
+          <span id="cc-text">Loading cities\u2026</span>
+        </div>
+        <div id="map-legend">
+          <span class="legend-swatch" aria-hidden="true"></span>
+          <span>Not covered yet</span>
+        </div>
       </div>
       <ae-attribution></ae-attribution>
       <ae-undo-toast></ae-undo-toast>
@@ -132,8 +151,12 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
     const statusText = signal("Loading dataset…");
     const visibility = signal({ shown: 0, total: 0, reachable: 0 });
     const stateSignal = signal<PlannerState>(createSeedState());
-    const copyButtonLabel = signal("Copy Summary");
+    const copyButtonLabel = signal("Copy summary");
+    const shareButtonLabel = signal("Share link");
+    const announcement = signal("");
     const datasetMeta = signal<string>("Loading dataset…");
+    const itinerary = signal<ItineraryIndex | null>(null);
+    let itineraryRequested = false;
     const searchOpen = signal<boolean>(false);
     const pendingInsertAt = signal<number | null>(null);
 
@@ -161,7 +184,14 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
       return null;
     }
 
-    datasetMeta.set(dataset.description);
+    const coveredCountries = coveredCountriesOf(dataset.cities);
+    datasetMeta.set(
+      describeDataset({
+        countryCount: coveredCountries.length,
+        sourceCount: DATA_SOURCES.length,
+        generatedAt: dataset.meta?.generated_at ?? null
+      })
+    );
     host.dataset.datasetVersion = dataset.meta?.dataset_version || "";
 
     diagnostics.info("dataset loaded into ae-app", {
@@ -223,6 +253,7 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
       graph,
       labelThreshold,
       deriveAutoPopThreshold: derivePopThresholdForZoom,
+      coveredCountries,
       onCitySelect(cityId) {
         diagnostics.info("toggle city requested", { city_id: cityId });
         void plannerStore.toggleCity(cityId).catch((error: unknown) => {
@@ -246,13 +277,20 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
           total: stats.total,
           reachable: stats.reachable
         });
-        const ccN = document.getElementById("cc-n");
-        const ccT = document.getElementById("cc-t");
-        if (ccN) ccN.textContent = String(stats.shown);
-        if (ccT) ccT.textContent = String(stats.total);
-        statusText.set(`Showing ${stats.shown} of ${stats.total} cities`);
+        const ccText = document.getElementById("cc-text");
+        if (ccText) ccText.textContent = formatCityCount(stats.shown);
+        statusText.set(formatCityCount(stats.shown));
       }
     });
+
+    function announce(text: string): void {
+      // Clear first so repeating the same message is still announced.
+      announcement.set("");
+      window.setTimeout(() => announcement.set(text), 60);
+      window.setTimeout(() => {
+        if (announcement.peek() === text) announcement.set("");
+      }, 6000);
+    }
 
     const context: AppContext = {
       store: plannerStore,
@@ -266,6 +304,7 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
         return state.suggestions;
       },
       visibility,
+      itinerary,
       statusText,
       datasetMeta,
       search: {
@@ -313,16 +352,70 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
         }
       },
       copyButtonLabel,
+      shareButtonLabel,
+      announcement,
+      coveredCountries,
+      showInterest: interestIsMeaningful(dataset.cities),
       async onShareTrip() {
         const state = plannerStore.getState();
         if (state.trip.length === 0) {
           diagnostics.debug("ignored share for empty trip");
+          flashLabel(copyButtonLabel, "Add a stop first", "Copy summary");
+          announce("Add at least one stop to copy a trip summary.");
           return;
         }
-        const text = buildShareText(state, graph);
-        await copyText(text);
-        copyButtonLabel.set("Copied!");
-        window.setTimeout(() => copyButtonLabel.set("Copy Summary"), 1500);
+        const text = buildShareText({
+          trip: state.trip,
+          segments: state.segments,
+          cityMap: graph.cityMap,
+          url: window.location.href
+        });
+        try {
+          await copyText(text);
+        } catch (error) {
+          diagnostics.warn("copy summary failed", { error: summarizeError(error) });
+          announce("Could not copy automatically. Copy the link from the address bar instead.");
+          return;
+        }
+        flashLabel(copyButtonLabel, "Copied!", "Copy summary");
+        announce("Trip summary copied to clipboard.");
+      },
+      async onShareLink() {
+        const state = plannerStore.getState();
+        if (state.trip.length === 0) {
+          flashLabel(shareButtonLabel, "Add a stop first", "Share link");
+          announce("Add at least one stop, then share the link.");
+          return;
+        }
+        const url = window.location.href;
+        if (canUseNativeShare()) {
+          try {
+            await navigator.share({
+              title: "My Aetrain rail trip",
+              text: `A ${state.trip.length}-stop rail trip planned on Aetrain`,
+              url
+            });
+            return;
+          } catch (error) {
+            // Dismissing the share sheet is not a failure; anything else
+            // falls back to copying the link.
+            if (error instanceof DOMException && error.name === "AbortError") {
+              return;
+            }
+            diagnostics.warn("native share failed, copying link instead", {
+              error: summarizeError(error)
+            });
+          }
+        }
+        try {
+          await copyText(url);
+        } catch (error) {
+          diagnostics.warn("copy link failed", { error: summarizeError(error) });
+          announce("Could not copy automatically. Copy the link from the address bar instead.");
+          return;
+        }
+        flashLabel(shareButtonLabel, "Link copied!", "Share link");
+        announce("Link copied to clipboard.");
       },
       onClearTrip() {
         diagnostics.info("clear trip requested");
@@ -353,15 +446,30 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
     // directly inside onStateChange — we mirror that here.
     plannerStore.subscribe(() => {
       mapSurface.render(plannerStore.getState());
+      // Itinerary details are only needed once a leg exists; fetch them the
+      // first time the trip has two stops so the boot path stays lean.
+      if (!itineraryRequested && plannerStore.getState().trip.length >= 2) {
+        itineraryRequested = true;
+        void loadItineraryIndex().then((index) => {
+          if (index) {
+            itinerary.set(index);
+          }
+        });
+      }
     });
 
     const urlBinding = bindPlannerUrlState({
       plannerStore,
       mapSurface,
-      cities: dataset.cities
+      cities: dataset.cities,
+      cityIdRedirects: dataset.cityIdRedirects
     });
+    const urlHadMapView = parsePlannerUrlHash(window.location.hash)?.mapView != null;
     await urlBinding.hydrate();
     diagnostics.info("url state hydrated");
+    if (!urlHadMapView) {
+      fitInitialView(mapSurface, dataset.cities, plannerStore.getState().trip);
+    }
     const stopUrlSync = urlBinding.start();
 
     plannerStore.initialize();
@@ -375,24 +483,18 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
     // ref-count, so the overlay stays up seamlessly until that finishes too.
     endBootLoading();
 
-    // Hot upgrade: kick off the deferred edge-geometry load *after* the
-    // shell is interactive. Cold path remains under the small-payload
-    // budget; once geometry lands we augment the planner model in place
-    // and re-derive the current trip so its segments and the background
-    // network gain curves. Failures degrade silently to straight-line
-    // geometry — the planner adapter already synthesised those.
-    //
-    // The viewport-streaming stub passes the current map bounds so the
-    // backend's (forthcoming) per-chunk bbox metadata can be used to
-    // skip non-visible chunks. Without bboxes, every chunk is treated
-    // as visible — same behaviour as before. See
-    // docs/bugs/2026-05-edge-geometry-chunk-bboxes.md.
-    const loadedChunkFiles = new Set<string>();
-    void scheduleEdgeGeometryUpgrade({
+    // Hot upgrade: start viewport-driven geometry streaming *after* the shell
+    // is interactive. Cold path stays under the small-payload budget; spatial
+    // tiles for the visible area (+ margin) and the trip stream in by distance
+    // from the view center, at a LOD matched to the zoom, and are merged into
+    // the planner model in place. Fast pans cancel stale fetches and an LRU
+    // caps resident geometry. Tiles that are not loaded keep the straight-line
+    // stub (hidden by the map). See src/map/geometry-streaming.ts.
+    const stopGeometryRefetch = startGeometryStreaming({
       planner,
       plannerStore,
       mapSurface,
-      loadedChunkFiles
+      loading: { begin: beginMapLoading, updateLabel: updateMapLoadingLabel }
     });
     // Hot upgrade: stream the lazy place layers alongside the geometry.
     // Service-places reveal progressively as their supporting rail geometry
@@ -403,21 +505,6 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
       meta: dataset.meta,
       mapSurface
     });
-    // Re-fetch newly-visible chunks on view change. Debounced via the
-    // existing subscribeViewChange (which already batches at
-    // VIEW_CHANGE_COMMIT_DELAY_MS in the surface). When the manifest
-    // has no bboxes, the seenChunkFiles dedupe makes every re-fetch a
-    // no-op after the first call — current behaviour is preserved.
-    const stopGeometryRefetch = mapSurface.subscribeViewChange(() => {
-      void scheduleEdgeGeometryUpgrade({
-        planner,
-        plannerStore,
-        mapSurface,
-        loadedChunkFiles,
-        triggeredBy: "view-change"
-      });
-    });
-
     // Auto-adjust the population filter to match the current zoom
     // level. The store's setAutoFilterPop is a no-op when the user has
     // manually overridden the slider, so we can listen unconditionally
@@ -467,165 +554,6 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
     return await bootInFlight;
   } finally {
     bootInFlight = null;
-  }
-}
-
-// Coalesce window for streamed geometry chunks. Each chunk that lands within
-// this window of an open flush joins the same batch, so the boot burst of 7
-// chunks collapses into one (or few) merged `augmentGeometry` calls instead of
-// 7 serial round-trips on the single-threaded planner worker. That worker also
-// serves derive-trip, so fewer augments == less queue contention during the
-// post-boot window where the perf test adds stops and measures derive-trip P50.
-// A leading-edge throttle (not a reset debounce): the first un-flushed chunk
-// opens the window, later chunks join it, and the window still fires on time so
-// a slow trickle of chunks can't starve the flush indefinitely.
-const GEOMETRY_AUGMENT_COALESCE_MS = 250;
-
-interface EdgeGeometryUpgradeArgs {
-  planner: {
-    augmentGeometry(rawEdgeGeometries: import("../../types/planner-dataset.ts").RawEdgeGeometries): Promise<void>;
-  };
-  plannerStore: {
-    refreshDerivedState(): Promise<boolean>;
-  };
-  mapSurface: {
-    refreshGeometry(): void;
-    getViewportBounds(): import("../../map/canvas-map-surface.ts").MapViewportBounds;
-  };
-  /** Mutated in place to record which chunk files have been fetched
-   *  across all calls in this shell instance. Lets re-fetches dedupe. */
-  loadedChunkFiles: Set<string>;
-  triggeredBy?: "initial" | "view-change";
-}
-
-async function scheduleEdgeGeometryUpgrade({
-  planner,
-  plannerStore,
-  mapSurface,
-  loadedChunkFiles,
-  triggeredBy = "initial"
-}: EdgeGeometryUpgradeArgs): Promise<void> {
-  const startedAt =
-    typeof performance !== "undefined" && typeof performance.now === "function"
-      ? performance.now()
-      : Date.now();
-  // Only surface the loader for the initial deferred load. View-change
-  // refetches are mostly no-op cache hits (the manifest has no per-chunk
-  // bboxes yet) and would flash the overlay on every pan; skip them until
-  // real viewport streaming makes each refetch meaningful.
-  const endLoading =
-    triggeredBy === "initial" ? beginMapLoading("Loading rail geometry…") : null;
-  try {
-    let appliedChunks = 0;
-    let flushedBatches = 0;
-    // Geometries buffered behind the coalesce window, the open-window timer,
-    // and a serial chain so two flushes can never race an augment onto the
-    // worker concurrently.
-    let pendingGeometries: import("../../types/planner-dataset.ts").RawEdgeGeometry[] = [];
-    let flushTimer: ReturnType<typeof setTimeout> | null = null;
-    let flushChain: Promise<void> = Promise.resolve();
-
-    const flushPending = async (): Promise<void> => {
-      if (pendingGeometries.length === 0) {
-        return;
-      }
-      const batch = pendingGeometries;
-      pendingGeometries = [];
-      await planner.augmentGeometry({ geometries: batch });
-      mapSurface.refreshGeometry();
-      flushedBatches += 1;
-    };
-
-    const scheduleFlush = (): void => {
-      // Leading-edge throttle: the first buffered chunk opens the window;
-      // chunks arriving before it fires simply join the same batch.
-      if (flushTimer !== null) {
-        return;
-      }
-      flushTimer = setTimeout(() => {
-        flushTimer = null;
-        flushChain = flushChain.then(flushPending);
-      }, GEOMETRY_AUGMENT_COALESCE_MS);
-    };
-
-    const result = await loadEdgeGeometries({
-      viewport: mapSurface.getViewportBounds(),
-      seenChunkFiles: loadedChunkFiles,
-      // Buffer each chunk and let the coalesce window merge the boot burst
-      // into one (or few) augments instead of one worker round-trip per chunk.
-      // augmentGeometry walks all edges regardless of batch size, so a merged
-      // batch fills the same edges in a single O(edges) pass and refreshGeometry
-      // redraws the (now partially real) network once per flush. The combined
-      // `result.geometries` stays empty over the worker path and is
-      // intentionally NOT re-applied below.
-      onChunk: (chunk) => {
-        loadedChunkFiles.add(chunk.chunkFile);
-        for (const geometry of chunk.geometries.geometries) {
-          pendingGeometries.push(geometry);
-        }
-        appliedChunks += 1;
-        // Only the load that owns the overlay (the initial deferred load)
-        // advances its label. updateMapLoadingLabel is a no-op when nothing is
-        // loading, so a view-change refetch can't resurrect or stomp it.
-        if (endLoading) {
-          updateMapLoadingLabel(
-            `Loading rail geometry… ${chunk.loadedCount} of ${chunk.totalCount}`
-          );
-        }
-        scheduleFlush();
-      }
-    });
-
-    // Drain whatever is still buffered behind the throttle window so the final
-    // batch is augmented before derived state recomputes against it.
-    if (flushTimer !== null) {
-      clearTimeout(flushTimer);
-      flushTimer = null;
-    }
-    flushChain = flushChain.then(flushPending);
-    await flushChain;
-
-    if (result.loadedChunkFiles.length === 0) {
-      // Nothing new to apply (cache hit on every visible chunk). The
-      // common case for view-change triggers once everything's loaded.
-      // Checked via loadedChunkFiles, not result.geometries — the latter is
-      // empty in streaming mode even when chunks were applied via onChunk.
-      diagnostics.debug("geometry upgrade no-op", {
-        triggered_by: triggeredBy,
-        already_loaded_count: loadedChunkFiles.size
-      });
-      return;
-    }
-    for (const file of result.loadedChunkFiles) {
-      loadedChunkFiles.add(file);
-    }
-    // Derived planner state (trip legs, summaries) only needs recomputing once
-    // the network is fully upgraded, so it stays out of the per-chunk path —
-    // we don't pay its O(routes) cost on every chunk for state the background
-    // reveal doesn't depend on.
-    await plannerStore.refreshDerivedState();
-    const now =
-      typeof performance !== "undefined" && typeof performance.now === "function"
-        ? performance.now()
-        : Date.now();
-    diagnostics.info("geometry augmented", {
-      triggered_by: triggeredBy,
-      applied_chunks: appliedChunks,
-      // The coalesce ratio: how many streamed chunks collapsed into how many
-      // worker augment round-trips. The boot burst (7 chunks) should land as 1
-      // (or few) flushes — the headline metric for this contention fix.
-      flushed_batches: flushedBatches,
-      newly_loaded_chunks: result.loadedChunkFiles.length,
-      total_loaded_chunks: loadedChunkFiles.size,
-      elapsed_ms: Math.round((now - startedAt) * 1000) / 1000
-    });
-  } catch (error) {
-    diagnostics.warn("deferred edge-geometry upgrade failed", {
-      triggered_by: triggeredBy,
-      error: summarizeError(error)
-    });
-  } finally {
-    endLoading?.();
   }
 }
 
@@ -754,9 +682,12 @@ function createSeedState(): PlannerState {
     legMin: 0,
     searchQuery: "",
     searchResults: [],
+    searchPending: false,
+    searchSettledQuery: "",
     segments: [],
     suggestions: [],
-    trip: []
+    trip: [],
+    daysInCity: {}
   };
 }
 
@@ -809,68 +740,64 @@ async function copyText(text: string): Promise<void> {
   input.style.left = "-9999px";
   document.body.appendChild(input);
   input.select();
-  document.execCommand("copy");
+  const copied = document.execCommand("copy");
   document.body.removeChild(input);
+  if (!copied) {
+    throw new Error("Copy to clipboard is not available in this browser");
+  }
 }
 
-function buildShareText(
-  state: PlannerState,
-  graph: { cityMap: Record<string, { name: string; country: string; lat: number; lon: number }> }
-): string {
-  const lines = ["My Aetrain Trip\n"];
-  const segments = state.segments;
-  for (let index = 0; index < state.trip.length; index += 1) {
-    const cityId = state.trip[index];
-    if (cityId === undefined) continue;
-    const city = graph.cityMap[cityId];
-    const segment = index > 0 ? segments[index - 1] : null;
-    const segmentTime = segment?.time ? ` (${formatMinutes(segment.time)})` : "";
-    lines.push(
-      `${index + 1}. ${city ? city.name : cityId}, ${city ? city.country : ""}${segmentTime}`
-    );
-  }
-
-  const totalMinutes = segments.reduce(
-    (sum, segment) => sum + (segment?.time || 0),
-    0
-  );
-  const countries: Record<string, true> = {};
-  let distanceKm = 0;
-  for (let index = 0; index < state.trip.length; index += 1) {
-    const stopId = state.trip[index];
-    if (stopId === undefined) continue;
-    const city = graph.cityMap[stopId];
-    if (city) countries[city.country] = true;
-    if (index > 0) {
-      const previousId = state.trip[index - 1];
-      const previous = previousId !== undefined ? graph.cityMap[previousId] : undefined;
-      if (previous && city) {
-        distanceKm += haversineLite(previous, city);
-      }
-    }
-  }
-
-  lines.push(
-    `\n${state.trip.length} stops / ${formatMinutes(totalMinutes)} / ${Math.round(distanceKm)}km / ${Object.keys(countries).length} countries`
-  );
-  lines.push(`\n${window.location.href}`);
-  return lines.join("\n");
+function flashLabel(label: Signal<string>, text: string, restore: string): void {
+  label.set(text);
+  window.setTimeout(() => label.set(restore), 1500);
 }
 
-function haversineLite(
-  a: { lat: number; lon: number },
-  b: { lat: number; lon: number }
-): number {
-  const radiusKm = 6371;
-  const dLat = ((b.lat - a.lat) * Math.PI) / 180;
-  const dLon = ((b.lon - a.lon) * Math.PI) / 180;
-  const x =
-    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-    Math.cos((a.lat * Math.PI) / 180) *
-      Math.cos((b.lat * Math.PI) / 180) *
-      Math.sin(dLon / 2) *
-      Math.sin(dLon / 2);
-  return radiusKm * 2 * Math.atan2(Math.sqrt(x), Math.sqrt(1 - x));
+function canUseNativeShare(): boolean {
+  if (typeof navigator.share !== "function") return false;
+  // Only hand off to the OS share sheet on touch / narrow devices; on
+  // desktop a copied link is the more predictable outcome.
+  return (
+    window.matchMedia("(pointer: coarse)").matches ||
+    window.matchMedia("(max-width: 800px)").matches
+  );
+}
+
+interface FitCity {
+  id: string;
+  lat: number;
+  lon: number;
+}
+
+/**
+ * Frame the map on first load: the trip when the URL carries one, otherwise
+ * the whole rail network (the default Europe-wide view left the network
+ * squashed against the bottom edge). Instant when the user prefers reduced
+ * motion; the surface decides that, we only ask for an animation.
+ */
+function fitInitialView(
+  mapSurface: { fitBounds(bounds: { west: number; east: number; south: number; north: number }, options?: { animate?: boolean; maxZoom?: number }): void },
+  cities: readonly FitCity[],
+  trip: readonly string[]
+): void {
+  const byId = new Map(cities.map((city) => [city.id, city]));
+  const tripCities = trip.map((id) => byId.get(id)).filter((city): city is FitCity => city !== undefined);
+  const subject = tripCities.length > 0 ? tripCities : cities;
+  if (subject.length === 0) return;
+  // A trip is framed exactly; for the whole network use the 0.5%-99.5%
+  // extent so a stray outlier (or a mis-geocoded city) cannot blow up the box.
+  const trim = tripCities.length > 0 ? 0 : 0.005;
+  const lons = subject.map((city) => city.lon).sort((a, b) => a - b);
+  const lats = subject.map((city) => city.lat).sort((a, b) => a - b);
+  const low = Math.floor(trim * (subject.length - 1));
+  const high = subject.length - 1 - low;
+  const west = lons[low] ?? 0;
+  const east = lons[high] ?? 0;
+  const south = lats[low] ?? 0;
+  const north = lats[high] ?? 0;
+  mapSurface.fitBounds(
+    { west, east, south, north },
+    tripCities.length > 0 ? { animate: true, maxZoom: 8 } : { animate: false, maxZoom: 7 }
+  );
 }
 
 export async function mountAetrainShell(root: HTMLElement): Promise<void> {

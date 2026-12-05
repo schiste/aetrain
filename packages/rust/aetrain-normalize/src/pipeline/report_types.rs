@@ -48,6 +48,38 @@ pub struct PipelineIngestDropReport {
     pub gtfs_duplicate_station_key_count: u64,
 }
 
+/// Country-from-geometry, Wikidata enrichment and population coverage
+/// counters for the aggregate's cities (all zero for single-country targets).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PipelineCityDataReport {
+    /// Cities whose country was checked against the country polygons.
+    pub country_geometry_checked_city_count: u64,
+    /// Feed country replaced by the geometric country (city id changed too).
+    pub country_geometry_corrected_count: u64,
+    /// Feed country was unknown (`ZZ`) and filled from geometry.
+    pub country_geometry_filled_unknown_count: u64,
+    /// Geometry disagreed but the feed country was within border slack.
+    pub country_geometry_border_kept_feed_count: u64,
+    /// No country polygon within tolerance; feed country kept.
+    pub country_geometry_unresolved_count: u64,
+    /// Corrections skipped because the corrected city id was taken.
+    pub country_geometry_id_collision_count: u64,
+    /// Stations lying in a different country than their city (informational).
+    pub station_country_geometry_mismatch_count: u64,
+    pub wikidata_matched_existing_qid_count: u64,
+    pub wikidata_matched_by_name_count: u64,
+    pub wikidata_ambiguous_count: u64,
+    pub wikidata_qid_conflict_count: u64,
+    pub wikidata_unmatched_count: u64,
+    pub wikidata_population_filled_count: u64,
+    pub wikidata_aliases_added_count: u64,
+    pub city_total_count: u64,
+    pub city_population_known_count: u64,
+    pub city_wikidata_qid_count: u64,
+    /// Entries in `city-id-redirects.json`.
+    pub city_id_redirect_count: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PipelineCountryQualityRecord {
     pub country_code: String,
@@ -585,6 +617,39 @@ pub struct PipelineServiceGraphAuditRecord {
     pub suggested_action: String,
 }
 
+/// One country pair of the cross-border connectivity report.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PipelineCrossBorderCorridorRecord {
+    /// Alphabetically first country code of the pair.
+    pub country_a: String,
+    pub country_b: String,
+    /// Directed edges whose endpoints lie in the two countries.
+    pub edge_count: u64,
+    /// Distinct unordered city pairs behind those edges.
+    pub city_pair_count: u64,
+    pub expected: bool,
+    pub both_countries_present: bool,
+    pub connected_directly: bool,
+    /// The two countries share a connected component of the edge graph
+    /// (possibly through a third country).
+    pub connected_via_graph: bool,
+    /// `connected`, `missing` (both present, zero edges) or
+    /// `skipped_country_absent`.
+    pub status: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PipelineCrossBorderReport {
+    pub total_edge_count: u64,
+    pub cross_border_edge_count: u64,
+    pub cross_border_edge_share_permille: u32,
+    pub present_country_count: u64,
+    pub expected_corridor_checked_count: u64,
+    pub expected_corridor_missing_count: u64,
+    pub ignored_expected_corridors: Vec<String>,
+    pub corridors: Vec<PipelineCrossBorderCorridorRecord>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PipelineQualityReport {
     pub gate_results: Vec<PipelineQualityGateResult>,
@@ -593,6 +658,10 @@ pub struct PipelineQualityReport {
     pub identity_safety_report: PipelineIdentitySafetyReport,
     #[serde(default)]
     pub ingest_drop_report: PipelineIngestDropReport,
+    #[serde(default)]
+    pub city_data_report: PipelineCityDataReport,
+    #[serde(default)]
+    pub cross_border_connectivity: PipelineCrossBorderReport,
     pub country_quality: Vec<PipelineCountryQualityRecord>,
     pub station_like_cities: Vec<PipelineCityQualityRecord>,
     pub zz_cities: Vec<PipelineCityQualityRecord>,
@@ -648,6 +717,10 @@ pub struct PipelineQualityReportSummary {
     pub identity_safety_report: PipelineIdentitySafetyReport,
     #[serde(default)]
     pub ingest_drop_report: PipelineIngestDropReport,
+    #[serde(default)]
+    pub city_data_report: PipelineCityDataReport,
+    #[serde(default)]
+    pub cross_border_connectivity: PipelineCrossBorderReport,
     pub country_quality: Vec<PipelineCountryQualityRecord>,
     pub customer_facing_release_backlog_summary: PipelineCustomerFacingReleaseBacklogSummary,
     pub detail_artifacts: Vec<PipelineQualityDetailArtifactSummary>,
@@ -667,6 +740,8 @@ impl PipelineQualityReportSummary {
             registry_source_coverage: report.registry_source_coverage.clone(),
             identity_safety_report: report.identity_safety_report.clone(),
             ingest_drop_report: report.ingest_drop_report.clone(),
+            city_data_report: report.city_data_report.clone(),
+            cross_border_connectivity: report.cross_border_connectivity.clone(),
             country_quality: report.country_quality.clone(),
             customer_facing_release_backlog_summary: report
                 .customer_facing_release_backlog_summary

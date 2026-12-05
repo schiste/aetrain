@@ -4,6 +4,7 @@ import {
   summarizeError
 } from "../app-shell/diagnostics.ts";
 import { createPlannerModel } from "./planner-core.ts";
+import { createRequestDispatcher } from "./request-dispatcher.ts";
 import type { DiagnosticsEvent } from "../types/diagnostics.ts";
 import type {
   PlannerArtifacts,
@@ -176,6 +177,25 @@ export async function createPlannerClient(
   });
 }
 
+/**
+ * Lower number = sent to the worker first. The worker is single-threaded and
+ * augment-geometry / derive-trip are long synchronous tasks, so interactive
+ * search must not queue behind them (see request-dispatcher.ts).
+ */
+const REQUEST_PRIORITY: Record<PlannerWorkerMessageType, number> = {
+  [PLANNER_WORKER_MESSAGE_TYPES.INITIALIZE]: 0,
+  [PLANNER_WORKER_MESSAGE_TYPES.SEARCH_CITIES]: 0,
+  [PLANNER_WORKER_MESSAGE_TYPES.DERIVE_TRIP]: 1,
+  // Same level as derive-trip (FIFO) so a penalty change applies before the
+  // derivations queued after it.
+  [PLANNER_WORKER_MESSAGE_TYPES.SET_TRANSFER_PENALTY]: 1,
+  // Lane C's LOD tile streaming: viewport tiles are merged via augment-geometry
+  // and evicted via release-geometry. Both are background work below search and
+  // derive-trip (the dispatcher ages them so they cannot starve).
+  [PLANNER_WORKER_MESSAGE_TYPES.AUGMENT_GEOMETRY]: 2,
+  [PLANNER_WORKER_MESSAGE_TYPES.RELEASE_GEOMETRY]: 2
+};
+
 async function attachPlannerClient(
   worker: Worker,
   cities: PlannerCity[],
@@ -183,6 +203,7 @@ async function attachPlannerClient(
   plannerArtifacts: PlannerArtifacts
 ): Promise<PlannerEngine> {
   const pending = new Map<string, PendingRequest>();
+  const dispatcher = createRequestDispatcher();
   let nextRequestId = 0;
 
   worker.addEventListener("message", (event: MessageEvent<PlannerWorkerResponse>) => {
@@ -202,6 +223,7 @@ async function attachPlannerClient(
     }
 
     pending.delete(message.requestId);
+    dispatcher.settle();
     if (message.ok) {
       diagnostics.metric("planner-worker-request:success", pending.size, {
         request_id: message.requestId,
@@ -236,6 +258,7 @@ async function attachPlannerClient(
       reject(event.error || new Error(event.message || "Planner worker error"));
     }
     pending.clear();
+    dispatcher.reset();
   });
 
   function request<T>(type: PlannerWorkerMessageType, payload: unknown): Promise<T> {
@@ -256,7 +279,9 @@ async function attachPlannerClient(
         startedAt,
         type
       });
-      worker.postMessage({ type, payload, requestId });
+      dispatcher.enqueue(REQUEST_PRIORITY[type] ?? 1, () => {
+        worker.postMessage({ type, payload, requestId });
+      });
     });
   }
 
@@ -287,6 +312,30 @@ async function attachPlannerClient(
     searchCities({ query, limit }: { query: string; limit: number }): Promise<PlannerCity[]> {
       return request<PlannerCity[]>(PLANNER_WORKER_MESSAGE_TYPES.SEARCH_CITIES, { query, limit });
     },
+    async releaseGeometry(pairs: Array<[string, string]>): Promise<void> {
+      const result = await request<{ edges?: PlannerEdge[] }>(
+        PLANNER_WORKER_MESSAGE_TYPES.RELEASE_GEOMETRY,
+        { pairs }
+      );
+      if (result?.edges) {
+        const byKey = new Map<string, PlannerEdge>(
+          result.edges.map((edge) => [edge.key, edge])
+        );
+        for (const edge of metadata.edges) {
+          const fresh = byKey.get(edge.key);
+          if (fresh && fresh.geometry) {
+            edge.geometry = fresh.geometry;
+            edge.isStubGeometry = fresh.isStubGeometry ?? true;
+          }
+        }
+      }
+    },
+    async setTransferPenalty({ minutes }: { minutes: number }): Promise<void> {
+      await request<{ minutes: number }>(
+        PLANNER_WORKER_MESSAGE_TYPES.SET_TRANSFER_PENALTY,
+        { minutes }
+      );
+    },
     async augmentGeometry(rawEdgeGeometries: RawEdgeGeometries): Promise<void> {
       const result = await request<{ edges?: PlannerEdge[] }>(
         PLANNER_WORKER_MESSAGE_TYPES.AUGMENT_GEOMETRY,
@@ -307,6 +356,7 @@ async function attachPlannerClient(
             // The worker flipped isStubGeometry to false on its side; mirror
             // that on the main-thread edge so the map surface culls correctly.
             edge.isStubGeometry = fresh.isStubGeometry ?? false;
+            edge.geometryLod = fresh.geometryLod;
           }
         }
       }
@@ -352,11 +402,17 @@ function createInlinePlannerClient(
         limit
       });
     },
+    async setTransferPenalty({ minutes }: { minutes: number }): Promise<void> {
+      model.setTransferPenalty(minutes);
+    },
     async augmentGeometry(rawEdgeGeometries: RawEdgeGeometries): Promise<void> {
       diagnostics.info("inline planner augmenting geometry", {
         geometry_count: rawEdgeGeometries.geometries.length
       });
       model.augmentGeometry(rawEdgeGeometries);
+    },
+    async releaseGeometry(pairs: Array<[string, string]>): Promise<void> {
+      model.releaseGeometry(pairs);
     }
   };
 }

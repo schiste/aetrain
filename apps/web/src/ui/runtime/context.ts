@@ -16,6 +16,7 @@ import type {
   PlannerSuggestion
 } from "../../types/planner-engine.ts";
 import type { PlannerCity } from "../../types/planner-dataset.ts";
+import type { ItineraryIndex } from "../../data/itinerary.ts";
 
 export interface VisibilityStats {
   shown: number;
@@ -31,6 +32,11 @@ export interface AppContext {
   segmentsOf(state: PlannerState): (PlannerSegment | null)[];
   suggestionsOf(state: PlannerState): PlannerSuggestion[];
   visibility: Signal<VisibilityStats>;
+  /**
+   * Lazily loaded itinerary side data (frequency, operators, booking).
+   * Null until loaded, or for datasets that do not publish it.
+   */
+  itinerary: Signal<ItineraryIndex | null>;
   statusText: Signal<string>;
   // Human-readable description of the loaded dataset (label + version etc.)
   // The legacy POC ↔ Production toggle is gone; this is now read-only.
@@ -50,7 +56,10 @@ export interface AppContext {
     pendingInsertAt: Signal<number | null>;
     requestInsertAt(index: number): void;
   };
+  /** Copy a readable trip summary (stops, times, link) to the clipboard. */
   onShareTrip(): Promise<void>;
+  /** Copy (or natively share, on mobile) a link that reopens this trip. */
+  onShareLink(): Promise<void>;
   onClearTrip(): void;
   /**
    * Reset map filters to defaults. Lives on the context (not directly
@@ -60,6 +69,17 @@ export interface AppContext {
    */
   onResetFilters(): void;
   copyButtonLabel: Signal<string>;
+  shareButtonLabel: Signal<string>;
+  /** Polite live-region text for action results ("Link copied"). */
+  announcement: Signal<string>;
+  /** Country labels present in the dataset (sorted). */
+  coveredCountries: readonly string[];
+  /**
+   * Whether interest scores discriminate enough to show as stars. See
+   * ui/runtime/city-facts.ts; false hides stars rather than presenting a
+   * near-constant heuristic as a fact.
+   */
+  showInterest: boolean;
 }
 
 const contextSignal = signal<AppContext | null>(null);

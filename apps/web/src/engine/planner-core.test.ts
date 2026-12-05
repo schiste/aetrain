@@ -191,3 +191,53 @@ test("augmentGeometry merges id-keyed raw geometry onto matching edges", () => {
   assert.equal(touched[0]!.geometry?.[0]?.lat, 48.8566);
   assert.equal(model.dijkstra(PARIS, LYON)?.geometry?.length, 3);
 });
+
+// Alias search (exonyms) with the same ranking rule as the Rust engine.
+// Mirrors `search_cities_matches_aliases_diacritic_folded` and
+// `search_cities_ranks_exact_then_prefix_then_substring` in
+// aetrain-routing/src/planner.rs.
+test("searchCities matches diacritic-folded aliases and ranks exact/prefix first", () => {
+  const raw = [
+    { id: "wien-at", name: "Wien", country: "AT", pop: 1_900_000, interest: 9, aliases: ["Vienna"] },
+    { id: "geneve-ch", name: "Genève", country: "CH", pop: 200_000, interest: 7, aliases: ["Geneva", "Genf"] },
+    { id: "munchen-de", name: "München", country: "DE", pop: 1_500_000, interest: 9, aliases: ["Munich"] },
+    { id: "romanshorn-ch", name: "Romanshorn", country: "CH", pop: 11_000, interest: 3, aliases: [] as string[] },
+    { id: "rome-junction", name: "Rome Junction", country: "XX", pop: 1_000, interest: 1, aliases: [] as string[] },
+    { id: "roma-it", name: "Roma", country: "IT", pop: 2_800_000, interest: 9, aliases: ["Rome"] }
+  ];
+  const fold = (value: string) =>
+    value.normalize("NFKD").replaceAll(/\p{Diacritic}/gu, "").toLowerCase().trim();
+  const plannerCities: PlannerCity[] = raw.map((city, index) => ({
+    id: city.id,
+    name: city.name,
+    lat: 40 + index,
+    lon: 10 + index,
+    country: city.country,
+    pop: city.pop,
+    interest: city.interest
+  }));
+  const searchIndex = raw.map((city, cityIndex) => {
+    const aliasesNormalized = city.aliases.map(fold);
+    return {
+      cityIndex,
+      cityNameNormalized: fold(city.name),
+      countryNormalized: fold(city.country),
+      aliasesNormalized,
+      searchText: `${fold(city.name)} ${fold(city.country)} ${aliasesNormalized.join(" ")}`
+    };
+  });
+  const model = createPlannerModel(plannerCities, {}, { searchIndex });
+  const ids = (query: string) => model.searchCities(query, 10).map((city) => city.id);
+
+  assert.equal(ids("vienna")[0], "wien-at");
+  assert.equal(ids("Geneva")[0], "geneve-ch");
+  assert.equal(ids("genf")[0], "geneve-ch");
+  assert.equal(ids("munich")[0], "munchen-de");
+  assert.equal(ids("MÜNCHEN")[0], "munchen-de");
+  // Exact alias (Roma/Rome) before the "Rome Junction" prefix hit; Romanshorn
+  // never matches "rome".
+  assert.deepEqual(ids("rome"), ["roma-it", "rome-junction"]);
+  // Prefix/exact ranks beat substring-only matches.
+  assert.equal(ids("rom")[0], "roma-it");
+  assert.ok(ids("rom").includes("romanshorn-ch"));
+});

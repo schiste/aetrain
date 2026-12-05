@@ -22,6 +22,34 @@ pub(super) fn adapter_for(adapter_id: &str) -> Option<&'static dyn PipelineAdapt
     }
 }
 
+/// Path of the GTFS archive for a schedule source. NeTEx sources are converted
+/// once into a sibling `<name>.gtfs.zip` cache file (reused while newer than the
+/// raw delivery); GTFS sources are used as fetched.
+fn schedule_gtfs_path(source: &crate::FetchedSource) -> Result<std::path::PathBuf> {
+    if source.definition.kind != SourceKind::Netex {
+        return Ok(source.local_path.clone());
+    }
+    let converted = source.local_path.with_extension("gtfs.zip");
+    let modified = |path: &Path| {
+        std::fs::metadata(path)
+            .and_then(|meta| meta.modified())
+            .ok()
+    };
+    let fresh = matches!(
+        (modified(&converted), modified(&source.local_path)),
+        (Some(out), Some(raw)) if out >= raw
+    );
+    if !fresh {
+        aetrain_netex::convert_to_gtfs_zip(
+            &source.local_path,
+            &converted,
+            &aetrain_netex::ConvertOptions::default(),
+        )
+        .with_context(|| format!("failed to convert NeTEx source {}", source.definition.id))?;
+    }
+    Ok(converted)
+}
+
 impl PipelineAdapter for SncfAdapter {
     fn adapter_id(&self) -> &'static str {
         "sncf_fr"
@@ -141,6 +169,8 @@ impl PipelineAdapter for SncfAdapter {
                 format!("target={}", request.target.id),
             ],
             source_artifacts: Vec::new(),
+            city_id_redirects: None,
+            station_identity: None,
         })
     }
 }
@@ -152,6 +182,7 @@ impl PipelineAdapter for GtfsBasicAdapter {
 
     fn build(&self, request: AdapterBuildRequest<'_>) -> Result<AdapterBuildArtifacts> {
         let gtfs = request.source_by_role_or_kind("schedule", SourceKind::Gtfs)?;
+        let gtfs_path = schedule_gtfs_path(gtfs)?;
         let country_code = gtfs.definition.country_code.clone();
         let rail_geometry_sources = request.sources_by_role("rail_geometry");
         let authority_registry =
@@ -159,7 +190,7 @@ impl PipelineAdapter for GtfsBasicAdapter {
         let output = if rail_geometry_sources.is_empty() {
             build_gtfs_basic_dataset_with_rail_geometry(
                 GtfsBasicBuildInputs {
-                    gtfs_path: &gtfs.local_path,
+                    gtfs_path: &gtfs_path,
                     gtfs_source_id: &gtfs.definition.id,
                     country_code: &country_code,
                     dataset_version: request.dataset_version,
@@ -217,7 +248,7 @@ impl PipelineAdapter for GtfsBasicAdapter {
             };
             build_gtfs_basic_dataset_with_loaded_rail_geometry(
                 GtfsBasicBuildInputs {
-                    gtfs_path: &gtfs.local_path,
+                    gtfs_path: &gtfs_path,
                     gtfs_source_id: &gtfs.definition.id,
                     country_code: &country_code,
                     dataset_version: request.dataset_version,
@@ -310,6 +341,8 @@ impl PipelineAdapter for GtfsBasicAdapter {
                 format!("country_code={country_code}"),
             ],
             source_artifacts: Vec::new(),
+            city_id_redirects: None,
+            station_identity: None,
         })
     }
 }

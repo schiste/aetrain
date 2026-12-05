@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<PublicationDelivery xmlns="http://www.netex.org.uk/netex" xmlns:gml="http://www.opengis.net/gml/3.2" version="1.12:NO-NeTEx-stops:1.4">
+  <dataObjects>
+    <SiteFrame id="NSR:SiteFrame:1" version="1">
+      <stopPlaces>
+        <StopPlace id="NSR:StopPlace:100" version="2">
+          <Name>Oslo S</Name>
+          <Centroid><Location><Longitude>10.7522</Longitude><Latitude>59.9110</Latitude></Location></Centroid>
+          <TransportMode>rail</TransportMode>
+          <StopPlaceType>railStation</StopPlaceType>
+          <quays>
+            <Quay id="NSR:Quay:101" version="1"><Name>Spor 1</Name><PublicCode>1</PublicCode>
+              <Centroid><Location><Longitude>10.7530</Longitude><Latitude>59.9112</Latitude></Location></Centroid></Quay>
+          </quays>
+        </StopPlace>
+        <StopPlace id="NSR:StopPlace:200" version="2">
+          <Name>Bergen stasjon</Name>
+          <ParentSiteRef ref="NSR:StopPlace:201" version="1"/>
+          <Centroid><Location><Longitude>5.3340</Longitude><Latitude>60.3905</Latitude></Location></Centroid>
+          <TransportMode>rail</TransportMode>
+          <quays>
+            <Quay id="NSR:Quay:202" version="1"><Name>Spor 3</Name>
+              <Centroid><Location><Longitude>5.3342</Longitude><Latitude>60.3906</Latitude></Location></Centroid></Quay>
+          </quays>
+        </StopPlace>
+        <StopPlace id="NSR:StopPlace:201" version="2">
+          <Name>Bergen (multimodal)</Name>
+          <Centroid><Location><Longitude>5.3330</Longitude><Latitude>60.3900</Latitude></Location></Centroid>
+        </StopPlace>
+        <StopPlace id="NSR:StopPlace:300" version="1">
+          <Name>Kai Ferry</Name>
+          <Centroid><Location><Longitude>5.30</Longitude><Latitude>60.40</Latitude></Location></Centroid>
+          <quays><Quay id="NSR:Quay:301" version="1"><Name>Kai</Name></Quay></quays>
+        </StopPlace>
+      </stopPlaces>
+    </SiteFrame>
+  </dataObjects>
+</PublicationDelivery>

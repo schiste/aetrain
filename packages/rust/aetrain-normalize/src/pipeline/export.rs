@@ -5,6 +5,7 @@ pub(super) struct ExportPipelineTargetRequest<'a> {
     pub(super) manifest_dir: &'a Path,
     pub(super) target: &'a TargetDefinition,
     pub(super) artifacts: &'a AdapterBuildArtifacts,
+    pub(super) edge_enrichment: &'a EdgeEnrichmentArtifacts,
     pub(super) sources: &'a [&'a FetchedSource],
     pub(super) output_root: &'a Path,
     pub(super) dataset_version: &'a str,
@@ -20,6 +21,7 @@ pub(super) fn export_pipeline_target(
         manifest_dir,
         target,
         artifacts,
+        edge_enrichment,
         sources,
         output_root,
         dataset_version,
@@ -74,6 +76,7 @@ pub(super) fn export_pipeline_target(
             registry_overlay.as_ref(),
             &attribution,
         )?;
+        write_edge_enrichment_artifacts(&canonical_dir, edge_enrichment)?;
         Some(canonical_dir)
     } else {
         None
@@ -95,6 +98,12 @@ pub(super) fn export_pipeline_target(
         None
     };
 
+    if let Some(redirects) = &artifacts.city_id_redirects {
+        for dir in [&canonical_dir, &web_dir].into_iter().flatten() {
+            write_city_id_redirects(dir, redirects, dataset_version, generated_at)?;
+        }
+    }
+
     let web_debug_dir = if target.web_debug_export {
         let runtime_dir = target_root.join("runtime").join("web-debug");
         recreate_dir(&runtime_dir)?;
@@ -107,6 +116,10 @@ pub(super) fn export_pipeline_target(
             registry_overlay.as_ref(),
             &attribution,
         )?;
+        if let Some(redirects) = &artifacts.city_id_redirects {
+            write_city_id_redirects(&runtime_dir, redirects, dataset_version, generated_at)?;
+        }
+        write_edge_enrichment_artifacts(&runtime_dir, edge_enrichment)?;
         Some(runtime_dir)
     } else {
         None
@@ -130,6 +143,8 @@ pub(super) fn export_pipeline_target(
         quarantined_promoted_attachment_gap_cities: &artifacts
             .quarantined_promoted_attachment_gap_cities,
         counters: &artifacts.counters,
+        cross_border_gate_mode: target.cross_border_corridor_gate,
+        expected_cross_border_corridors: &target.expected_cross_border_corridors,
         duplicate_count: artifacts.duplicates.candidates.len(),
         authority_registry: authority_registry.as_ref(),
         registry_source_coverage,
@@ -204,6 +219,17 @@ pub(super) fn export_pipeline_target(
         &quality_dir.join("country-quality.json"),
         &quality_report.country_quality,
     )?;
+    write_json(
+        &quality_dir.join("city-data-report.json"),
+        &quality_report.city_data_report,
+    )?;
+    write_json(
+        &quality_dir.join("cross-border-connectivity.json"),
+        &quality_report.cross_border_connectivity,
+    )?;
+    if let Some(station_identity) = &artifacts.station_identity {
+        write_json(&quality_dir.join("station-identity.json"), station_identity)?;
+    }
     write_json(
         &quality_dir.join("registry-match-report.json"),
         &quality_report.registry_match_report,

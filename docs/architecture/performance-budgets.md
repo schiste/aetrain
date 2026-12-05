@@ -35,6 +35,12 @@ All times in milliseconds, all sizes in kilobytes (1024 bytes).
 | Initial WASM gzipped (post Phase 1) | ≤ 250 | ≤ 250 | Vite build report |
 | Eager dataset bytes | ≤ 1500 | ≤ 1500 | `web/data/runtime` cumulative `metric` events |
 
+Eager dataset bytes (KB, gzipped) are meta + `boot.json` + `stations.json`.
+Measured on the 2026-05 production dataset: 1945 KB before the compact boot
+artifact (meta + cities + edges + stations), 823 KB after (raw 20.3 MB to
+4.5 MB), which is inside the 1500 KB budget. Edge geometry is not eager: tiles
+stream by viewport at the LOD for the zoom (see `docs/data-storage.md`).
+
 ### Warm load (with service worker, post Phase 3)
 
 | Metric | desktop-baseline | mobile-baseline |
@@ -76,6 +82,19 @@ The fixture used to measure interaction metrics is a deterministic scripted
 session: load with `?source=production`, search for `Lyon`, add it to the
 trip, search for `Madrid`, add it, pan once, zoom in twice, reload from the
 hash. Every metric is sampled across that session.
+
+## Boot payload note: itinerary fields
+
+The itinerary edge fields (`night`, `direct`, `change_count_estimate`,
+`service_class`) add roughly 10-25 bytes per edge to `edges.json`
+(about 26.7k edges today, so a few hundred KB before compression; `night` and
+`direct` are omitted when empty or unknown). Everything verbose (frequency,
+first/last departure, operators, line table, booking providers) is in
+`edge-details.json` and `booking-providers.json`, which are fetched lazily the
+first time a trip has two stops and never block boot. Keep new per-edge data
+out of `edges.json` unless it is needed to route or to draw the map; add it to
+the side artifact instead. If the compressed `edges.json` grows by more than
+10% in one change, treat it as a budget revision (see below).
 
 ## Revision policy
 

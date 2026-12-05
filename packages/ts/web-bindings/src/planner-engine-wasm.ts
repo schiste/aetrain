@@ -22,6 +22,8 @@ export interface PlannerNodeInput {
   country: string;
   population: number;
   interest: number;
+  /** Searchable alternative names (exonyms etc.); never shown as the name. */
+  aliases?: readonly string[];
 }
 
 export interface PlannerEdgeInput {
@@ -30,12 +32,24 @@ export interface PlannerEdgeInput {
   /** Canonical city id. */
   to: string;
   minutes: number;
+  /**
+   * Changes embedded in riding this edge (`change_count_estimate`; unknown is
+   * sent as 0 or omitted). Only affects routing when a transfer penalty is set.
+   */
+  changes?: number;
 }
 
 export interface PlannerRouteResult {
+  /** Travel minutes along the path (no transfer penalty included). */
   time: number;
   /** Canonical city ids, origin to destination inclusive. */
   path: string[];
+  /** Optimised cost: `time + transferPenalty * changes` (== `time` at penalty 0). */
+  cost?: number;
+  /** Total changes along the path. */
+  changes?: number;
+  /** Changes of each edge of the path (`path.length - 1` entries). */
+  legChanges?: number[];
 }
 
 export interface PlannerSuggestion {
@@ -50,8 +64,10 @@ export interface WasmPlannerEngine {
   edgeCount(): number;
   /** Edges dropped at build time, as `[fromId, toId]` pairs. */
   invalidEdges(): [string, string][];
+  /** Minutes added to the cost per change; 0 (default) keeps minutes-only routing. */
+  setTransferPenalty(penaltyMin: number): void;
   shortestPath(from: string, to: string): PlannerRouteResult | null;
-  /** Distances keyed by canonical city id. */
+  /** Distances (optimised cost) keyed by canonical city id. */
   shortestPathAll(from: string): Record<string, number>;
   findInterestingStops(
     trip: readonly string[],
@@ -105,6 +121,7 @@ export async function createWasmPlannerEngine(
     cityCount: () => graph.cityCount(),
     edgeCount: () => graph.edgeCount(),
     invalidEdges: () => graph.invalidEdges() as [string, string][],
+    setTransferPenalty: (penaltyMin: number) => graph.setTransferPenalty(penaltyMin),
     shortestPath: (from: string, to: string) =>
       graph.shortestPath(from, to) as PlannerRouteResult | null,
     shortestPathAll: (from: string) =>

@@ -15,7 +15,7 @@ notes = "Official SNCF Stage 1 target with rail-geometry fallback. Included here
 [[target]]
 id = "europe-validated"
 adapter = "aggregate_bundle"
-source_ids = []
+source_ids = ["wikidata-settlements"]
 input_target_ids = [
   "sncf-fr",
   "lu-national",
@@ -26,6 +26,10 @@ input_target_ids = [
   "ch-national",
   "es-renfe-mainline",
   "es-renfe-cercanias",
+  "se-national",
+  "ie-national",
+  "fi-national",
+  "no-national",
 ]
 active = true
 canonical_export = true
@@ -38,7 +42,7 @@ notes = "Aggregate Europe target built from the currently validated national rai
 [[target]]
 id = "europe-customer-facing"
 adapter = "aggregate_bundle"
-source_ids = []
+source_ids = ["wikidata-settlements"]
 input_target_ids = [
   "sncf-fr",
   "lu-national",
@@ -151,11 +155,11 @@ notes = "Switzerland GTFS resolved from the public opentransportdata dataset pag
 [[target]]
 id = "no-national"
 adapter = "gtfs_basic"
-source_ids = ["no-entur-gtfs"]
-active = false
+source_ids = ["no-entur-netex"]
+active = true
 canonical_export = true
 web_debug_export = false
-notes = "Inactive after live validation on 2026-05-09: the documented Current_latest-gtfs.zip URL is an official GTFS stop dump, not a national timetable feed."
+notes = "Norway national timetable from Entur's aggregated NeTEx (Nordic profile), converted to GTFS in the cache by aetrain-netex. Validated 2026-12-05. Listed in europe-validated."
 
 [[target]]
 id = "es-renfe-mainline"
@@ -202,6 +206,42 @@ canonical_export = true
 web_debug_export = false
 geometry_authority_registry_path = "geometry-authorities.toml"
 notes = "Spain official Renfe GTFS for Cercanías and Rodalies services. Validated on 2026-05-09 after adding CSV trimming for padded official headers/values. The authority path uses a hotspot-driven composite of regional Geofabrik GeoPackages because Geofabrik does not publish a single country GeoPackage for Spain."
+
+[[target]]
+id = "se-national"
+adapter = "gtfs_basic"
+source_ids = ["se-trafiklab-gtfs"]
+active = true
+canonical_export = true
+web_debug_export = false
+notes = "Sweden national GTFS (GTFS Sweden 3, Trafiklab/Samtrafiken, CC0). Requires a free Trafiklab key in TRAFIKLAB_API_KEY; skipped (with a warning) while the key is absent. Bronze keys allow only 50 static downloads per month."
+
+[[target]]
+id = "ie-national"
+adapter = "gtfs_basic"
+source_ids = ["ie-nta-irish-rail-gtfs"]
+active = true
+canonical_export = true
+web_debug_export = false
+notes = "Ireland: Irish Rail (Iarnrod Eireann) GTFS published by the National Transport Authority on transportforireland.ie under CC BY 4.0. No key is needed for static GTFS (verified 2026-12-05); only the GTFS-Realtime API needs a developer.nationaltransport.ie key."
+
+[[target]]
+id = "fi-national"
+adapter = "gtfs_basic"
+source_ids = ["fi-digitraffic-gtfs"]
+active = true
+canonical_export = true
+web_debug_export = false
+notes = "Finland: official Fintraffic/Digitraffic passenger-train GTFS (VR), CC BY 4.0, no key. No adapter crate is needed because the official static feed exists."
+
+[[target]]
+id = "gb-national"
+adapter = "gtfs_basic"
+source_ids = ["gb-rdm-timetable-cif"]
+active = true
+canonical_export = true
+web_debug_export = false
+notes = "Great Britain: RDG timetable CIF from the Rail Data Marketplace converted to GTFS by aetrain-cif during fetch. Skipped until RDM_TIMETABLE_URL is set. Deliberately not part of europe-validated until a first real conversion has been reviewed."
 
 [[source]]
 id = "sncf-fr-gtfs"
@@ -313,7 +353,8 @@ file_name = "be-sncb-gtfs.zip"
 active = true
 role = "schedule"
 include_service_classes = ["intercity", "regional"]
-notes = "Public NMBS/SNCB static GTFS endpoint indexed by Transitland and linked from Belgian public-data listings. Rail-only route filtering is applied by the pipeline."
+licence_acceptance = { terms_url = "https://www.belgiantrain.be/en/3rd-party-services/mobility-service-providers/public-data", accepted_by_env = "AETRAIN_ACCEPT_BE_SNCB" }
+notes = "NMBS/SNCB static GTFS via the iRail mirror. SNCB publishes this data under a standard licence agreement that every re-user must accept (checked 2026-12-05), so the source is skipped until AETRAIN_ACCEPT_BE_SNCB=1 records that acceptance. Rail-only route filtering is applied by the pipeline."
 
 [[source]]
 id = "nl-ovapi-gtfs"
@@ -346,7 +387,7 @@ kind = "supplementary"
 country_code = "CH"
 adapter = "gtfs_basic"
 role = "rail_geometry"
-url = "https://download.geofabrik.de/europe/switzerland-latest-free.gpkg.zip"
+url = "https://download.geofabrik.de/europe/switzerland/switzerland-latest-free.gpkg.zip"
 file_name = "ch-geofabrik-railways.gpkg.zip"
 active = true
 notes = "Swiss domestic rail-geometry authority source using Geofabrik's country GeoPackage. Activated on 2026-05-15 for the first generic non-French authority onboarding pass."
@@ -357,7 +398,7 @@ kind = "supplementary"
 country_code = "BE"
 adapter = "gtfs_basic"
 role = "rail_geometry"
-url = "https://download.geofabrik.de/europe/belgium-latest-free.gpkg.zip"
+url = "https://download.geofabrik.de/europe/belgium/belgium-latest-free.gpkg.zip"
 file_name = "be-geofabrik-railways.gpkg.zip"
 active = true
 notes = "Belgian domestic rail-geometry authority source using Geofabrik's country GeoPackage."
@@ -368,7 +409,7 @@ kind = "supplementary"
 country_code = "NL"
 adapter = "gtfs_basic"
 role = "rail_geometry"
-url = "https://download.geofabrik.de/europe/netherlands/drenthe-latest-free.gpkg.zip"
+url = "https://download.geofabrik.de/europe/netherlands/drenthe/drenthe-latest-free.gpkg.zip"
 file_name = "nl-geofabrik-drenthe-railways.gpkg.zip"
 active = true
 notes = "Netherlands provincial rail-geometry authority source for Drenthe."
@@ -379,7 +420,7 @@ kind = "supplementary"
 country_code = "NL"
 adapter = "gtfs_basic"
 role = "rail_geometry"
-url = "https://download.geofabrik.de/europe/netherlands/flevoland-latest-free.gpkg.zip"
+url = "https://download.geofabrik.de/europe/netherlands/flevoland/flevoland-latest-free.gpkg.zip"
 file_name = "nl-geofabrik-flevoland-railways.gpkg.zip"
 active = true
 notes = "Netherlands provincial rail-geometry authority source for Flevoland."
@@ -390,7 +431,7 @@ kind = "supplementary"
 country_code = "NL"
 adapter = "gtfs_basic"
 role = "rail_geometry"
-url = "https://download.geofabrik.de/europe/netherlands/friesland-latest-free.gpkg.zip"
+url = "https://download.geofabrik.de/europe/netherlands/friesland/friesland-latest-free.gpkg.zip"
 file_name = "nl-geofabrik-friesland-railways.gpkg.zip"
 active = true
 notes = "Netherlands provincial rail-geometry authority source for Friesland."
@@ -401,7 +442,7 @@ kind = "supplementary"
 country_code = "NL"
 adapter = "gtfs_basic"
 role = "rail_geometry"
-url = "https://download.geofabrik.de/europe/netherlands/gelderland-latest-free.gpkg.zip"
+url = "https://download.geofabrik.de/europe/netherlands/gelderland/gelderland-latest-free.gpkg.zip"
 file_name = "nl-geofabrik-gelderland-railways.gpkg.zip"
 active = true
 notes = "Netherlands provincial rail-geometry authority source for Gelderland."
@@ -412,7 +453,7 @@ kind = "supplementary"
 country_code = "NL"
 adapter = "gtfs_basic"
 role = "rail_geometry"
-url = "https://download.geofabrik.de/europe/netherlands/groningen-latest-free.gpkg.zip"
+url = "https://download.geofabrik.de/europe/netherlands/groningen/groningen-latest-free.gpkg.zip"
 file_name = "nl-geofabrik-groningen-railways.gpkg.zip"
 active = true
 notes = "Netherlands provincial rail-geometry authority source for Groningen."
@@ -423,7 +464,7 @@ kind = "supplementary"
 country_code = "NL"
 adapter = "gtfs_basic"
 role = "rail_geometry"
-url = "https://download.geofabrik.de/europe/netherlands/limburg-latest-free.gpkg.zip"
+url = "https://download.geofabrik.de/europe/netherlands/limburg/limburg-latest-free.gpkg.zip"
 file_name = "nl-geofabrik-limburg-railways.gpkg.zip"
 active = true
 notes = "Netherlands provincial rail-geometry authority source for Limburg."
@@ -434,7 +475,7 @@ kind = "supplementary"
 country_code = "NL"
 adapter = "gtfs_basic"
 role = "rail_geometry"
-url = "https://download.geofabrik.de/europe/netherlands/noord-brabant-latest-free.gpkg.zip"
+url = "https://download.geofabrik.de/europe/netherlands/noord-brabant/noord-brabant-latest-free.gpkg.zip"
 file_name = "nl-geofabrik-noord-brabant-railways.gpkg.zip"
 active = true
 notes = "Netherlands provincial rail-geometry authority source for Noord-Brabant."
@@ -445,7 +486,7 @@ kind = "supplementary"
 country_code = "NL"
 adapter = "gtfs_basic"
 role = "rail_geometry"
-url = "https://download.geofabrik.de/europe/netherlands/noord-holland-latest-free.gpkg.zip"
+url = "https://download.geofabrik.de/europe/netherlands/noord-holland/noord-holland-latest-free.gpkg.zip"
 file_name = "nl-geofabrik-noord-holland-railways.gpkg.zip"
 active = true
 notes = "Netherlands provincial rail-geometry authority source for Noord-Holland."
@@ -456,7 +497,7 @@ kind = "supplementary"
 country_code = "NL"
 adapter = "gtfs_basic"
 role = "rail_geometry"
-url = "https://download.geofabrik.de/europe/netherlands/overijssel-latest-free.gpkg.zip"
+url = "https://download.geofabrik.de/europe/netherlands/overijssel/overijssel-latest-free.gpkg.zip"
 file_name = "nl-geofabrik-overijssel-railways.gpkg.zip"
 active = true
 notes = "Netherlands provincial rail-geometry authority source for Overijssel."
@@ -467,7 +508,7 @@ kind = "supplementary"
 country_code = "NL"
 adapter = "gtfs_basic"
 role = "rail_geometry"
-url = "https://download.geofabrik.de/europe/netherlands/utrecht-latest-free.gpkg.zip"
+url = "https://download.geofabrik.de/europe/netherlands/utrecht/utrecht-latest-free.gpkg.zip"
 file_name = "nl-geofabrik-utrecht-railways.gpkg.zip"
 active = true
 notes = "Netherlands provincial rail-geometry authority source for Utrecht."
@@ -478,7 +519,7 @@ kind = "supplementary"
 country_code = "NL"
 adapter = "gtfs_basic"
 role = "rail_geometry"
-url = "https://download.geofabrik.de/europe/netherlands/zeeland-latest-free.gpkg.zip"
+url = "https://download.geofabrik.de/europe/netherlands/zeeland/zeeland-latest-free.gpkg.zip"
 file_name = "nl-geofabrik-zeeland-railways.gpkg.zip"
 active = true
 notes = "Netherlands provincial rail-geometry authority source for Zeeland."
@@ -489,7 +530,7 @@ kind = "supplementary"
 country_code = "NL"
 adapter = "gtfs_basic"
 role = "rail_geometry"
-url = "https://download.geofabrik.de/europe/netherlands/zuid-holland-latest-free.gpkg.zip"
+url = "https://download.geofabrik.de/europe/netherlands/zuid-holland/zuid-holland-latest-free.gpkg.zip"
 file_name = "nl-geofabrik-zuid-holland-railways.gpkg.zip"
 active = true
 notes = "Netherlands provincial rail-geometry authority source for Zuid-Holland."
@@ -500,7 +541,7 @@ kind = "supplementary"
 country_code = "ES"
 adapter = "gtfs_basic"
 role = "rail_geometry"
-url = "https://download.geofabrik.de/europe/spain/andalucia-latest-free.gpkg.zip"
+url = "https://download.geofabrik.de/europe/spain/andalucia/andalucia-latest-free.gpkg.zip"
 file_name = "es-geofabrik-andalucia-railways.gpkg.zip"
 active = true
 notes = "Spain regional rail-geometry authority source for Andalucia."
@@ -511,7 +552,7 @@ kind = "supplementary"
 country_code = "ES"
 adapter = "gtfs_basic"
 role = "rail_geometry"
-url = "https://download.geofabrik.de/europe/spain/aragon-latest-free.gpkg.zip"
+url = "https://download.geofabrik.de/europe/spain/aragon/aragon-latest-free.gpkg.zip"
 file_name = "es-geofabrik-aragon-railways.gpkg.zip"
 active = true
 notes = "Spain regional rail-geometry authority source for Aragon."
@@ -522,7 +563,7 @@ kind = "supplementary"
 country_code = "ES"
 adapter = "gtfs_basic"
 role = "rail_geometry"
-url = "https://download.geofabrik.de/europe/spain/asturias-latest-free.gpkg.zip"
+url = "https://download.geofabrik.de/europe/spain/asturias/asturias-latest-free.gpkg.zip"
 file_name = "es-geofabrik-asturias-railways.gpkg.zip"
 active = true
 notes = "Spain regional rail-geometry authority source for Asturias."
@@ -533,7 +574,7 @@ kind = "supplementary"
 country_code = "ES"
 adapter = "gtfs_basic"
 role = "rail_geometry"
-url = "https://download.geofabrik.de/europe/spain/cantabria-latest-free.gpkg.zip"
+url = "https://download.geofabrik.de/europe/spain/cantabria/cantabria-latest-free.gpkg.zip"
 file_name = "es-geofabrik-cantabria-railways.gpkg.zip"
 active = true
 notes = "Spain regional rail-geometry authority source for Cantabria."
@@ -544,7 +585,7 @@ kind = "supplementary"
 country_code = "ES"
 adapter = "gtfs_basic"
 role = "rail_geometry"
-url = "https://download.geofabrik.de/europe/spain/castilla-la-mancha-latest-free.gpkg.zip"
+url = "https://download.geofabrik.de/europe/spain/castilla-la-mancha/castilla-la-mancha-latest-free.gpkg.zip"
 file_name = "es-geofabrik-castilla-la-mancha-railways.gpkg.zip"
 active = true
 notes = "Spain regional rail-geometry authority source for Castilla-La Mancha."
@@ -555,7 +596,7 @@ kind = "supplementary"
 country_code = "ES"
 adapter = "gtfs_basic"
 role = "rail_geometry"
-url = "https://download.geofabrik.de/europe/spain/castilla-y-leon-latest-free.gpkg.zip"
+url = "https://download.geofabrik.de/europe/spain/castilla-y-leon/castilla-y-leon-latest-free.gpkg.zip"
 file_name = "es-geofabrik-castilla-y-leon-railways.gpkg.zip"
 active = true
 notes = "Spain regional rail-geometry authority source for Castilla y Leon."
@@ -566,7 +607,7 @@ kind = "supplementary"
 country_code = "ES"
 adapter = "gtfs_basic"
 role = "rail_geometry"
-url = "https://download.geofabrik.de/europe/spain/cataluna-latest-free.gpkg.zip"
+url = "https://download.geofabrik.de/europe/spain/cataluna/cataluna-latest-free.gpkg.zip"
 file_name = "es-geofabrik-cataluna-railways.gpkg.zip"
 active = true
 notes = "Spain regional rail-geometry authority source for Catalunya."
@@ -577,7 +618,7 @@ kind = "supplementary"
 country_code = "ES"
 adapter = "gtfs_basic"
 role = "rail_geometry"
-url = "https://download.geofabrik.de/europe/spain/galicia-latest-free.gpkg.zip"
+url = "https://download.geofabrik.de/europe/spain/galicia/galicia-latest-free.gpkg.zip"
 file_name = "es-geofabrik-galicia-railways.gpkg.zip"
 active = true
 notes = "Spain regional rail-geometry authority source for Galicia."
@@ -588,7 +629,7 @@ kind = "supplementary"
 country_code = "ES"
 adapter = "gtfs_basic"
 role = "rail_geometry"
-url = "https://download.geofabrik.de/europe/spain/madrid-latest-free.gpkg.zip"
+url = "https://download.geofabrik.de/europe/spain/madrid/madrid-latest-free.gpkg.zip"
 file_name = "es-geofabrik-madrid-railways.gpkg.zip"
 active = true
 notes = "Spain regional rail-geometry authority source for Madrid."
@@ -599,7 +640,7 @@ kind = "supplementary"
 country_code = "ES"
 adapter = "gtfs_basic"
 role = "rail_geometry"
-url = "https://download.geofabrik.de/europe/spain/pais-vasco-latest-free.gpkg.zip"
+url = "https://download.geofabrik.de/europe/spain/pais-vasco/pais-vasco-latest-free.gpkg.zip"
 file_name = "es-geofabrik-pais-vasco-railways.gpkg.zip"
 active = true
 notes = "Spain regional rail-geometry authority source for Pais Vasco."
@@ -610,22 +651,25 @@ kind = "supplementary"
 country_code = "ES"
 adapter = "gtfs_basic"
 role = "rail_geometry"
-url = "https://download.geofabrik.de/europe/spain/valencia-latest-free.gpkg.zip"
+url = "https://download.geofabrik.de/europe/spain/valencia/valencia-latest-free.gpkg.zip"
 file_name = "es-geofabrik-valencia-railways.gpkg.zip"
 active = true
 notes = "Spain regional rail-geometry authority source for Valencia."
 
 [[source]]
-id = "no-entur-gtfs"
-kind = "gtfs"
+id = "no-entur-netex"
+kind = "netex"
 country_code = "NO"
 adapter = "gtfs_basic"
-url = "https://storage.googleapis.com/marduk-production/tiamat/Current_latest-gtfs.zip"
-file_name = "no-entur-gtfs.zip"
-active = false
+url = "https://storage.googleapis.com/marduk-production/outbound/netex/rb_norway-aggregated-netex.zip"
+file_name = "rb_norway-aggregated-netex.zip"
+active = true
 role = "schedule"
 include_service_classes = ["intercity", "regional", "ferry"]
-notes = "Inactive after live validation on 2026-05-09: this official Entur URL contains stop data only and does not include timetable tables such as routes.txt or stop_times.txt."
+provider = "Entur AS (Norwegian National Access Point)"
+licence = "NLOD (Norwegian Licence for Open Government Data)"
+access_note = "none"
+notes = "Official Entur aggregated national NeTEx (Nordic profile), ~319 MB zip / ~5.8 GB XML, re-exported nightly. Page: https://developer.entur.org/stops-and-timetable-data. Rail is filtered by TransportMode in aetrain-netex."
 
 [[source]]
 id = "es-renfe-mainline-gtfs"
@@ -650,3 +694,300 @@ active = true
 role = "schedule"
 include_service_classes = ["regional"]
 notes = "Official Renfe GTFS feed for Cercanías and Rodalies services."
+
+# --- NeTEx / GTFS candidates researched 2026-12-05 (see docs/europe-rail-data-onboarding.md) ---
+
+[[source]]
+id = "cz-cisjr-netex-gvd"
+kind = "netex"
+country_code = "CZ"
+adapter = "gtfs_basic"
+url = "https://portal.cisjr.cz/pub/netex/NeTEx_GVD2026.zip"
+file_name = "cz-cisjr-netex-gvd.zip"
+active = false
+role = "schedule"
+provider = "CIS JR (Czech national timetable information system)"
+licence = "not stated on the portal (check CIS JR terms before activation)"
+access_note = "none"
+notes = "Inactive: 63.8 MB zip of 13,252 per-train EPIP NeTEx files. Validated 2026-12-05 that every StopPlace is published WITHOUT coordinates (<Location /> / no Centroid), so no stop resolves and aetrain-netex finds zero trips. Needs an external SR70 station gazetteer (Spravni zeleznic open data / OSM) to supply coordinates. Ids such as ServiceJourneyPattern:1 and DayType:1 are also reused per file, so a per-document scope mode is required as well. UPDATE 2026-12-05 follow-up: aetrain-netex now auto-detects reused ids (per-document scoping) and accepts an optional gazetteer CSV (--gazetteer, code|id,name,lat,lon; StopPlace ids CZ<5-digit SR70 code without check digit>). Candidate coordinate source: OpenStreetMap railway=station|halt nodes carry ref = 6-digit SR70 code (source:ref=SR70); drop the last (check) digit to match the CIS JR id. OSM is ODbL (attribution + share-alike on the derived database). Spravni zeleznic publishes the SR70 list only as an XLS without a stable URL or licence, so it is NOT used. The Overpass endpoints were at capacity during the follow-up, so no gazetteer was built or verified; the source stays inactive until a gazetteer is generated, its coverage checked and the ODbL obligations accepted."
+
+[[target]]
+id = "it-trenord"
+adapter = "gtfs_basic"
+source_ids = ["it-trenord-gtfs"]
+active = false
+canonical_export = true
+web_debug_export = false
+notes = "Inactive pending licence/scope review; see source it-trenord-gtfs."
+
+[[source]]
+id = "it-trenord-gtfs"
+kind = "gtfs"
+country_code = "IT"
+adapter = "gtfs_basic"
+url = "https://www.dati.lombardia.it/download/3z4k-mxz9/application%2Fzip"
+file_name = "it-trenord-gtfs.zip"
+active = false
+role = "schedule"
+include_service_classes = ["intercity", "regional"]
+provider = "Trenord via Open Data Regione Lombardia"
+licence = "not stated in the page or catalog; confirm (Regione Lombardia open data is usually IODL 2.0 / CC-BY) before activation"
+access_note = "none"
+notes = "Regional (Lombardy) Trenord rail only, not national. Validated 2026-12-05: 1.66 MB, 302 redirect to the download; gtfs_basic ingest gave 494 stations, 6,745 trips, service dates 2026-07-26..2026-12-12. Italy has no open national rail feed: the Italian NAP serves NeTEx (Italian profile) only through authenticated RAP APIs; Trenitalia/RFI/Italo are not published openly."
+
+[[target]]
+id = "pt-cp"
+adapter = "gtfs_basic"
+source_ids = ["pt-cp-gtfs"]
+active = false
+canonical_export = true
+web_debug_export = false
+notes = "Inactive pending licence/scope review; see source pt-cp-gtfs."
+
+[[source]]
+id = "pt-cp-gtfs"
+kind = "gtfs"
+country_code = "PT"
+adapter = "gtfs_basic"
+url = "https://publico.cp.pt/gtfs/gtfs.zip"
+file_name = "pt-cp-gtfs.zip"
+active = false
+role = "schedule"
+include_service_classes = ["intercity", "regional"]
+provider = "CP - Comboios de Portugal"
+licence = "not stated; no licence found on publico.cp.pt or the Mobility Database entry (mdb-2057)"
+access_note = "none"
+notes = "Official CP GTFS, 0.5 MB, refreshed daily. Validated 2026-12-05: 457 stations, 3,174 trips, service dates 2025-12-14..2027-12-11."
+
+[[target]]
+id = "hr-hzpp"
+adapter = "gtfs_basic"
+source_ids = ["hr-hzpp-gtfs"]
+active = false
+canonical_export = true
+web_debug_export = false
+notes = "Inactive pending licence/scope review; see source hr-hzpp-gtfs."
+
+[[source]]
+id = "hr-hzpp-gtfs"
+kind = "gtfs"
+country_code = "HR"
+adapter = "gtfs_basic"
+url = "https://www.hzpp.hr/GTFS_files.zip"
+file_name = "hr-hzpp-gtfs.zip"
+active = false
+role = "schedule"
+include_service_classes = ["intercity", "regional"]
+provider = "HZ Putnicki prijevoz (HZPP)"
+licence = "not stated"
+access_note = "none"
+notes = "Official HZPP GTFS, 2.8 MB. Validated 2026-12-05: 453 stations, 43,259 trips. Ingestion reports no service dates because the feed uses calendar.txt only and normalize reads calendar_dates.txt only; fix before activation."
+
+[[target]]
+id = "lv-vivi"
+adapter = "gtfs_basic"
+source_ids = ["lv-vivi-gtfs"]
+active = false
+canonical_export = true
+web_debug_export = false
+notes = "Inactive pending licence/scope review; see source lv-vivi-gtfs."
+
+[[source]]
+id = "lv-vivi-gtfs"
+kind = "gtfs"
+country_code = "LV"
+adapter = "gtfs_basic"
+url = "https://vivi.lv/uploads/GTFS.zip"
+file_name = "lv-vivi-gtfs.zip"
+active = false
+role = "schedule"
+include_service_classes = ["intercity", "regional"]
+provider = "Pasazieru vilciens (ViVi)"
+licence = "published via data.gov.lv; licence page not opened"
+access_note = "none"
+notes = "Official ViVi GTFS, 1.6 MB, updated nightly. Validated 2026-12-05: 138 stations, 350 trips, service dates 2026-12-05..2026-12-12 (short horizon)."
+
+[[target]]
+id = "ee-elron"
+adapter = "gtfs_basic"
+source_ids = ["ee-elron-gtfs"]
+active = false
+canonical_export = true
+web_debug_export = false
+notes = "Inactive pending licence/scope review; see source ee-elron-gtfs."
+
+[[source]]
+id = "ee-elron-gtfs"
+kind = "gtfs"
+country_code = "EE"
+adapter = "gtfs_basic"
+url = "https://eu-gtfs.remix.com/elron.zip"
+file_name = "ee-elron-gtfs.zip"
+active = false
+role = "schedule"
+include_service_classes = ["intercity", "regional"]
+provider = "Elron (hosted by Remix)"
+licence = "not stated"
+access_note = "none"
+notes = "Elron GTFS on Remix, 1.3 MB; replaces the dead peatus.ee URL. Validated 2026-12-05: 243 stations, 1,955 trips, but ingestion sees only 3 service dates because the feed relies on calendar.txt; fix before activation."
+
+[[target]]
+id = "pl-polish-trains"
+adapter = "gtfs_basic"
+source_ids = ["pl-polish-trains-gtfs"]
+active = false
+canonical_export = true
+web_debug_export = false
+notes = "Inactive pending licence/scope review; see source pl-polish-trains-gtfs."
+
+[[source]]
+id = "pl-polish-trains-gtfs"
+kind = "gtfs"
+country_code = "PL"
+adapter = "gtfs_basic"
+url = "https://mkuran.pl/gtfs/polish_trains.zip"
+file_name = "pl-polish-trains-gtfs.zip"
+active = false
+role = "schedule"
+include_service_classes = ["intercity", "regional"]
+provider = "Mikolaj Kuranowski GTFS built from PKP PLK and Koleje Mazowieckie data"
+licence = "PKP PLK / Koleje Mazowieckie public-sector data terms (Polish), per https://mkuran.pl/gtfs"
+access_note = "none"
+notes = "Unofficial (community-built) national aggregate of Polish operators, 35.7 MB, daily. Validated 2026-12-05: 3,110 stations, 26,709 trips, service dates 2026-12-02..2027-01-03. Not an official source; inactive until licence terms are reviewed."
+
+[[target]]
+id = "dk-rejseplanen"
+adapter = "gtfs_basic"
+source_ids = ["dk-rejseplanen-gtfs"]
+active = false
+canonical_export = true
+web_debug_export = false
+notes = "Inactive pending licence/scope review; see source dk-rejseplanen-gtfs."
+
+[[source]]
+id = "dk-rejseplanen-gtfs"
+kind = "gtfs"
+country_code = "DK"
+adapter = "gtfs_basic"
+url = "https://www.rejseplanen.info/labs/GTFS.zip"
+file_name = "dk-rejseplanen-gtfs.zip"
+active = false
+role = "schedule"
+include_service_classes = ["intercity", "regional"]
+provider = "Rejseplanen A/S (Labs)"
+licence = "conflicting (CC BY 4.0 per Transitland, CC BY-ND in older Labs terms); confirm"
+access_note = "registration on Rejseplanen Labs is the documented route; URL answered without credentials on 2026-12-05"
+notes = "Denmark-wide GTFS, 53.4 MB, Last-Modified 2026-11-30."
+
+[[target]]
+id = "ro-railway"
+adapter = "gtfs_basic"
+source_ids = ["ro-railway-gtfs"]
+active = false
+canonical_export = true
+web_debug_export = false
+notes = "Inactive pending licence/scope review; see source ro-railway-gtfs."
+
+[[source]]
+id = "ro-railway-gtfs"
+kind = "gtfs"
+country_code = "RO"
+adapter = "gtfs_basic"
+url = "https://jbb.ghsq.de/gtfs/ro-railway.gtfs.zip"
+file_name = "ro-railway-gtfs.zip"
+active = false
+role = "schedule"
+include_service_classes = ["intercity", "regional"]
+provider = "Community conversion of Informatica Feroviara open data (data.gov.ro)"
+licence = "OGL-Romania (data.gov.ro) for the source data"
+access_note = "none"
+notes = "Unofficial third-party conversion, 28 MB, nightly. No official Romanian GTFS or NeTEx found."
+
+
+[[target]]
+id = "cz-national"
+adapter = "gtfs_basic"
+source_ids = ["cz-cisjr-netex-gvd"]
+active = false
+canonical_export = true
+web_debug_export = false
+notes = "Inactive: CIS JR NeTEx has no stop coordinates; see source cz-cisjr-netex-gvd."
+
+[[source]]
+id = "wikidata-settlements"
+provider = "Wikidata contributors"
+licence = "CC0 1.0"
+kind = "supplementary"
+country_code = "ZZ"
+adapter = "wikidata_sparql"
+role = "city_enrichment"
+url = "https://query.wikidata.org/sparql"
+file_name = "wikidata-settlements.json"
+active = true
+sparql_country_codes = [
+  "AD", "AL", "AT", "BA", "BE", "BG", "BY", "CH", "CY", "CZ", "DE", "DK", "EE", "ES", "FI",
+  "FR", "GB", "GR", "HR", "HU", "IE", "IS", "IT", "LI", "LT", "LU", "LV", "MC", "MD", "ME",
+  "MK", "MT", "NL", "NO", "PL", "PT", "RO", "RS", "SE", "SI", "SK", "SM", "TR", "UA", "XK",
+]
+notes = "Wikidata (CC0) snapshot of European settlements that contain a railway station: QID, labels/aliases in 15 languages plus native names, latest population (P1082), coordinates, sitelink count. Fetched from the SPARQL endpoint per country (paged, rate limited) and cached like any other source; refresh only with --force. Pin its sha256 after refreshing so --locked builds are reproducible (see data/manifests/README.md)."
+[[source]]
+id = "se-trafiklab-gtfs"
+provider = "Trafiklab / Samtrafiken (Sweden)"
+licence = "CC0 1.0"
+kind = "gtfs"
+country_code = "SE"
+adapter = "gtfs_basic"
+role = "schedule"
+url = "https://opendata.samtrafiken.se/gtfs-sweden/sweden.zip"
+file_name = "se-trafiklab-gtfs.zip"
+active = true
+auth = { kind = "query", param = "key", env = "TRAFIKLAB_API_KEY" }
+probe = false
+refresh_after_hours = 168
+include_service_classes = ["intercity", "regional"]
+notes = "Trafiklab GTFS Sweden 3 static feed (CC0). Key is a query parameter named key; it is attached to requests only and never stored in the lock file or source state. No HEAD probe is sent (Bronze keys allow only 50 static downloads a month); the cached copy is refreshed after 7 days or with --force."
+
+[[source]]
+id = "ie-nta-irish-rail-gtfs"
+provider = "National Transport Authority (Ireland)"
+licence = "CC BY 4.0"
+kind = "gtfs"
+country_code = "IE"
+adapter = "gtfs_basic"
+role = "schedule"
+url = "https://www.transportforireland.ie/transitData/Data/GTFS_Irish_Rail.zip"
+file_name = "ie-nta-irish-rail-gtfs.zip"
+active = true
+include_service_classes = ["intercity", "regional"]
+notes = "NTA per-operator GTFS for Irish Rail (CC BY 4.0, attribution: National Transport Authority). Rail-only; agency timezone is declared Europe/London in the feed but is the same offset as Europe/Dublin."
+
+[[source]]
+id = "fi-digitraffic-gtfs"
+provider = "Fintraffic / digitraffic.fi (Finland)"
+licence = "CC BY 4.0"
+kind = "gtfs"
+country_code = "FI"
+adapter = "gtfs_basic"
+role = "schedule"
+url = "https://rata.digitraffic.fi/api/v1/trains/gtfs-passenger-stops.zip"
+file_name = "fi-digitraffic-gtfs.zip"
+active = true
+include_service_classes = ["intercity", "regional"]
+request_headers = { "Accept-Encoding" = "gzip", "Digitraffic-User" = "aetrain-pipeline" }
+notes = "Fintraffic Digitraffic passenger-train GTFS without pass-by stops (CC BY 4.0, attribution: Traffic data source Fintraffic / digitraffic.fi). The CloudFront front end answers 406 to GET requests that lack Accept-Encoding: gzip, hence the static header; the ZIP itself is not content-encoded."
+
+[[source]]
+id = "gb-rdm-timetable-cif"
+provider = "Rail Delivery Group (Rail Data Marketplace) and DfT NaPTAN"
+licence = "RDM timetable terms; NaPTAN OGL v3.0"
+kind = "gtfs"
+country_code = "GB"
+adapter = "gtfs_basic"
+role = "schedule"
+url = "https://raildata.org.uk/"
+url_env = "RDM_TIMETABLE_URL"
+file_name = "gb-rdm-timetable-cif.zip"
+active = true
+include_service_classes = ["intercity", "regional"]
+converter = { kind = "cif_gtfs", stations_url = "https://naptan.api.dft.gov.uk/v1/access-nodes?dataFormat=csv&atcoAreaCodes=910" }
+notes = "RDG 'Timetable - Full Refresh - Weekly' CIF zip (MCA + MSN) from the Rail Data Marketplace. RDM file products have no stable pull API: download the zip from the product Data files tab (or let RDM push it to your own bucket/SFTP) and point RDM_TIMETABLE_URL at it (file:///abs/path.zip, or an HTTPS/presigned URL). The url field is a placeholder. Station coordinates come from NaPTAN rail access areas (OGL v3.0)."

@@ -103,6 +103,12 @@ aetrain/
 The detailed folder intent is documented in the per-directory `README.md`
 files throughout the repo.
 
+## Data refresh
+
+A scheduled GitHub Actions workflow rebuilds the Europe dataset weekly, checks
+quality gates, and publishes it to R2; see [docs/data-refresh.md](./docs/data-refresh.md)
+for secrets, runner requirements, dry runs and rollback.
+
 ## Data sources and licences
 
 The dataset is built from public sources (GTFS feeds, registry and Wikidata

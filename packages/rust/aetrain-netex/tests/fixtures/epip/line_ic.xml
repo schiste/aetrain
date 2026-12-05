@@ -1,0 +1,92 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<PublicationDelivery xmlns="http://www.netex.org.uk/netex" version="1.1">
+  <dataObjects>
+    <CompositeFrame id="EP:CompositeFrame:line" version="1">
+      <frames>
+        <ServiceFrame id="EP:ServiceFrame:1" version="1">
+          <lines>
+            <Line id="EP:Line:IC1" version="1"><Name>Alpha - Gamma Express</Name><TransportMode>rail</TransportMode>
+              <TransportSubmode><RailSubmode>highSpeedRail</RailSubmode></TransportSubmode>
+              <PublicCode>IC1</PublicCode><OperatorRef ref="EP:Operator:RAIL" version="1"/></Line>
+            <Line id="EP:Line:BUS7" version="1"><Name>Bus 7</Name><TransportMode>bus</TransportMode>
+              <OperatorRef ref="EP:Operator:BUS" version="1"/></Line>
+          </lines>
+          <routes>
+            <Route id="EP:Route:IC1" version="1"><LineRef ref="EP:Line:IC1" version="1"/></Route>
+            <Route id="EP:Route:BUS7" version="1"><LineRef ref="EP:Line:BUS7" version="1"/></Route>
+          </routes>
+          <destinationDisplays>
+            <DestinationDisplay id="EP:DD:gamma" version="1"><FrontText>Gamma Terminus</FrontText></DestinationDisplay>
+          </destinationDisplays>
+          <scheduledStopPoints>
+            <ScheduledStopPoint id="EP:SSP:A" version="1"><Name>Alpha</Name></ScheduledStopPoint>
+            <ScheduledStopPoint id="EP:SSP:B" version="1"><Name>Beta</Name></ScheduledStopPoint>
+            <ScheduledStopPoint id="EP:SSP:C" version="1"><Name>Gamma</Name></ScheduledStopPoint>
+            <ScheduledStopPoint id="EP:SSP:BUS" version="1"><Name>Bus</Name></ScheduledStopPoint>
+          </scheduledStopPoints>
+          <stopAssignments>
+            <PassengerStopAssignment id="EP:PSA:A" order="1" version="1"><ScheduledStopPointRef ref="EP:SSP:A"/><StopPlaceRef ref="EP:StopPlace:A"/><QuayRef ref="EP:Quay:A2"/></PassengerStopAssignment>
+            <PassengerStopAssignment id="EP:PSA:B" order="1" version="1"><ScheduledStopPointRef ref="EP:SSP:B"/><StopPlaceRef ref="EP:StopPlace:B"/><QuayRef ref="EP:Quay:B1"/></PassengerStopAssignment>
+            <PassengerStopAssignment id="EP:PSA:C" order="1" version="1"><ScheduledStopPointRef ref="EP:SSP:C"/><StopPlaceRef ref="EP:StopPlace:C"/></PassengerStopAssignment>
+            <PassengerStopAssignment id="EP:PSA:BUS" order="1" version="1"><ScheduledStopPointRef ref="EP:SSP:BUS"/><StopPlaceRef ref="EP:StopPlace:BUS"/></PassengerStopAssignment>
+          </stopAssignments>
+          <journeyPatterns>
+            <ServiceJourneyPattern id="EP:JP:IC1" version="1">
+              <RouteRef ref="EP:Route:IC1"/><DestinationDisplayRef ref="EP:DD:gamma"/>
+              <pointsInSequence>
+                <StopPointInJourneyPattern id="EP:SPIJP:IC1:1" order="1" version="1"><ScheduledStopPointRef ref="EP:SSP:A"/></StopPointInJourneyPattern>
+                <StopPointInJourneyPattern id="EP:SPIJP:IC1:2" order="2" version="1"><ScheduledStopPointRef ref="EP:SSP:B"/></StopPointInJourneyPattern>
+                <StopPointInJourneyPattern id="EP:SPIJP:IC1:3" order="3" version="1"><ScheduledStopPointRef ref="EP:SSP:C"/></StopPointInJourneyPattern>
+              </pointsInSequence>
+            </ServiceJourneyPattern>
+            <ServiceJourneyPattern id="EP:JP:BUS7" version="1">
+              <RouteRef ref="EP:Route:BUS7"/>
+              <pointsInSequence>
+                <StopPointInJourneyPattern id="EP:SPIJP:BUS7:1" order="1" version="1"><ScheduledStopPointRef ref="EP:SSP:BUS"/></StopPointInJourneyPattern>
+                <StopPointInJourneyPattern id="EP:SPIJP:BUS7:2" order="2" version="1"><ScheduledStopPointRef ref="EP:SSP:A"/></StopPointInJourneyPattern>
+              </pointsInSequence>
+            </ServiceJourneyPattern>
+          </journeyPatterns>
+        </ServiceFrame>
+        <TimetableFrame id="EP:TimetableFrame:1" version="1">
+          <vehicleJourneys>
+            <ServiceJourney id="EP:SJ:night" version="1">
+              <PublicCode>9001</PublicCode>
+              <dayTypes><DayTypeRef ref="EP:DayType:weekdays"/></dayTypes>
+              <ServiceJourneyPatternRef ref="EP:JP:IC1"/>
+              <passingTimes>
+                <TimetabledPassingTime id="EP:TPT:n1" version="1"><StopPointInJourneyPatternRef ref="EP:SPIJP:IC1:1"/><DepartureTime>23:30:00</DepartureTime></TimetabledPassingTime>
+                <TimetabledPassingTime id="EP:TPT:n2" version="1"><StopPointInJourneyPatternRef ref="EP:SPIJP:IC1:2"/><ArrivalTime>23:55:00</ArrivalTime><DepartureTime>00:05:00</DepartureTime><DepartureDayOffset>1</DepartureDayOffset></TimetabledPassingTime>
+                <TimetabledPassingTime id="EP:TPT:n3" version="1"><StopPointInJourneyPatternRef ref="EP:SPIJP:IC1:3"/><ArrivalTime>00:50:00</ArrivalTime><ArrivalDayOffset>1</ArrivalDayOffset></TimetabledPassingTime>
+              </passingTimes>
+            </ServiceJourney>
+            <ServiceJourney id="EP:SJ:wrap" version="1">
+              <dayTypes><DayTypeRef ref="EP:DayType:sunday"/></dayTypes>
+              <JourneyPatternRef ref="EP:JP:IC1"/>
+              <passingTimes>
+                <TimetabledPassingTime id="EP:TPT:w1" version="1"><StopPointInJourneyPatternRef ref="EP:SPIJP:IC1:1"/><DepartureTime>23:50:00</DepartureTime></TimetabledPassingTime>
+                <TimetabledPassingTime id="EP:TPT:w3" version="1"><StopPointInJourneyPatternRef ref="EP:SPIJP:IC1:3"/><ArrivalTime>00:40:00</ArrivalTime></TimetabledPassingTime>
+              </passingTimes>
+            </ServiceJourney>
+            <ServiceJourney id="EP:SJ:bus" version="1">
+              <dayTypes><DayTypeRef ref="EP:DayType:weekdays"/></dayTypes>
+              <JourneyPatternRef ref="EP:JP:BUS7"/>
+              <passingTimes>
+                <TimetabledPassingTime id="EP:TPT:b1" version="1"><StopPointInJourneyPatternRef ref="EP:SPIJP:BUS7:1"/><DepartureTime>08:00:00</DepartureTime></TimetabledPassingTime>
+                <TimetabledPassingTime id="EP:TPT:b2" version="1"><StopPointInJourneyPatternRef ref="EP:SPIJP:BUS7:2"/><ArrivalTime>08:30:00</ArrivalTime></TimetabledPassingTime>
+              </passingTimes>
+            </ServiceJourney>
+            <ServiceJourney id="EP:SJ:nodays" version="1">
+              <dayTypes><DayTypeRef ref="EP:DayType:orphan"/></dayTypes>
+              <JourneyPatternRef ref="EP:JP:IC1"/>
+              <passingTimes>
+                <TimetabledPassingTime id="EP:TPT:o1" version="1"><StopPointInJourneyPatternRef ref="EP:SPIJP:IC1:1"/><DepartureTime>10:00:00</DepartureTime></TimetabledPassingTime>
+                <TimetabledPassingTime id="EP:TPT:o3" version="1"><StopPointInJourneyPatternRef ref="EP:SPIJP:IC1:3"/><ArrivalTime>11:00:00</ArrivalTime></TimetabledPassingTime>
+              </passingTimes>
+            </ServiceJourney>
+          </vehicleJourneys>
+        </TimetableFrame>
+      </frames>
+    </CompositeFrame>
+  </dataObjects>
+</PublicationDelivery>

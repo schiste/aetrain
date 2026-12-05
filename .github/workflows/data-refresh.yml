@@ -1,0 +1,514 @@
+name: Data refresh
+
+# Weekly rebuild of the Europe dataset from upstream timetable feeds, gated by
+# the quality checks in scripts/check-dataset-gates.mjs, then published to the
+# Cloudflare R2 bucket (scripts/publish-dataset.mjs flips datasets/current.json
+# only after every object verifies from the public URL).
+#
+# Two jobs on purpose: `refresh` fetches, builds and gates with no Cloudflare
+# access and hands the versioned dataset directory over as a short-lived
+# artifact; `publish` is the only job that can see the Cloudflare credentials
+# (environment `data-publish`, restricted to the default branch).
+#
+# Operator guide (secrets, runner sizing, dry runs, rollback): docs/data-refresh.md
+
+on:
+  schedule:
+    # Monday 03:17 UTC. Off the hour on purpose (GitHub delays :00 schedules).
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish to R2 when every gate passes (scheduled runs always publish)"
+        type: boolean
+        default: false
+      force_fetch:
+        description: "Re-download every upstream source (ignore ETag/Last-Modified and the raw cache)"
+        type: boolean
+        default: false
+      open_lock_pr:
+        description: "Open a PR with the refreshed data/manifests/sources.lock.toml (scheduled runs: set repo variable DATA_REFRESH_OPEN_LOCK_PR=true)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# Never overlap two refreshes: they share the R2 pointer and the raw cache.
+concurrency:
+  group: data-refresh
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  MANIFEST: data/manifests/europe.gtfs.sources.toml
+  # Build target. europe-validated is the manifest's default_target_id and the
+  # one that exports the web-debug projection the dataset layout is built from.
+  TARGET: ${{ vars.DATA_REFRESH_TARGET || 'europe-validated' }}
+  # Raw-source cache. Leave DATA_REFRESH_CACHE_DIR unset on GitHub-hosted
+  # runners (the actions/cache steps below persist data/cache). On a
+  # self-hosted runner set it to a persistent absolute directory instead.
+  CACHE_ROOT: ${{ vars.DATA_REFRESH_CACHE_DIR || 'data/cache' }}
+  PUBLISH: ${{ github.event_name == 'schedule' || inputs.publish }}
+  FORCE_FETCH: ${{ inputs.force_fetch || 'false' }}
+  AETRAIN_DATA_PUBLIC_URL: ${{ vars.AETRAIN_DATA_PUBLIC_URL }}
+
+jobs:
+  refresh:
+    name: Fetch, build, gate
+    # A single label: a larger GitHub runner ("ubuntu-latest-8-cores") or a
+    # self-hosted runner label. Default is the standard 4-core / ~14 GB disk /
+    # 16 GB RAM hosted runner (see docs/data-refresh.md for the requirements).
+    runs-on: ${{ vars.DATA_REFRESH_RUNNER || 'ubuntu-latest' }}
+    # Hosted runners hard-stop jobs at 6 h; stay below it so cleanup and the
+    # report upload still run. Raise via DATA_REFRESH_TIMEOUT_MINUTES on a
+    # self-hosted runner.
+    timeout-minutes: ${{ fromJSON(vars.DATA_REFRESH_TIMEOUT_MINUTES || '345') }}
+    outputs:
+      dataset_version: ${{ steps.version.outputs.dataset_version }}
+      lock_changed: ${{ steps.lock.outputs.changed }}
+      previous_version: ${{ steps.previous.outputs.version }}
+      # "true" only when publishing was requested and every gate passed.
+      publish_ready: ${{ steps.bundle.outputs.ready }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      # National feeds (Norway NeTEx alone is 319 MB zipped / 5.8 GB of XML)
+      # plus Geofabrik extracts, the raw cache, the build tree and the cargo
+      # target dir do not fit in the ~14 GB free on a stock hosted runner.
+      # Remove preinstalled toolchains this job never uses (~25 GB total).
+      # Skipped on self-hosted runners: never delete things on a machine we do
+      # not own the image of.
+      - name: Free disk space (hosted runners only)
+        if: runner.environment == 'github-hosted'
+        run: |
+          set -euo pipefail
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          sudo docker image prune --all --force >/dev/null 2>&1 || true
+          df -h /
+
+      - name: Install Rust toolchain from rust-toolchain.toml
+        run: |
+          set -euo pipefail
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+          cargo --version
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+
+      - name: Cache cargo registry and target/
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: data-refresh-cargo-${{ runner.os }}-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: |
+            data-refresh-cargo-${{ runner.os }}-
+
+      # Raw upstream downloads + source-state.json (ETags), i.e. data/cache.
+      # Restore the newest entry for these manifests, else the newest ever, so
+      # unchanged feeds are skipped via conditional requests. A fresh entry is
+      # saved per run (key ends in run_id) because GitHub caches are immutable;
+      # GitHub evicts least-recently-used entries past the 10 GB per-repo limit.
+      # data/manifests/*.toml also covers sources.lock.toml once it is tracked.
+      - name: Restore raw-source cache
+        id: raw-cache
+        if: vars.DATA_REFRESH_CACHE_DIR == '' && inputs.force_fetch != true
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: data/cache
+          key: data-refresh-raw-v1-${{ hashFiles('data/manifests/*.toml') }}-${{ github.run_id }}
+          restore-keys: |
+            data-refresh-raw-v1-${{ hashFiles('data/manifests/*.toml') }}-
+            data-refresh-raw-v1-
+
+      - name: Write .env.pipeline from secrets
+        env:
+          TRAFIKLAB_API_KEY: ${{ secrets.TRAFIKLAB_API_KEY }}
+          RDM_TIMETABLE_URL: ${{ secrets.RDM_TIMETABLE_URL }}
+          AETRAIN_ACCEPT_BE_SNCB: ${{ vars.AETRAIN_ACCEPT_BE_SNCB }}
+        run: |
+          set -euo pipefail
+          umask 077
+          : >.env.pipeline
+          missing=()
+          for name in TRAFIKLAB_API_KEY RDM_TIMETABLE_URL AETRAIN_ACCEPT_BE_SNCB; do
+            value="${!name:-}"
+            if [ -z "$value" ]; then
+              missing+=("$name")
+              continue
+            fi
+            echo "::add-mask::$value"
+            printf '%s=%s\n' "$name" "$value" >>.env.pipeline
+          done
+          # RDM_TIMETABLE_URL feeds gb-national, which is not an input of the
+          # default europe-validated aggregate, so it is optional here.
+          required_missing=()
+          for name in "${missing[@]}"; do
+            [ "$name" = "RDM_TIMETABLE_URL" ] || required_missing+=("$name")
+          done
+          if [ "${#required_missing[@]}" -gt 0 ]; then
+            # A missing credential makes the pipeline silently skip that
+            # country, which would publish a smaller dataset. Refuse when
+            # publishing; warn on dry runs.
+            level=warning
+            [ "$PUBLISH" = "true" ] && level=error
+            echo "::${level}::missing pipeline credentials: ${required_missing[*]}"
+            [ "$level" = "error" ] && exit 1
+          fi
+          echo "credential names written: $(cut -d= -f1 .env.pipeline | tr '\n' ' ')"
+
+      - name: Build the pipeline
+        run: cargo build --release --locked -p aetrain-pipeline
+
+      # Honours sha256 pins in the manifest (a mismatch is a hard error naming
+      # the source) and rewrites data/manifests/sources.lock.toml. Not --locked:
+      # a refresh must be able to move to newer upstream files; review of those
+      # moves happens through the lock-file artifact / PR.
+      - name: Fetch upstream sources
+        timeout-minutes: 150
+        run: |
+          set -euo pipefail
+          args=(fetch --manifest "$MANIFEST" --target "$TARGET" --cache-root "$CACHE_ROOT")
+          [ "$FORCE_FETCH" = "true" ] && args+=(--force)
+          target/release/aetrain-pipeline "${args[@]}"
+          df -h . | tail -n 1
+          du -sh "$CACHE_ROOT" 2>/dev/null || true
+
+      - name: Detect lock-file changes
+        id: lock
+        run: |
+          set -euo pipefail
+          if [ -n "$(git status --porcelain -- data/manifests/sources.lock.toml)" ]; then
+            echo "changed=true" >>"$GITHUB_OUTPUT"
+            mkdir -p lock-out
+            cp data/manifests/sources.lock.toml lock-out/sources.lock.toml
+            echo "sources.lock.toml changed"
+          else
+            echo "changed=false" >>"$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload refreshed sources.lock.toml
+        if: steps.lock.outputs.changed == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: sources-lock
+          path: lock-out/sources.lock.toml
+          retention-days: 30
+
+      # The raw cache is saved even when later steps fail, so a gate failure
+      # does not throw away hours of downloads.
+      - name: Save raw-source cache
+        if: always() && steps.raw-cache.outcome != 'skipped' && steps.lock.outcome == 'success'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: data/cache
+          key: data-refresh-raw-v1-${{ hashFiles('data/manifests/*.toml') }}-${{ github.run_id }}
+
+      # City-id redirects need the ids of the currently published dataset.
+      # Exit 3 = nothing published yet (first publish). Any other failure
+      # aborts: never build without redirects while a dataset is live.
+      - name: Download currently published dataset (for city-id redirects)
+        id: previous
+        run: |
+          set -euo pipefail
+          set +e
+          scripts/fetch-previous-runtime.sh --out previous-runtime | tee previous.out
+          rc=${PIPESTATUS[0]}
+          set -e
+          if [ "$rc" -eq 0 ]; then
+            echo "available=true" >>"$GITHUB_OUTPUT"
+            sed -n 's/^previous_version=//p' previous.out | { read -r v; echo "version=$v" >>"$GITHUB_OUTPUT"; }
+          elif [ "$rc" -eq 3 ]; then
+            echo "::warning::no published dataset yet; building without --previous-runtime"
+            echo "available=false" >>"$GITHUB_OUTPUT"
+          else
+            exit "$rc"
+          fi
+
+      # `run` walks the target closure (national targets, then the aggregate)
+      # and, with --dataset-out, writes the versioned datasets/<version>/ layout
+      # (tiles, LODs, boot artifact, manifest.json, current.json). It re-probes
+      # the sources the previous step just fetched; those are cache hits.
+      - name: Build Europe dataset and layout
+        id: build
+        timeout-minutes: 180
+        env:
+          HAS_PREVIOUS: ${{ steps.previous.outputs.available }}
+        run: |
+          set -euo pipefail
+          args=(run --manifest "$MANIFEST" --target "$TARGET" --cache-root "$CACHE_ROOT"
+                --output-root data/build/stage1 --dataset-out dist-data)
+          [ "$HAS_PREVIOUS" = "true" ] && args+=(--previous-runtime previous-runtime)
+          target/release/aetrain-pipeline "${args[@]}"
+          df -h . | tail -n 1
+
+      - name: Read dataset version
+        id: version
+        run: |
+          set -euo pipefail
+          echo "dataset_version=$(jq -er .dataset_version dist-data/datasets/current.json)" >>"$GITHUB_OUTPUT"
+
+      - name: Test the gate checker
+        run: node --test scripts/check-dataset-gates.test.mjs
+
+      # Hard gates: any failure fails the job and skips the publish step.
+      - name: Evaluate quality gates
+        id: gates
+        env:
+          HAS_PREVIOUS: ${{ steps.previous.outputs.available }}
+        run: |
+          set -euo pipefail
+          mkdir -p refresh-reports
+          args=(--target-root "data/build/stage1/$TARGET" --policy data/manifests/refresh-gates.json
+                --json-out refresh-reports/gates.json --summary-out refresh-reports/gates.md)
+          [ "$HAS_PREVIOUS" = "true" ] && args+=(--previous-runtime previous-runtime)
+          node scripts/check-dataset-gates.mjs "${args[@]}"
+
+      - name: Dry-run publish plan
+        if: env.PUBLISH != 'true'
+        run: node scripts/publish-dataset.mjs --input dist-data --dry-run
+
+      # Hand the dataset to the publish job. Reached only when the gates step
+      # succeeded (a failed gate fails the job before this point), so a
+      # bundle exists only for a dataset that passed. gates.json travels with
+      # it so the publish job can re-check the verdict.
+      - name: Stage publish bundle
+        id: bundle
+        if: env.PUBLISH == 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p publish-bundle
+          cp -R dist-data publish-bundle/dist-data
+          cp refresh-reports/gates.json publish-bundle/gates.json
+          echo "ready=true" >>"$GITHUB_OUTPUT"
+
+      - name: Upload publish bundle
+        if: steps.bundle.outputs.ready == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dataset-publish-bundle
+          path: publish-bundle
+          retention-days: 3
+          if-no-files-found: error
+
+      - name: Collect reports
+        if: always()
+        env:
+          TRAFIKLAB_API_KEY: ${{ secrets.TRAFIKLAB_API_KEY }}
+          RDM_TIMETABLE_URL: ${{ secrets.RDM_TIMETABLE_URL }}
+        run: |
+          set -euo pipefail
+          mkdir -p refresh-reports
+          root="data/build/stage1/$TARGET"
+          [ -d "$root/quality" ] && cp -R "$root/quality" refresh-reports/quality
+          for f in artifact-manifest.json summary.json; do
+            [ -f "$root/$f" ] && cp "$root/$f" refresh-reports/
+          done
+          [ -f data/manifests/sources.lock.toml ] && cp data/manifests/sources.lock.toml refresh-reports/
+          [ -f previous-runtime/current.json ] && cp previous-runtime/current.json refresh-reports/previous-current.json
+          [ -f dist-data/datasets/current.json ] && cp dist-data/datasets/current.json refresh-reports/new-current.json
+          # Artifacts are not secret-masked: make sure no credential leaked in.
+          for value in "$TRAFIKLAB_API_KEY" "$RDM_TIMETABLE_URL"; do
+            if [ -n "$value" ] && grep -rqF -- "$value" refresh-reports; then
+              rm -rf refresh-reports
+              echo "::error::a pipeline credential appeared in the reports; artifact withheld"
+              exit 1
+            fi
+          done
+          true
+
+      - name: Upload quality reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: data-refresh-reports
+          path: refresh-reports
+          retention-days: 30
+          if-no-files-found: ignore
+
+      - name: Job summary
+        if: always()
+        env:
+          DATASET_VERSION: ${{ steps.version.outputs.dataset_version }}
+          PREVIOUS_VERSION: ${{ steps.previous.outputs.version }}
+          GATES_OUTCOME: ${{ steps.gates.outcome }}
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
+          LOCK_CHANGED: ${{ steps.lock.outputs.changed }}
+          ON_DEFAULT_BRANCH: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+        run: |
+          {
+            echo "## Data refresh"
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Target | \`$TARGET\` |"
+            echo "| New dataset version | \`${DATASET_VERSION:-not built}\` |"
+            echo "| Previously published | \`${PREVIOUS_VERSION:-none}\` |"
+            echo "| Build | $BUILD_OUTCOME |"
+            echo "| Quality gates | $GATES_OUTCOME |"
+            if [ "$PUBLISH" != "true" ]; then
+              result="not requested (dry run)"
+            elif [ "$ON_DEFAULT_BRANCH" != "true" ]; then
+              result="skipped (not the default branch)"
+            else
+              result="see the publish job summary"
+            fi
+            echo "| Publish | $result |"
+            echo "| sources.lock.toml changed | ${LOCK_CHANGED:-unknown} |"
+            echo
+            if [ -f refresh-reports/gates.md ]; then
+              cat refresh-reports/gates.md
+            else
+              echo "_No gate report was produced (the job failed before the gate step)._"
+            fi
+          } >>"$GITHUB_STEP_SUMMARY"
+
+      - name: Remove credentials from the workspace
+        if: always()
+        run: rm -f .env.pipeline
+
+  # The only job with Cloudflare credentials. They live in the `data-publish`
+  # environment (not repository secrets); that environment must restrict
+  # deployment branches to the default branch (docs/data-refresh.md), and may
+  # require reviewers. The job also refuses to run off the default branch, so a
+  # workflow_dispatch on another branch never reaches the environment.
+  # It runs only code from the default branch plus the artifact built by the
+  # `refresh` job of this same run, verified against its own manifest hashes.
+  publish:
+    name: Publish to R2
+    needs: refresh
+    if: >-
+      needs.refresh.result == 'success' &&
+      needs.refresh.outputs.publish_ready == 'true' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    environment: data-publish
+    permissions:
+      contents: read
+    env:
+      AETRAIN_DATA_PUBLIC_URL: ${{ vars.AETRAIN_DATA_PUBLIC_URL }}
+      DATASET_VERSION: ${{ needs.refresh.outputs.dataset_version }}
+      PREVIOUS_VERSION: ${{ needs.refresh.outputs.previous_version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+
+      - name: Install wrangler
+        run: npm install --no-save --no-package-lock --no-audit --no-fund wrangler@4
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: dataset-publish-bundle
+          path: publish-bundle
+
+      # No credentials in this step. publish-dataset.mjs --dry-run runs the
+      # same loadLayout/verifyLocal the real publish does: current.json ->
+      # manifest.json sha256, then size + sha256 of every artifact. Fails
+      # before anything touches R2 if the bundle was altered or truncated.
+      - name: Verify bundle integrity
+        run: |
+          set -euo pipefail
+          jq -e '.ok == true' publish-bundle/gates.json >/dev/null \
+            || { echo "::error::bundle gates.json is not a passing verdict"; exit 1; }
+          bundled="$(jq -er .dataset_version publish-bundle/dist-data/datasets/current.json)"
+          [ "$bundled" = "$DATASET_VERSION" ] \
+            || { echo "::error::bundle version $bundled != built version $DATASET_VERSION"; exit 1; }
+          node scripts/publish-dataset.mjs --input publish-bundle/dist-data --dry-run
+
+      - name: Publish to R2
+        id: publish
+        timeout-minutes: 120
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          [ -n "$CLOUDFLARE_API_TOKEN" ] && [ -n "$CLOUDFLARE_ACCOUNT_ID" ] \
+            || { echo "::error::CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID are not set in the data-publish environment"; exit 1; }
+          node scripts/publish-dataset.mjs --input publish-bundle/dist-data --concurrency 8
+
+      - name: Job summary
+        if: always()
+        env:
+          PUBLISH_OUTCOME: ${{ steps.publish.outcome }}
+        run: |
+          {
+            echo "## Data publish"
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Dataset version | \`${DATASET_VERSION}\` |"
+            echo "| Previously published | \`${PREVIOUS_VERSION:-none}\` |"
+            echo "| Publish | ${PUBLISH_OUTCOME:-not reached} |"
+            if [ "$PUBLISH_OUTCOME" = "success" ]; then
+              echo
+              echo "Roll back with \`scripts/rollback-dataset.sh --version ${PREVIOUS_VERSION:-<previous version>}\` (see docs/data-refresh.md)."
+            fi
+          } >>"$GITHUB_STEP_SUMMARY"
+
+  # Optional: turn a changed lock file into a reviewable PR. Off by default.
+  # Scoped write permissions live on this job only; the data job above never
+  # holds contents: write. Needs the repository setting "Allow GitHub Actions
+  # to create and approve pull requests". PRs opened with GITHUB_TOKEN do not
+  # trigger other workflows, so CI will not run on the PR until someone pushes
+  # to it or closes and reopens it; that is deliberate (a human looks at it).
+  lock-pr:
+    name: Open sources.lock.toml PR
+    needs: refresh
+    if: >-
+      needs.refresh.result == 'success' &&
+      needs.refresh.outputs.lock_changed == 'true' &&
+      (inputs.open_lock_pr == true || (github.event_name == 'schedule' && vars.DATA_REFRESH_OPEN_LOCK_PR == 'true'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: sources-lock
+          path: lock-in
+
+      - name: Open PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DATASET_VERSION: ${{ needs.refresh.outputs.dataset_version }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          cp lock-in/sources.lock.toml data/manifests/sources.lock.toml
+          if [ -z "$(git status --porcelain -- data/manifests/sources.lock.toml)" ]; then
+            echo "lock file already up to date on the default branch"
+            exit 0
+          fi
+          branch="chore/refresh-sources-lock-${RUN_ID}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git add data/manifests/sources.lock.toml
+          git commit -m "chore(data): refresh sources.lock.toml (dataset ${DATASET_VERSION})"
+          git push origin "$branch"
+          gh pr create --base "$DEFAULT_BRANCH" --head "$branch" \
+            --title "chore(data): refresh sources.lock.toml (dataset ${DATASET_VERSION})" \
+            --body "Upstream timetable sources changed during the data refresh run ${RUN_URL}. Review the digests and URLs, then merge so the next refresh restores from the updated lock file."

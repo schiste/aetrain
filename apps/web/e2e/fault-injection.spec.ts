@@ -17,8 +17,14 @@ import { expect, test, type Route } from "@playwright/test";
 // require adding a window-level test hook. We chose not to contaminate
 // production code for this scenario.
 
-const PRODUCTION_META_GLOB = "**/data/production/meta.json";
-const PRODUCTION_CITIES_GLOB = "**/data/production/cities.json";
+// The dataset is addressed through a pointer (`datasets/current.json`) and
+// immutable version directories (`datasets/<version>/...`), possibly on another
+// origin (R2), hence the origin-agnostic globs. The cold path reads meta.json
+// and the compact boot.json; geometry streams as tiles afterwards.
+const DATASET_POINTER_GLOB = "**/datasets/current.json";
+const PRODUCTION_META_GLOB = "**/datasets/*/meta.json";
+const PRODUCTION_CITIES_GLOB = "**/datasets/*/boot.json";
+const GEOMETRY_TILE_GLOB = "**/datasets/*/edge-geometries/*.json";
 
 interface DiagnosticsEventSummary {
   scope: string;
@@ -121,6 +127,34 @@ test.describe("aetrain fault injection", () => {
     expect(runtimeErrors.length).toBeGreaterThan(0);
   });
 
+  test("dataset pointer 500 surfaces the hard error card", async ({ page }) => {
+    await blockServiceWorker(page);
+    await page.context().route(DATASET_POINTER_GLOB, fail500);
+
+    await page.goto("/");
+
+    const errorCard = page.locator("[data-testid=ae-load-error]");
+    await expect(errorCard).toBeVisible({ timeout: 20_000 });
+    await expect(errorCard).toContainText(/Couldn't load planner data/i);
+    await expect(page.locator("#side")).toHaveCount(0);
+  });
+
+  test("failing geometry tiles degrade to the hidden straight-line stubs, not an error", async ({
+    page
+  }) => {
+    await blockServiceWorker(page);
+    await page.context().route(GEOMETRY_TILE_GLOB, fail500);
+
+    await page.goto("/");
+
+    await expect(page.locator("#fi-txt")).toContainText(/cities shown/i, { timeout: 30_000 });
+    await expect(page.locator("[data-testid=ae-load-error]")).toHaveCount(0);
+    // Planning still works on the straight-line fallback geometry.
+    await page.locator("#sinput").fill("Lyon");
+    await page.locator("#sr .sri").first().click();
+    await expect(page.locator("#tl .ts")).toHaveCount(1);
+  });
+
   test("corrupted dataset surfaces the hard error card with a parse-error detail", async ({
     page
   }) => {
@@ -157,9 +191,16 @@ test.describe("aetrain fault injection", () => {
   }) => {
     await page.goto("/#bogus-not-a-version");
 
-    await expect(page.locator("#fi-txt")).toContainText(/Showing/i, {
+    await expect(page.locator("#fi-txt")).toContainText(/cities shown/i, {
       timeout: 30_000
     });
+
+    // On phones the sheet starts in "peek" (search + actions only); open it to
+    // reach the header and the trip list.
+    const sheetHandle = page.locator(".sheet-handle");
+    if (await sheetHandle.isVisible().catch(() => false)) {
+      await sheetHandle.click();
+    }
 
     // Empty trip is the recovery state — an unparseable hash is treated
     // exactly like a fresh load.

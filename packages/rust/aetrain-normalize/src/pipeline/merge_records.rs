@@ -52,7 +52,8 @@ pub(super) fn merge_edge_record(
     if incoming_is_better {
         existing.duration_min = incoming.duration_min;
         existing.service_kind = incoming.service_kind.clone();
-        existing.service_class = incoming.service_class.clone();
+        existing.service_class = incoming.service_class;
+        existing.itinerary = incoming.itinerary.clone();
     }
 
     existing.change_count_estimate = merge_optional_u8_min(

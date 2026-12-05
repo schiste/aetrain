@@ -21,6 +21,7 @@ pub(super) const CUSTOMER_FACING_HARD_GATE_METRICS: &[&str] = &[
     "promoted_rejected_topology_no_route_gap_count",
     "promoted_rejected_implausible_authority_detour_count",
     "station_identity_error_count",
+    "cross_border_expected_corridor_zero_edge_count",
 ];
 
 pub(super) const CLOSE_NODE_WITHOUT_EDGE_MAX_DISTANCE_METERS: u32 = 5_000;
@@ -57,3 +58,7 @@ pub(super) const CITY_RAIL_MAX_RENDER_ANCHOR_SPREAD_METERS: u32 = 12_000;
 pub(super) const CITY_RAIL_MAX_CIVIC_TO_MAP_ANCHOR_DISTANCE_METERS: u32 = 7_500;
 
 pub(super) const CITY_RAIL_ENDPOINT_MISMATCH_AUDIT_DISTANCE_METERS: u32 = 750;
+
+/// Manifest `role` of a city-enrichment snapshot source (Wikidata settlements).
+/// Aggregate targets may list such sources in `source_ids`.
+pub(super) const CITY_ENRICHMENT_SOURCE_ROLE: &str = "city_enrichment";

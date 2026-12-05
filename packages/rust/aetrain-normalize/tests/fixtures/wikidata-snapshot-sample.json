@@ -1,0 +1,96 @@
+{
+  "schema_version": 1,
+  "endpoint": "https://query.wikidata.org/sparql",
+  "languages": ["en", "de", "fr", "it", "es", "nl", "pl", "cs", "pt", "sv", "da", "no", "fi", "hu", "ro"],
+  "country_codes": ["AT", "CH", "CZ", "DE"],
+  "entities": [
+    {
+      "qid": "Q1741",
+      "country_code": "AT",
+      "lat": 48.2082,
+      "lon": 16.3738,
+      "population": 1982097,
+      "sitelinks": 230,
+      "labels": {"en": "Vienna", "de": "Wien", "fr": "Vienne", "it": "Vienna", "cs": "Vídeň", "pl": "Wiedeń"},
+      "aliases": {"en": ["Vienna, Austria"], "hu": ["Bécs"]},
+      "native_names": ["Wien"]
+    },
+    {
+      "qid": "Q1085",
+      "country_code": "CZ",
+      "lat": 50.0755,
+      "lon": 14.4378,
+      "population": 1384732,
+      "sitelinks": 240,
+      "labels": {"en": "Prague", "cs": "Praha", "de": "Prag", "fr": "Prague", "pl": "Praga"},
+      "aliases": {"de": ["Praha"]},
+      "native_names": ["Praha"]
+    },
+    {
+      "qid": "Q71",
+      "country_code": "CH",
+      "lat": 46.2044,
+      "lon": 6.1432,
+      "population": 203856,
+      "sitelinks": 200,
+      "labels": {"en": "Geneva", "fr": "Genève", "de": "Genf", "it": "Ginevra"},
+      "aliases": {},
+      "native_names": ["Genève"]
+    },
+    {
+      "qid": "Q1726",
+      "country_code": "DE",
+      "lat": 48.1351,
+      "lon": 11.582,
+      "population": 1512491,
+      "sitelinks": 250,
+      "labels": {"en": "Munich", "de": "München", "it": "Monaco di Baviera", "es": "Múnich"},
+      "aliases": {},
+      "native_names": []
+    },
+    {
+      "qid": "Q3001",
+      "country_code": "AT",
+      "lat": 48.0063,
+      "lon": 16.231,
+      "population": 26000,
+      "sitelinks": 40,
+      "labels": {"de": "Baden"},
+      "aliases": {},
+      "native_names": []
+    },
+    {
+      "qid": "Q3002",
+      "country_code": "AT",
+      "lat": 48.02,
+      "lon": 16.25,
+      "population": 26000,
+      "sitelinks": 40,
+      "labels": {"de": "Baden"},
+      "aliases": {},
+      "native_names": []
+    },
+    {
+      "qid": "Q2001",
+      "country_code": "DE",
+      "lat": 49.47,
+      "lon": 11.0,
+      "population": 2000,
+      "sitelinks": 5,
+      "labels": {"de": "Furth"},
+      "aliases": {},
+      "native_names": []
+    },
+    {
+      "qid": "Q2002",
+      "country_code": "DE",
+      "lat": 49.48,
+      "lon": 11.01,
+      "population": 20000,
+      "sitelinks": 20,
+      "labels": {"de": "Furth"},
+      "aliases": {},
+      "native_names": []
+    }
+  ]
+}

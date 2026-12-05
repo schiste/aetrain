@@ -407,6 +407,7 @@ mod tests {
             service_kind: ServiceKind::Rail,
             service_class: ServiceClass::Intercity,
             change_count_estimate: Some(0),
+            itinerary: Default::default(),
             source_confidence: 100,
             provenance: vec!["sncf-fr-gtfs:FR:test".to_string()],
         }];
@@ -461,6 +462,8 @@ mod tests {
             complete_registry_country_codes: &[],
             source_artifacts: &[],
             target_root: Path::new("."),
+            cross_border_gate_mode: crate::CrossBorderGateMode::Off,
+            expected_cross_border_corridors: &[],
         });
 
         assert_eq!(report.country_geometry_authorities.len(), 1);
@@ -547,6 +550,7 @@ mod tests {
             service_kind: ServiceKind::Rail,
             service_class: ServiceClass::Regional,
             change_count_estimate: Some(0),
+            itinerary: Default::default(),
             source_confidence: 100,
             provenance: vec![
                 "ch-gtfs:91-50-C-j26-1".to_string(),
@@ -617,6 +621,7 @@ mod tests {
             service_kind: ServiceKind::Rail,
             service_class: ServiceClass::Intercity,
             change_count_estimate: Some(0),
+            itinerary: Default::default(),
             source_confidence: 100,
             provenance: vec!["ch-gtfs:test".to_string()],
         }];
@@ -681,6 +686,7 @@ mod tests {
             service_kind: ServiceKind::Rail,
             service_class: ServiceClass::Intercity,
             change_count_estimate: Some(0),
+            itinerary: Default::default(),
             source_confidence: 100,
             provenance: vec!["es-renfe-mainline-gtfs:test".to_string()],
         }];
@@ -745,6 +751,7 @@ mod tests {
             service_kind: ServiceKind::Rail,
             service_class: ServiceClass::Regional,
             change_count_estimate: Some(0),
+            itinerary: Default::default(),
             source_confidence: 100,
             provenance: vec!["es-renfe-mainline-gtfs:test".to_string()],
         }];

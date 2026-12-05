@@ -27,7 +27,9 @@ const SCREENSHOT_OPTIONS = {
   caret: "hide",
   scale: "css",
   maxDiffPixels: 200,
-  fullPage: false
+  fullPage: false,
+  // Capturing waits for two stable frames; give a loaded runner room.
+  timeout: 30_000
 } as const;
 
 // Dynamic regions masked in every screenshot: the perf HUD ticks every
@@ -72,7 +74,7 @@ async function stabilize(page: Page): Promise<void> {
 }
 
 async function waitForDatasetReady(page: Page): Promise<void> {
-  await expect(page.locator("#fi-txt")).toContainText(/Showing/i, {
+  await expect(page.locator("#fi-txt")).toContainText(/cities shown/i, {
     timeout: 30_000
   });
 }
@@ -93,7 +95,7 @@ async function waitForGeometryAugmented(page: Page): Promise<void> {
       return events.some((event) => event.message === "geometry augmented");
     },
     null,
-    { timeout: 60_000 }
+    { timeout: 150_000 }
   );
 }
 
@@ -114,9 +116,9 @@ async function maskedScreenshot(
 }
 
 test.describe("aetrain visual regression", () => {
-  // The waits above (dataset 30s + geometry augmentation 60s + capture) exceed
+  // The waits above (dataset 30s + geometry augmentation 150s + capture) exceed
   // the global 30s test budget on slow CI runners; size the budget to match.
-  test.describe.configure({ timeout: 150_000 });
+  test.describe.configure({ timeout: 300_000 });
 
   test("empty load on desktop renders the unpopulated shell", async ({
     page

@@ -1,0 +1,8 @@
+{
+  "base_path": "datasets/fixture-20260525-163215.825338/",
+  "dataset_version": "fixture-20260525-163215.825338",
+  "generated_at": "2026-05-25T16:32:15.825338Z",
+  "manifest_path": "manifest.json",
+  "manifest_sha256": "d5a624adaaae9100d0c0d1530173f649005f8a2b87ffc2352cd5f3589d5e3cb7",
+  "schema_version": 1
+}

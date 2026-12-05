@@ -5,7 +5,11 @@ import { createDiagnostics, summarizeError } from "../../app-shell/diagnostics.t
 import { defineComponent } from "../runtime/component.ts";
 import { html } from "../runtime/html.ts";
 import { tryUseAppContext } from "../runtime/context.ts";
-import { formatMinutes, formatPopulation } from "../runtime/format.ts";
+import { populationFact } from "../runtime/city-facts.ts";
+import { formatMinutes } from "../runtime/format.ts";
+import { summarizeVia } from "../runtime/trip-copy.ts";
+import { buildLegViewModel } from "../../data/itinerary.ts";
+import { renderLegCard } from "./leg-card.ts";
 import type { PlannerSuggestion } from "../../types/planner-engine.ts";
 
 const diagnostics = createDiagnostics("web/ui/trip-list");
@@ -26,6 +30,11 @@ defineComponent("ae-trip-list", (host) => {
   // dragover → drop sequence survives any reactive re-render that
   // might fire mid-gesture.
   let dragFromIndex: number | null = null;
+
+  // Legs whose full intermediate-stop list the user expanded. Kept across
+  // re-renders (the list is rebuilt on every state change) and keyed by the
+  // leg's endpoints so it survives reordering of other stops.
+  const expandedVia = new Set<string>();
 
   function tripStopAt(target: EventTarget | null): HTMLElement | null {
     if (!(target instanceof Element)) return null;
@@ -235,15 +244,53 @@ defineComponent("ae-trip-list", (host) => {
       let badge: DocumentFragment | null = null;
       if (segment?.time) {
         const previousStop = nameOf(state.trip[index - 1] ?? "");
-        badge = html`<div class="tt">${`🚂 ${formatMinutes(segment.time)} from ${previousStop}`}</div>`;
+        const previousId = state.trip[index - 1] ?? "";
+        const legCard =
+          segment.hops && segment.hops.length > 0
+            ? renderLegCard(
+                buildLegViewModel(
+                  {
+                    from: previousId,
+                    to: cityId,
+                    fromName: previousStop,
+                    toName: cityName,
+                    minutes: segment.time,
+                    hops: segment.hops
+                  },
+                  ctx.itinerary()
+                )
+              )
+            : null;
+        badge = html`<div class="tt">${`🚂 ${formatMinutes(segment.time)} from ${previousStop}`}</div>${legCard}`;
       } else if (index > 0) {
         badge = html`<div class="tt err">⚠ No route found</div>`;
       }
 
+      // Derived population / near-constant interest are not shown as facts.
+      const popLabel = city ? populationFact(city) : null;
       const meta = city
-        ? html`${city.country}${" · ★"}${String(city.interest)}/10`
+        ? html`${city.country}${ctx.showInterest ? ` · ★${String(city.interest)}/10` : ""}`
         : html``;
-      const popLabel = city ? formatPopulation(city.pop) : "";
+
+      const via = summarizeVia(intermediateStops);
+      const legKey = `${state.trip[index - 1] ?? ""}>${cityId}`;
+      const viaExpanded = via.hidden > 0 && expandedVia.has(legKey);
+      const viaListId = `via-list-${String(index)}`;
+      const onToggleVia = (event: Event) => {
+        event.preventDefault();
+        const button = event.currentTarget;
+        if (!(button instanceof HTMLElement)) return;
+        const wrapper = button.closest(".via");
+        const list = wrapper?.querySelector<HTMLElement>(".via-all");
+        const summary = wrapper?.querySelector<HTMLElement>(".via-names");
+        const expand = button.getAttribute("aria-expanded") !== "true";
+        button.setAttribute("aria-expanded", expand ? "true" : "false");
+        button.textContent = expand ? "hide stops" : `+${String(via.hidden)} stops`;
+        if (list) list.hidden = !expand;
+        if (summary) summary.hidden = expand;
+        if (expand) expandedVia.add(legKey);
+        else expandedVia.delete(legKey);
+      };
 
       const tripStopAriaLabel = city
         ? `Stop ${index + 1}: ${cityName}, ${city.country}`
@@ -260,6 +307,7 @@ defineComponent("ae-trip-list", (host) => {
           data-trip-index=${String(index)}
         >
           ${index > 0 ? html`<div class="tcon"></div>` : null}
+          <span class="drag-grip" aria-hidden="true" title="Drag to reorder">⋮⋮</span>
           <div
             class="tn drag-handle"
             aria-hidden="true"
@@ -268,7 +316,7 @@ defineComponent("ae-trip-list", (host) => {
           <div class="ti">
             <div class="cn">
               ${cityName}
-              ${city
+              ${popLabel
                 ? html`<span class="ti-pop"> ${popLabel}</span>`
                 : null}
             </div>
@@ -278,7 +326,18 @@ defineComponent("ae-trip-list", (host) => {
               ? html`
                 <div class="via">
                   <span class="via-k">via</span>
-                  ${intermediateStops.join(" · ")}
+                  <span class="via-names" ?hidden=${viaExpanded}>${via.hidden > 0 ? via.shown.join(", ") : via.shown.join(" · ")}</span>
+                  ${via.hidden > 0
+                    ? html`<button
+                        type="button"
+                        class="via-toggle"
+                        aria-expanded=${viaExpanded ? "true" : "false"}
+                        aria-controls=${viaListId}
+                        title="Show or hide every station on this leg"
+                        onclick=${onToggleVia}
+                      >${viaExpanded ? "hide stops" : `+${String(via.hidden)} stops`}</button>
+                      <div class="via-all" id=${viaListId} ?hidden=${!viaExpanded}>${intermediateStops.join(" · ")}</div>`
+                    : null}
                 </div>
               `
               : null}
@@ -346,7 +405,7 @@ defineComponent("ae-trip-list", (host) => {
             <span aria-hidden="true">💎</span>
             <span class="sg-n">${suggestion.city.name}</span>
             <span class="sg-c">${suggestion.city.country}</span>
-            <span class="sg-i">${`★${String(suggestion.city.interest)} · ${detourLabel}`}</span>
+            <span class="sg-i">${ctx.showInterest ? `★${String(suggestion.city.interest)} · ${detourLabel}` : detourLabel}</span>
           </div>
         `);
       }

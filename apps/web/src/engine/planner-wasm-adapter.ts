@@ -24,6 +24,7 @@
 import { createDiagnostics, summarizeError } from "../app-shell/diagnostics.ts";
 import {
   decodeRawEdgeGeometriesById,
+  decodeRawEdgeGeometryLods,
   geometryKey
 } from "../data/production-adapter.ts";
 import { makeRouteKey, parseRouteKey } from "../data/route-keys.ts";
@@ -36,10 +37,16 @@ import type {
   RoutePair,
   SearchIndexEntry
 } from "../types/planner-dataset.ts";
+import {
+  createHopResolver,
+  edgeChanges,
+  sanitizePenalty
+} from "./planner-hops.ts";
 import type {
   PlannerAdjacencyEntry,
   PlannerEdge,
   PlannerModel,
+  PlannerModelOptions,
   PlannerReachableDistances,
   PlannerRouteResult,
   PlannerSearchIndexEntry,
@@ -60,6 +67,10 @@ interface DerivedEdge {
   from: string;
   to: string;
   minutes: number;
+  changes?: number;
+  serviceClass?: string;
+  night?: boolean;
+  direct?: boolean | null;
   key: string;
   geometry?: GeoPoint[];
   isStubGeometry: boolean;
@@ -68,9 +79,10 @@ interface DerivedEdge {
 export async function createWasmPlannerModel(
   cities: PlannerCity[],
   routeData: PlannerRouteData,
-  options: PlannerArtifacts = {}
+  options: PlannerArtifacts & PlannerModelOptions = {}
 ): Promise<PlannerModel> {
   const startedAt = now();
+  let transferPenaltyMin = sanitizePenalty(options.transferPenaltyMin);
 
   // Derive the canonical edge list once: prefer routePairs (geometry-bearing)
   // and fall back to routeData (string-keyed, no geometry). Mirrors
@@ -91,19 +103,29 @@ export async function createWasmPlannerModel(
     options.routePairs
   );
 
-  const wasmNodes: PlannerNodeInput[] = cities.map((city) => ({
+  // Aliases ride along from the dataset's search index (indexed by position in
+  // `cities`) so the Rust engine can match exonyms like "Vienna" -> Wien.
+  const aliasesByCityIndex = new Map<number, string[]>();
+  for (const entry of options.searchIndex ?? []) {
+    if (entry.aliasesNormalized && entry.aliasesNormalized.length > 0) {
+      aliasesByCityIndex.set(entry.cityIndex, entry.aliasesNormalized);
+    }
+  }
+  const wasmNodes: PlannerNodeInput[] = cities.map((city, cityIndex) => ({
     id: city.id,
     name: city.name,
     lat: city.lat,
     lon: city.lon,
     country: city.country,
     population: city.pop,
-    interest: city.interest
+    interest: city.interest,
+    aliases: aliasesByCityIndex.get(cityIndex) ?? []
   }));
   const wasmEdges: PlannerEdgeInput[] = derivedEdges.map((edge) => ({
     from: edge.from,
     to: edge.to,
-    minutes: edge.minutes
+    minutes: edge.minutes,
+    changes: edgeChanges(edge.changes)
   }));
 
   let wasmEngine: WasmPlannerEngine;
@@ -118,6 +140,7 @@ export async function createWasmPlannerModel(
     });
     throw error;
   }
+  wasmEngine.setTransferPenalty(transferPenaltyMin);
 
   // Build the full PlannerEdge / PlannerAdjacencyEntry views the legacy
   // PlannerModel surface promises. Edges that point at unknown city ids
@@ -150,12 +173,14 @@ export async function createWasmPlannerModel(
     fromAdj.push({
       toIndex,
       t: derived.minutes,
+      changes: derived.changes,
       geometry: derived.geometry,
       isStubGeometry: derived.isStubGeometry
     });
     toAdj.push({
       toIndex: fromIndex,
       t: derived.minutes,
+      changes: derived.changes,
       geometry: reversed,
       isStubGeometry: derived.isStubGeometry
     });
@@ -165,6 +190,10 @@ export async function createWasmPlannerModel(
       to: derived.to,
       toIndex,
       minutes: derived.minutes,
+      changes: derived.changes,
+      serviceClass: derived.serviceClass,
+      night: derived.night,
+      direct: derived.direct,
       key: derived.key,
       geometry: derived.geometry,
       isStubGeometry: derived.isStubGeometry
@@ -191,6 +220,7 @@ export async function createWasmPlannerModel(
   );
 
   const searchIndex = createSearchIndex(cities, options.searchIndex);
+  const hopResolver = createHopResolver(edges);
 
   const model: PlannerModel = {
     cities,
@@ -205,7 +235,15 @@ export async function createWasmPlannerModel(
     findInterestingStops,
     deriveTripPlan,
     searchCities,
-    augmentGeometry
+    augmentGeometry,
+    releaseGeometry,
+    get transferPenaltyMin(): number {
+      return transferPenaltyMin;
+    },
+    setTransferPenalty(minutes: number): void {
+      transferPenaltyMin = sanitizePenalty(minutes);
+      wasmEngine.setTransferPenalty(transferPenaltyMin);
+    }
   };
 
   diagnostics.info("wasm planner model constructed", {
@@ -228,6 +266,10 @@ export async function createWasmPlannerModel(
       return {
         time: 0,
         path: [startId],
+        cost: 0,
+        changes: 0,
+        legChanges: [],
+        hops: [],
         geometry: singletonGeometry(startId)
       };
     }
@@ -245,6 +287,10 @@ export async function createWasmPlannerModel(
     const stitched: PlannerRouteResult = {
       time: result.time,
       path: result.path,
+      cost: result.cost ?? result.time,
+      changes: result.changes ?? 0,
+      legChanges: result.legChanges ?? [],
+      hops: hopResolver.resolve(result.path, transferPenaltyMin),
       geometry: stitchPathGeometry(result.path)
     };
     diagnostics.debug("wasm dijkstra: ok", {
@@ -392,6 +438,7 @@ export async function createWasmPlannerModel(
     // Decode raw geometry into an id-keyed lookup. Geometries whose
     // endpoints are not in the runtime city set never match an edge below.
     const geometryById = decodeRawEdgeGeometriesById(rawEdgeGeometries);
+    const lodById = decodeRawEdgeGeometryLods(rawEdgeGeometries);
 
     let updatedAdjacency = 0;
     // Edges that received a real polyline this call. Returned to the worker so
@@ -406,6 +453,7 @@ export async function createWasmPlannerModel(
       if (directGeometry) {
         edge.geometry = directGeometry;
         edge.isStubGeometry = false;
+        edge.geometryLod = lodById.get(geometryKey(edge.from, edge.to));
         edgeGeometryIndex.set(geometryKey(edge.from, edge.to), directGeometry);
         const reversed = reverseGeometry(directGeometry);
         if (reversed) {
@@ -422,6 +470,7 @@ export async function createWasmPlannerModel(
           if (forward) {
             edge.geometry = forward;
             edge.isStubGeometry = false;
+            edge.geometryLod = lodById.get(geometryKey(edge.to, edge.from));
             edgeGeometryIndex.set(geometryKey(edge.from, edge.to), forward);
             // Only echo edges that actually carry geometry now: the
             // main-thread merge keys off fresh.geometry, so an edge left
@@ -475,6 +524,50 @@ export async function createWasmPlannerModel(
 
     return touchedEdges;
   }
+
+  function releaseGeometry(pairs: ReadonlyArray<readonly [string, string]>): PlannerEdge[] {
+    const keys = new Set<string>();
+    for (const [from, to] of pairs) {
+      keys.add(geometryKey(from, to));
+      keys.add(geometryKey(to, from));
+    }
+    const touchedEdges: PlannerEdge[] = [];
+    for (const edge of edges) {
+      if (!keys.has(geometryKey(edge.from, edge.to))) {
+        continue;
+      }
+      const fromCity = cityMap[edge.from];
+      const toCity = cityMap[edge.to];
+      if (!fromCity || !toCity) {
+        continue;
+      }
+      // Same stub the data adapter synthesises for a not-yet-loaded corridor.
+      const stub = defaultEdgeGeometry(fromCity, toCity);
+      edge.geometry = stub;
+      edge.isStubGeometry = true;
+      edgeGeometryIndex.set(geometryKey(edge.from, edge.to), stub);
+      const reversed = reverseGeometry(stub);
+      if (reversed) {
+        edgeGeometryIndex.set(geometryKey(edge.to, edge.from), reversed);
+      }
+      for (const entry of adjacency[edge.fromIndex] ?? []) {
+        if (entry.toIndex === edge.toIndex) {
+          entry.geometry = stub;
+          entry.isStubGeometry = true;
+          break;
+        }
+      }
+      for (const entry of adjacency[edge.toIndex] ?? []) {
+        if (entry.toIndex === edge.fromIndex) {
+          entry.geometry = reversed;
+          entry.isStubGeometry = true;
+          break;
+        }
+      }
+      touchedEdges.push(edge);
+    }
+    return touchedEdges;
+  }
 }
 
 function deriveEdges(
@@ -490,6 +583,11 @@ function deriveEdges(
         from: pair.from,
         to: pair.to,
         minutes: pair.minutes,
+        changes:
+          typeof pair.changes === "number" ? edgeChanges(pair.changes) : undefined,
+        serviceClass: pair.serviceClass,
+        night: pair.night,
+        direct: pair.direct,
         key: makeRouteKey(pair.from, pair.to),
         geometry: pair.geometry,
         isStubGeometry: pair.isStubGeometry === true
@@ -529,6 +627,7 @@ function createSearchIndex(
         city,
         cityNameNormalized: entry.cityNameNormalized,
         countryNormalized: entry.countryNormalized,
+        aliasesNormalized: entry.aliasesNormalized ?? [],
         searchText: entry.searchText
       });
     }
@@ -550,6 +649,7 @@ function createSearchIndex(
         city,
         cityNameNormalized,
         countryNormalized,
+        aliasesNormalized: [],
         searchText: `${cityNameNormalized} ${countryNormalized}`
       };
     });

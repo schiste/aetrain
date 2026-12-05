@@ -1,13 +1,22 @@
-use std::{collections::HashSet, fs, path::Path};
+use std::{
+    collections::{BTreeMap, HashSet},
+    fs,
+    path::Path,
+};
 
 use aetrain_domain::{CityId, ServiceClass, SourceRef};
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
+
+use crate::credentials::{LicenceAcceptance, SourceAuth};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SourceKind {
     Gtfs,
+    /// A NeTEx delivery (xml, zip, nested zips). Converted to a GTFS archive in the
+    /// cache by `aetrain-netex` before the GTFS ingestion runs.
+    Netex,
     Supplementary,
 }
 
@@ -73,9 +82,86 @@ pub struct SourceDefinition {
     /// when fetching in locked mode.
     #[serde(default)]
     pub sha256: Option<String>,
+    /// ISO 3166-1 alpha-2 countries to query, for `adapter = "wikidata_sparql"`
+    /// snapshot sources (one bounded, paged query series per country).
+    #[serde(default)]
+    pub sparql_country_codes: Vec<String>,
+    /// Credentials supplied only via environment variables; see
+    /// `credentials.rs`. Missing variables skip the source.
+    #[serde(default)]
+    pub auth: Option<SourceAuth>,
+    /// Terms the operator must accept (via an environment variable) before the
+    /// source is fetched.
+    #[serde(default)]
+    pub licence_acceptance: Option<LicenceAcceptance>,
+    /// Environment variable holding the real download URL or `file://` path
+    /// (for products with no stable public URL). `url` stays a documentation
+    /// placeholder and `file_name` becomes mandatory.
+    #[serde(default)]
+    pub url_env: Option<String>,
+    /// Extra https origins (`https://host[:port]`, no path or query) that may
+    /// receive this source's `auth` credentials, besides the origin of `url`.
+    /// Only for providers whose resolver legitimately points at a CDN host.
+    #[serde(default)]
+    pub credential_origins: Vec<String>,
+    /// Extra static, non-secret request headers (e.g. `Accept-Encoding`).
+    #[serde(default)]
+    pub request_headers: BTreeMap<String, String>,
+    /// Post-download conversion to GTFS for non-GTFS payloads.
+    #[serde(default)]
+    pub converter: Option<SourceConverter>,
+    /// Whether to send a HEAD request to detect upstream changes. Set to
+    /// `false` for quota-limited APIs: a cached copy is then reused until it is
+    /// older than `refresh_after_hours` (never, when unset) or `--force`.
+    #[serde(default = "default_true")]
+    pub probe: bool,
+    /// Maximum age of a cached copy of a `probe = false` source, in hours.
+    #[serde(default)]
+    pub refresh_after_hours: Option<u64>,
+}
+
+/// Converts a downloaded non-GTFS payload into a GTFS archive that the normal
+/// `gtfs_basic` adapter ingests.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SourceConverter {
+    /// Great Britain timetable CIF (RSPS5046) to GTFS, with station
+    /// coordinates from a NaPTAN access-node CSV at `stations_url`.
+    CifGtfs { stations_url: String },
 }
 
 impl SourceDefinition {
+    /// Parses and validates `credential_origins`: each must be an `https`
+    /// origin with a host and no userinfo, path, query or fragment.
+    pub fn validated_credential_origins(&self) -> Result<Vec<reqwest::Url>> {
+        self.credential_origins
+            .iter()
+            .map(|raw| {
+                let url = reqwest::Url::parse(raw).map_err(|_| {
+                    anyhow!(
+                        "source {} has an invalid credential_origins entry {raw:?}",
+                        self.id
+                    )
+                })?;
+                let bare = url.scheme() == "https"
+                    && url.host_str().is_some()
+                    && url.username().is_empty()
+                    && url.password().is_none()
+                    && matches!(url.path(), "" | "/")
+                    && url.query().is_none()
+                    && url.fragment().is_none();
+                if !bare {
+                    bail!(
+                        "source {} credential_origins entry {raw:?} must be an https origin \
+                         (https://host[:port]) without userinfo, path, query or fragment",
+                        self.id
+                    );
+                }
+                Ok(url)
+            })
+            .collect()
+    }
+
     pub fn is_stage_one_compatible(&self) -> bool {
         self.active
     }
@@ -121,8 +207,28 @@ pub struct TargetDefinition {
     pub complete_registry_country_codes: Vec<String>,
     #[serde(default)]
     pub geometry_authority_registry_path: Option<String>,
+    /// How the expected-cross-border-corridor quality gate reacts when both
+    /// countries of an expected corridor are present but no edge crosses it.
+    #[serde(default)]
+    pub cross_border_corridor_gate: CrossBorderGateMode,
+    /// Corridors (`"FR-ES"`) added to the built-in expected corridor list.
+    #[serde(default)]
+    pub expected_cross_border_corridors: Vec<String>,
     #[serde(default)]
     pub notes: Option<String>,
+}
+
+/// Severity of the expected-cross-border-corridor gate.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CrossBorderGateMode {
+    /// Do not emit the gate.
+    Off,
+    /// Emit a `warn` result; the build is not blocked (default).
+    #[default]
+    Warn,
+    /// Emit a `fail` result.
+    Fail,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -295,7 +401,14 @@ impl SourceManifest {
     pub fn load(path: &Path) -> anyhow::Result<Self> {
         let raw = fs::read_to_string(path)
             .with_context(|| format!("failed to read manifest {}", path.display()))?;
-        toml::from_str(&raw).with_context(|| format!("failed to parse manifest {}", path.display()))
+        let manifest: Self = toml::from_str(&raw)
+            .with_context(|| format!("failed to parse manifest {}", path.display()))?;
+        for source in &manifest.sources {
+            source
+                .validated_credential_origins()
+                .with_context(|| format!("invalid manifest {}", path.display()))?;
+        }
+        Ok(manifest)
     }
 
     pub fn active_sources(&self) -> Vec<&SourceDefinition> {
@@ -488,6 +601,15 @@ mod tests {
             ],
             notes: Some("Fastest-travel-time only".to_string()),
             sha256: None,
+            sparql_country_codes: Vec::new(),
+            auth: None,
+            licence_acceptance: None,
+            url_env: None,
+            credential_origins: Vec::new(),
+            request_headers: Default::default(),
+            converter: None,
+            probe: true,
+            refresh_after_hours: None,
         };
 
         assert!(source.is_stage_one_compatible());
@@ -514,6 +636,15 @@ mod tests {
             include_service_classes: vec![ServiceClass::Regional],
             notes: None,
             sha256: None,
+            sparql_country_codes: Vec::new(),
+            auth: None,
+            licence_acceptance: None,
+            url_env: None,
+            credential_origins: Vec::new(),
+            request_headers: Default::default(),
+            converter: None,
+            probe: true,
+            refresh_after_hours: None,
         };
 
         assert_eq!(source.resolved_file_name(), "from-manifest.zip");
@@ -541,6 +672,15 @@ mod tests {
             include_service_classes: Vec::new(),
             notes: None,
             sha256: None,
+            sparql_country_codes: Vec::new(),
+            auth: None,
+            licence_acceptance: None,
+            url_env: None,
+            credential_origins: Vec::new(),
+            request_headers: Default::default(),
+            converter: None,
+            probe: true,
+            refresh_after_hours: None,
         };
 
         assert!(source.is_stage_one_compatible());
@@ -567,6 +707,15 @@ mod tests {
             include_service_classes: vec![ServiceClass::Regional],
             notes: None,
             sha256: None,
+            sparql_country_codes: Vec::new(),
+            auth: None,
+            licence_acceptance: None,
+            url_env: None,
+            credential_origins: Vec::new(),
+            request_headers: Default::default(),
+            converter: None,
+            probe: true,
+            refresh_after_hours: None,
         };
 
         assert_eq!(
@@ -599,6 +748,8 @@ mod tests {
                     registry_source_manifest_path: None,
                     complete_registry_country_codes: Vec::new(),
                     geometry_authority_registry_path: None,
+                    cross_border_corridor_gate: Default::default(),
+                    expected_cross_border_corridors: Vec::new(),
                     notes: None,
                 },
                 TargetDefinition {
@@ -614,6 +765,8 @@ mod tests {
                     registry_source_manifest_path: None,
                     complete_registry_country_codes: Vec::new(),
                     geometry_authority_registry_path: None,
+                    cross_border_corridor_gate: Default::default(),
+                    expected_cross_border_corridors: Vec::new(),
                     notes: None,
                 },
             ],
@@ -648,6 +801,8 @@ mod tests {
                     registry_source_manifest_path: None,
                     complete_registry_country_codes: Vec::new(),
                     geometry_authority_registry_path: None,
+                    cross_border_corridor_gate: Default::default(),
+                    expected_cross_border_corridors: Vec::new(),
                     notes: None,
                 },
                 TargetDefinition {
@@ -663,6 +818,8 @@ mod tests {
                     registry_source_manifest_path: None,
                     complete_registry_country_codes: Vec::new(),
                     geometry_authority_registry_path: None,
+                    cross_border_corridor_gate: Default::default(),
+                    expected_cross_border_corridors: Vec::new(),
                     notes: None,
                 },
                 TargetDefinition {
@@ -678,6 +835,8 @@ mod tests {
                     registry_source_manifest_path: None,
                     complete_registry_country_codes: Vec::new(),
                     geometry_authority_registry_path: None,
+                    cross_border_corridor_gate: Default::default(),
+                    expected_cross_border_corridors: Vec::new(),
                     notes: None,
                 },
             ],
@@ -691,5 +850,34 @@ mod tests {
             .map(|target| target.id.as_str())
             .collect::<Vec<_>>();
         assert_eq!(ids, vec!["fr", "de", "europe"]);
+    }
+
+    #[test]
+    fn credential_origins_must_be_bare_https_origins() {
+        let mut source: SourceDefinition = toml::from_str(
+            "id = \"s\"\nkind = \"gtfs\"\ncountry_code = \"XX\"\nadapter = \"gtfs_basic\"\n\
+             url = \"https://example.com/f.zip\"\nactive = true\n",
+        )
+        .unwrap();
+        source.credential_origins = vec!["https://cdn.example.com".to_string()];
+        assert_eq!(source.validated_credential_origins().unwrap().len(), 1);
+        for bad in [
+            "http://cdn.example.com",
+            "https://cdn.example.com/path",
+            "https://cdn.example.com/?q=1",
+            "https://user:pw@cdn.example.com",
+            "cdn.example.com",
+        ] {
+            source.credential_origins = vec![bad.to_string()];
+            assert!(source.validated_credential_origins().is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn shipped_source_manifests_load_with_credential_origin_validation() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../data/manifests");
+        let path = dir.join("europe.gtfs.sources.toml");
+        let manifest = SourceManifest::load(&path).expect("shipped manifest loads");
+        assert!(manifest.sources.iter().any(|source| source.auth.is_some()));
     }
 }

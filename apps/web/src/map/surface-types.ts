@@ -1,7 +1,7 @@
 import type { PlannerPlace } from "../data/runtime-place-artifacts.ts";
 import type { PlannerCity, PlannerStation } from "../types/planner-dataset.ts";
 import type { PlannerModelMetadata, PlannerSegment } from "../types/planner-engine.ts";
-import type { MapPoint, MapSize, MapView, WorldPoint } from "./camera-model.ts";
+import type { MapPoint, MapSize, MapView, ViewportInsets, WorldPoint } from "./camera-model.ts";
 import type { RawBorderRecord } from "./landmass-model.ts";
 import type { LabelCandidate, LabelThresholdFn, LodProfile, SpatialGrid } from "./render-model.ts";
 
@@ -257,6 +257,22 @@ export interface CreateCanvasMapSurfaceOptions {
    */
   onSegmentSelect?: (segmentIndex: number) => void;
   onRenderStatsChange?: (stats: RenderStats) => void;
+  /**
+   * Country labels (matching the `n` field of `borderData`) the dataset
+   * covers. Countries in `borderData` that are NOT listed get a dimmed,
+   * hatched fill so "no data here yet" reads differently from "no network".
+   * Omit (or pass an empty list) to draw every country the same.
+   */
+  coveredCountries?: readonly string[];
+}
+
+export interface FitBoundsOptions {
+  /** Pixels kept free on each side (defaults to 48 all round). */
+  insets?: Partial<ViewportInsets>;
+  /** Animate the move. Ignored (instant) under prefers-reduced-motion. */
+  animate?: boolean;
+  /** Upper zoom limit, so tiny extents do not zoom to street level. */
+  maxZoom?: number;
 }
 
 export interface MapViewportBounds {
@@ -270,6 +286,8 @@ export interface CanvasMapSurface {
   /** `cityId` is the canonical city id. */
   flyToCity(cityId: string): void;
   getViewState(): MapView;
+  /** Frame a lat/lon box in the visible map area. Respects reduced motion. */
+  fitBounds(bounds: MapViewportBounds, options?: FitBoundsOptions): void;
   /** Returns the visible map area as a lat/lon bounding box. Used by
    *  the deferred-geometry stub to fetch only chunks whose bbox
    *  intersects what the user is looking at (once the backend ships

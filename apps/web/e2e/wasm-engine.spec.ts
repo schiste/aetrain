@@ -72,7 +72,7 @@ async function addCityFromSearch(page: Page, query: string, expectedStops: numbe
 
 async function exerciseTrip(page: Page): Promise<void> {
   await page.goto("/");
-  await expect(page.locator("#fi-txt")).toContainText(/Showing/i, { timeout: 30_000 });
+  await expect(page.locator("#fi-txt")).toContainText(/cities shown/i, { timeout: 30_000 });
   await addCityFromSearch(page, "Lyon", 1);
   await addCityFromSearch(page, "Paris", 2);
 }
@@ -87,7 +87,7 @@ test.describe.configure({ mode: "serial" });
 test.describe("aetrain wasm engine", () => {
   test("worker reports engine_kind=wasm on initialise", async ({ page }) => {
     await page.goto("/");
-    await expect(page.locator("#fi-txt")).toContainText(/Showing/i, { timeout: 30_000 });
+    await expect(page.locator("#fi-txt")).toContainText(/cities shown/i, { timeout: 30_000 });
 
     const events = await readDiagnostics(page);
     const init = events.find(
@@ -108,7 +108,7 @@ test.describe("aetrain wasm engine", () => {
     );
     test.setTimeout(150_000);
     await page.goto("/");
-    await expect(page.locator("#fi-txt")).toContainText(/Showing/i, { timeout: 30_000 });
+    await expect(page.locator("#fi-txt")).toContainText(/cities shown/i, { timeout: 30_000 });
     await waitForGeometryAugmented(page);
     await addCityFromSearch(page, "Lyon", 1);
     await addCityFromSearch(page, "Paris", 2);
@@ -140,7 +140,7 @@ test.describe("aetrain wasm engine", () => {
 // hashchange rehydration.
 
 async function waitForShell(page: Page): Promise<void> {
-  await expect(page.locator("#fi-txt")).toContainText(/Showing/i, { timeout: 30_000 });
+  await expect(page.locator("#fi-txt")).toContainText(/cities shown/i, { timeout: 30_000 });
 }
 
 /**
@@ -151,9 +151,24 @@ async function waitForShell(page: Page): Promise<void> {
  */
 async function waitForSettledTripHash(page: Page): Promise<string> {
   await expect
-    .poll(async () => page.evaluate(() => window.location.hash), { timeout: 10_000 })
+    .poll(async () => page.evaluate(() => window.location.hash), { timeout: 45_000 })
     .toMatch(/^#v2;t=[a-z0-9-]+,[a-z0-9-]+;.*ui\.map=7\.000%2F48\./);
-  return page.evaluate(() => window.location.hash);
+  // The auto population filter (`fp=`) follows the zoom while the camera
+  // settles, so also wait until the hash stops changing before sampling it.
+  let previous = await page.evaluate(() => window.location.hash);
+  await expect
+    .poll(
+      async () => {
+        await page.waitForTimeout(600);
+        const current = await page.evaluate(() => window.location.hash);
+        const stable = current === previous;
+        previous = current;
+        return stable;
+      },
+      { timeout: 10_000 }
+    )
+    .toBe(true);
+  return previous;
 }
 
 test.describe("aetrain canonical city ids", () => {

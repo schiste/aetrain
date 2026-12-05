@@ -175,3 +175,85 @@ test("v1 link -> v2 hash round trip preserves the trip", () => {
   });
   assert.equal(hash, "#v2;t=baden-de-1,lyon-fr-1;fi=5;fp=100;ll=0-1440");
 });
+
+test("v2 trip resolution follows city id redirects and still drops unknown ids", () => {
+  // "milano-ch-1" was published before a country correction; it is now
+  // "milano-it-1". A chain (a -> b -> c) is followed, a redirect to a city
+  // that does not exist is dropped.
+  const dataset = [...DATASET, city("milano-it-1", "Milano", "Italy")];
+  const resolved = resolvePlannerUrlTrip(
+    { version: "v2", trip: ["paris-fr-1", "milano-ch-1", "old-chain-1", "dead-end-1", "gone-xx-9"] },
+    dataset,
+    {
+      "milano-ch-1": "milano-it-1",
+      "old-chain-1": "mid-chain-1",
+      "mid-chain-1": "lyon-fr-1",
+      "dead-end-1": "nowhere-xx-1"
+    }
+  );
+  assert.deepEqual(resolved.trip, ["paris-fr-1", "milano-it-1", "lyon-fr-1"]);
+  assert.deepEqual(resolved.dropped, ["dead-end-1", "gone-xx-9"]);
+  assert.deepEqual(resolved.redirected, {
+    "milano-ch-1": "milano-it-1",
+    "old-chain-1": "lyon-fr-1"
+  });
+});
+
+test("v2 trip resolution without a redirect map behaves as before", () => {
+  const resolved = resolvePlannerUrlTrip({ version: "v2", trip: ["milano-ch-1"] }, DATASET);
+  assert.deepEqual(resolved.trip, []);
+  assert.deepEqual(resolved.dropped, ["milano-ch-1"]);
+  assert.deepEqual(resolved.redirected, {});
+});
+
+// ---- days in city (`d=`) ----------------------------------------------------
+
+test("hashes without d= parse with no days (backward compatible)", () => {
+  const parsed = parsePlannerUrlHash("#v2;t=paris-fr-1,lyon-fr-1;fi=5;fp=100;ll=0-1440");
+  assert.ok(parsed);
+  assert.equal("days" in parsed, false);
+  const resolved = resolvePlannerUrlTrip(parsed, DATASET);
+  assert.deepEqual(resolved.daysInCity, {});
+});
+
+test("d= is positional, clamps, and treats garbage as unset", () => {
+  const parsed = parsePlannerUrlHash("#v2;t=paris-fr-1,lyon-fr-1,paris-fr-1;d=3,x,999999");
+  assert.deepEqual(parsed?.days, [3, 0, 365]);
+  const resolved = resolvePlannerUrlTrip(parsed!, DATASET);
+  // The first stay in a repeated city wins.
+  assert.deepEqual(resolved.daysInCity, { "paris-fr-1": 3 });
+});
+
+test("negative and fractional d= values are sanitized", () => {
+  const parsed = parsePlannerUrlHash("#v2;t=a,b,c;d=-2,2.9,");
+  assert.deepEqual(parsed?.days, [0, 2, 0]);
+});
+
+test("writePlannerUrlHash writes d= only when a stay is set and trims trailing zeros", () => {
+  const base = {
+    filterInterest: 5,
+    filterPop: 100,
+    popFilterManual: false,
+    legMax: 1440,
+    legMin: 0,
+    searchQuery: "",
+    trip: ["paris-fr-1", "lyon-fr-1", "baden-de-1"]
+  };
+  assert.doesNotMatch(writePlannerUrlHash({ plannerState: base }), /;d=/);
+  assert.doesNotMatch(
+    writePlannerUrlHash({ plannerState: { ...base, daysInCity: { "paris-fr-1": 0 } } }),
+    /;d=/
+  );
+  const hash = writePlannerUrlHash({
+    plannerState: { ...base, daysInCity: { "lyon-fr-1": 2 } }
+  });
+  assert.equal(hash, "#v2;t=paris-fr-1,lyon-fr-1,baden-de-1;d=0,2;fi=5;fp=100;ll=0-1440");
+});
+
+test("d= follows a city id redirect to the current id", () => {
+  const dataset = [...DATASET, city("milano-it-1", "Milano", "Italy")];
+  const parsed = parsePlannerUrlHash("#v2;t=paris-fr-1,milano-ch-1;d=0,4");
+  const resolved = resolvePlannerUrlTrip(parsed!, dataset, { "milano-ch-1": "milano-it-1" });
+  assert.deepEqual(resolved.trip, ["paris-fr-1", "milano-it-1"]);
+  assert.deepEqual(resolved.daysInCity, { "milano-it-1": 4 });
+});

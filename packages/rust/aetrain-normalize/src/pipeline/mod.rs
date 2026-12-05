@@ -47,11 +47,20 @@ mod authority_defects;
 mod authority_gaps;
 mod candidates;
 mod chunked_export;
+mod city_enrichment;
+mod city_identity;
 mod city_rail;
+mod city_redirects;
 mod cleanup;
 mod close_nodes;
 mod constants;
+mod country_authority;
+mod cross_border;
+#[cfg(test)]
+mod cross_feed_tests;
+mod edge_stage;
 mod export;
+mod layout_export;
 mod merge_records;
 mod name_matching;
 mod quality_report;
@@ -61,6 +70,7 @@ mod report_types;
 mod route_geometry;
 mod runtime_places;
 mod service_graph;
+mod station_identity;
 #[cfg(test)]
 mod test_support;
 mod util;
@@ -77,11 +87,21 @@ use self::authority_defects::*;
 use self::authority_gaps::*;
 use self::candidates::*;
 use self::chunked_export::*;
+use self::city_enrichment::*;
+use self::city_identity::*;
 use self::city_rail::*;
+use self::city_redirects::*;
 use self::cleanup::*;
 use self::close_nodes::*;
 use self::constants::*;
+use self::country_authority::*;
+use self::cross_border::*;
+pub use self::edge_stage::enrich_web_artifact_dir;
+use self::edge_stage::*;
 use self::export::*;
+pub use self::layout_export::{
+    DatasetLayoutSummary, LayoutOptions, build_dataset_layout, build_dataset_layout_with,
+};
 use self::merge_records::*;
 use self::name_matching::*;
 use self::quality_report::*;
@@ -91,6 +111,8 @@ pub use self::report_types::*;
 use self::route_geometry::*;
 use self::runtime_places::*;
 use self::service_graph::*;
+pub use self::station_identity::StationIdentityReport;
+use self::station_identity::{StationIdRemap, StationIdentityOutcome, unify_stations};
 use self::util::*;
 use self::web_export::*;
 
@@ -110,6 +132,19 @@ pub struct AdapterBuildRequest<'a> {
     pub generated_at: &'a str,
     pub source_snapshots: Vec<SourceSnapshot>,
     pub overrides: &'a ManualOverrideRegistry,
+    /// Previous production runtime directory (its `cities.json`), used by
+    /// aggregate targets to compute `city-id-redirects.json`.
+    pub previous_runtime_dir: Option<&'a Path>,
+}
+
+/// Optional inputs of a pipeline build that are not part of the manifest.
+#[derive(Clone, Debug, Default)]
+pub struct PipelineBuildOptions {
+    /// Previous production runtime directory (e.g.
+    /// `apps/web/public/data/production`). When set, aggregate targets
+    /// compare their cities against `<dir>/cities.json` and publish
+    /// `city-id-redirects.json` so persisted city ids keep resolving.
+    pub previous_runtime_dir: Option<PathBuf>,
 }
 
 impl<'a> AdapterBuildRequest<'a> {
@@ -173,6 +208,13 @@ pub struct AdapterBuildArtifacts {
     pub counters: BTreeMap<String, u64>,
     pub notes: Vec<String>,
     pub source_artifacts: Vec<PipelineSourceArtifact>,
+    /// Old city id -> current city id; `None` for adapters that do not
+    /// compute redirects (only aggregate targets do).
+    #[serde(default)]
+    pub city_id_redirects: Option<BTreeMap<String, String>>,
+    /// Cross-feed station identity decisions (aggregate targets only).
+    #[serde(default)]
+    pub station_identity: Option<StationIdentityReport>,
 }
 
 #[allow(clippy::too_many_arguments)] // Public API consumed by aetrain-pipeline.
@@ -185,6 +227,31 @@ pub fn build_pipeline_target(
     output_root: &Path,
     dataset_version: &str,
     generated_at: &str,
+) -> Result<PipelineArtifactManifest> {
+    build_pipeline_target_with_options(
+        manifest,
+        manifest_dir,
+        target,
+        fetched_sources,
+        overrides,
+        output_root,
+        dataset_version,
+        generated_at,
+        &PipelineBuildOptions::default(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)] // Public API consumed by aetrain-pipeline.
+pub fn build_pipeline_target_with_options(
+    manifest: &SourceManifest,
+    manifest_dir: &Path,
+    target: &TargetDefinition,
+    fetched_sources: &[FetchedSource],
+    overrides: &ManualOverrideRegistry,
+    output_root: &Path,
+    dataset_version: &str,
+    generated_at: &str,
+    options: &PipelineBuildOptions,
 ) -> Result<PipelineArtifactManifest> {
     let source_map = fetched_sources
         .iter()
@@ -226,17 +293,23 @@ pub fn build_pipeline_target(
         generated_at,
         source_snapshots: source_snapshots.clone(),
         overrides,
+        previous_runtime_dir: options.previous_runtime_dir.as_deref(),
     };
 
     let adapter = adapter_for(&target.adapter)
         .with_context(|| format!("unsupported adapter {}", target.adapter))?;
-    let artifacts = adapter.build(request)?;
+    let mut artifacts = adapter.build(request)?;
+    // Itinerary-grade edge attributes (class, night, direct, frequency,
+    // operators) are derived after merging so they see every feed's patterns.
+    let (edge_enrichment, _enrichment_stats) =
+        enrich_build_artifacts(manifest_dir, &mut artifacts)?;
     let source_snapshots = artifacts.canonical.meta.source_snapshots.clone();
     export_pipeline_target(ExportPipelineTargetRequest {
         manifest,
         manifest_dir,
         target,
         artifacts: &artifacts,
+        edge_enrichment: &edge_enrichment,
         sources: &sources,
         output_root,
         dataset_version,

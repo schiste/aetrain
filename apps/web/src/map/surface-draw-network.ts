@@ -1,6 +1,13 @@
 import type { PlannerSegment } from "../types/planner-engine.ts";
 import { mercatorProject, scaleForZoom, type MapPoint, type WorldPoint } from "./camera-model.ts";
-import { INTERACTION_NETWORK_EDGE_BUDGET, LANDMASS_FILL_COLOR, OCEAN_FILL_COLOR } from "./surface-constants.ts";
+import {
+  INTERACTION_NETWORK_EDGE_BUDGET,
+  LANDMASS_FILL_COLOR,
+  OCEAN_FILL_COLOR,
+  UNCOVERED_HATCH_COLOR,
+  UNCOVERED_HATCH_SIZE_PX,
+  UNCOVERED_LANDMASS_FILL_COLOR
+} from "./surface-constants.ts";
 import type { SurfaceContext } from "./surface-context.ts";
 import { clearCanvas, drawSegmentDurationBadge, tracePoints, traceWorldRing } from "./surface-draw-utils.ts";
 import { arcLengthMidpoint, decimateWorldByGap, polylineIntersectsViewport, worldBboxIntersectsViewport } from "./surface-geometry.ts";
@@ -23,11 +30,64 @@ export function drawLandmass(ctx: SurfaceContext, frame: MapFrame): void {
     ctx.backgroundContext.fill("evenodd");
   }
 
+  drawUncoveredLandmass(ctx, frame);
+
   ctx.backgroundContext.restore();
   recordFrameMetric(ctx, "landmass-layer-draw", ctx.landmassPolygons.length, {
     polygon_count: ctx.landmassPolygons.length,
     zoom: frame.zoom
   });
+}
+
+const hatchPatterns = new WeakMap<CanvasRenderingContext2D, CanvasPattern | null>();
+
+function hatchPatternFor(context: CanvasRenderingContext2D): CanvasPattern | null {
+  if (hatchPatterns.has(context)) {
+    return hatchPatterns.get(context) ?? null;
+  }
+  const tile = document.createElement("canvas");
+  tile.width = UNCOVERED_HATCH_SIZE_PX;
+  tile.height = UNCOVERED_HATCH_SIZE_PX;
+  const tileContext = tile.getContext("2d");
+  let pattern: CanvasPattern | null = null;
+  if (tileContext) {
+    tileContext.strokeStyle = UNCOVERED_HATCH_COLOR;
+    tileContext.lineWidth = 1;
+    tileContext.beginPath();
+    // Diagonal that tiles seamlessly (corner-to-corner plus its wrap-around ends).
+    const size = UNCOVERED_HATCH_SIZE_PX;
+    tileContext.moveTo(-1, size + 1);
+    tileContext.lineTo(size + 1, -1);
+    tileContext.moveTo(-1, 1);
+    tileContext.lineTo(1, -1);
+    tileContext.moveTo(size - 1, size + 1);
+    tileContext.lineTo(size + 1, size - 1);
+    tileContext.stroke();
+    pattern = context.createPattern(tile, "repeat");
+  }
+  hatchPatterns.set(context, pattern);
+  return pattern;
+}
+
+/** Dim + hatch the landmass of countries without dataset coverage. */
+function drawUncoveredLandmass(ctx: SurfaceContext, frame: MapFrame): void {
+  if (ctx.uncoveredLandmassPolygons.length === 0) {
+    return;
+  }
+  const context = ctx.backgroundContext;
+  const pattern = hatchPatternFor(context);
+  for (const polygon of ctx.uncoveredLandmassPolygons) {
+    context.beginPath();
+    for (const ring of polygon) {
+      traceWorldRing(context, ring, frame);
+    }
+    context.fillStyle = UNCOVERED_LANDMASS_FILL_COLOR;
+    context.fill("evenodd");
+    if (pattern) {
+      context.fillStyle = pattern;
+      context.fill("evenodd");
+    }
+  }
 }
 
 export function drawBackgroundNetwork(ctx: SurfaceContext, frame: MapFrame): void {

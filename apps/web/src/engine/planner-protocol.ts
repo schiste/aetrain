@@ -4,7 +4,9 @@ export const PLANNER_WORKER_MESSAGE_TYPES = Object.freeze({
   INITIALIZE: "planner/initialize",
   DERIVE_TRIP: "planner/derive-trip",
   SEARCH_CITIES: "planner/search-cities",
-  AUGMENT_GEOMETRY: "planner/augment-geometry"
+  SET_TRANSFER_PENALTY: "planner/set-transfer-penalty",
+  AUGMENT_GEOMETRY: "planner/augment-geometry",
+  RELEASE_GEOMETRY: "planner/release-geometry"
 } as const);
 
 export type PlannerWorkerMessageType =

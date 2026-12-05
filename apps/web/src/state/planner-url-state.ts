@@ -1,4 +1,5 @@
 import { createDiagnostics } from "../app-shell/diagnostics.ts";
+import { resolveCityIdRedirect } from "../data/city-id-redirects.ts";
 import type { PlannerCity } from "../types/planner-dataset.ts";
 import type { PlannerStore, PlannerStoreSnapshot } from "./planner-store.ts";
 
@@ -10,6 +11,8 @@ import type { PlannerStore, PlannerStoreSnapshot } from "./planner-store.ts";
 //                                 to ids on read (resolvePlannerUrlTrip).
 const URL_STATE_VERSION = "v2";
 const LEGACY_URL_STATE_VERSION = "v1";
+/** Upper bound for a per-city "days in city" value (0 = unset). */
+export const MAX_DAYS_IN_CITY = 365;
 const STORE_COMMIT_DELAY_MS = 50;
 const VIEW_COMMIT_DELAY_MS = 180;
 const diagnostics = createDiagnostics("web/state/planner-url-state");
@@ -30,6 +33,12 @@ export interface ParsedPlannerUrlState {
    * through resolvePlannerUrlTrip() before handing to the store.
    */
   trip: string[];
+  /**
+   * Optional `d=` list: days in city, positional with `trip` (index i is
+   * the stay at trip stop i, 0 = unset). Present only when the hash carried
+   * a `d=` segment, so hashes without it parse exactly as before.
+   */
+  days?: number[];
   filterInterest: number;
   filterPop: number;
   /**
@@ -53,6 +62,8 @@ export interface PlannerUrlMapSurface {
 export interface WritePlannerUrlHashArgs {
   plannerState: {
     trip: string[];
+    /** Days in city keyed by city id; serialized positionally as `d=`. */
+    daysInCity?: Readonly<Record<string, number>>;
     filterInterest: number;
     filterPop: number;
     popFilterManual: boolean;
@@ -106,6 +117,9 @@ export function parsePlannerUrlHash(
           ? value.split(",").map((token) => decodeComponent(token)).filter((token) => Boolean(token))
           : [];
         break;
+      case "d":
+        state.days = value ? value.split(",").map(parseDays) : [];
+        break;
       case "fi":
         state.filterInterest = parseInteger(value, state.filterInterest);
         break;
@@ -147,6 +161,15 @@ export function writePlannerUrlHash({
   segments.push(
     `t=${plannerState.trip.map((id) => encodeComponent(id)).join(",")}`
   );
+  // `d=` is optional: only written when at least one stay is set, with
+  // trailing unset stops trimmed, so URLs without stays are unchanged.
+  const days = plannerState.trip.map((id) => normalizeDays(plannerState.daysInCity?.[id]));
+  while (days.length > 0 && days[days.length - 1] === 0) {
+    days.pop();
+  }
+  if (days.length > 0) {
+    segments.push(`d=${days.join(",")}`);
+  }
   segments.push(`fi=${plannerState.filterInterest}`);
   segments.push(`fp=${plannerState.filterPop}`);
   // Only serialize the manual flag when it's actually set — keeps
@@ -179,6 +202,13 @@ export interface ResolvedPlannerUrlTrip {
   dropped: string[];
   /** True when the input was v1 (names) and was migrated to ids. */
   migrated: boolean;
+  /** v2 ids that were rewritten through the redirect map (old id -> new id). */
+  redirected: Record<string, string>;
+  /**
+   * Days in city keyed by canonical id (only values > 0). Only v2 hashes
+   * carry `d=`; for a repeated city the first stay wins.
+   */
+  daysInCity: Record<string, number>;
 }
 
 const LEGACY_ID_SUFFIX = /^(.*) \[([^\]]+)\]$/;
@@ -186,7 +216,11 @@ const LEGACY_ID_SUFFIX = /^(.*) \[([^\]]+)\]$/;
 /**
  * Turns the raw trip tokens of a parsed hash into canonical city ids.
  *
- * v2: tokens are ids; unknown ids are dropped.
+ * v2: tokens are ids; an id missing from the dataset is first looked up in
+ *     `cityIdRedirects` (old id -> current id, from the optional
+ *     `city-id-redirects.json` artifact) and only dropped if that also fails.
+ *     Redirect targets that duplicate an earlier trip stop are kept: a trip may
+ *     legitimately revisit a city.
  * v1: tokens are legacy display names. Resolution order per token:
  *   1. exact match on the (disambiguated) display name, if unique;
  *   2. a `Name [city-id]` form whose id exists;
@@ -194,23 +228,46 @@ const LEGACY_ID_SUFFIX = /^(.*) \[([^\]]+)\]$/;
  * Anything else (including ambiguous names) is dropped, never guessed.
  */
 export function resolvePlannerUrlTrip(
-  parsed: Pick<ParsedPlannerUrlState, "version" | "trip">,
-  cities: readonly PlannerCity[]
+  parsed: Pick<ParsedPlannerUrlState, "version" | "trip" | "days">,
+  cities: readonly PlannerCity[],
+  cityIdRedirects?: Readonly<Record<string, string>>
 ): ResolvedPlannerUrlTrip {
   const trip: string[] = [];
   const dropped: string[] = [];
+  const redirected: Record<string, string> = {};
+  const daysInCity: Record<string, number> = {};
 
   if (parsed.version === URL_STATE_VERSION) {
     const ids = new Set(cities.map((city) => city.id));
-    for (const token of parsed.trip) {
+    const recordStay = (id: string, position: number): void => {
+      const stay = normalizeDays(parsed.days?.[position]);
+      if (stay > 0 && daysInCity[id] === undefined) {
+        daysInCity[id] = stay;
+      }
+    };
+    for (let position = 0; position < parsed.trip.length; position += 1) {
+      const token = parsed.trip[position] as string;
       if (ids.has(token)) {
         trip.push(token);
+        // `d=` is positional on the raw tokens, so read it before any drop
+        // shifts the indices.
+        recordStay(token, position);
+        continue;
+      }
+      const target = resolveCityIdRedirect(cityIdRedirects, token);
+      if (target !== token && ids.has(target)) {
+        trip.push(target);
+        redirected[token] = target;
+        recordStay(target, position);
       } else {
         dropped.push(token);
       }
     }
     logDropped(parsed.version, dropped);
-    return { trip, dropped, migrated: false };
+    if (Object.keys(redirected).length > 0) {
+      diagnostics.info("redirected planner url city ids", { redirected });
+    }
+    return { trip, dropped, migrated: false, redirected, daysInCity };
   }
 
   const ids = new Set<string>();
@@ -245,7 +302,20 @@ export function resolvePlannerUrlTrip(
     names: parsed.trip,
     ids: trip
   });
-  return { trip, dropped, migrated: true };
+  return { trip, dropped, migrated: true, redirected, daysInCity };
+}
+
+/** Clamps to an integer in 0..MAX_DAYS_IN_CITY; anything unparseable is 0 (unset). */
+export function normalizeDays(value: unknown): number {
+  const parsed = typeof value === "number" ? Math.trunc(value) : Number.NaN;
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    return 0;
+  }
+  return Math.min(parsed, MAX_DAYS_IN_CITY);
+}
+
+function parseDays(token: string): number {
+  return normalizeDays(Number.parseInt(token, 10));
 }
 
 function logDropped(version: PlannerUrlVersion, dropped: string[]): void {
@@ -287,12 +357,15 @@ export interface PlannerUrlBinding {
 export function bindPlannerUrlState({
   plannerStore,
   mapSurface,
-  cities
+  cities,
+  cityIdRedirects
 }: {
   plannerStore: PlannerStore;
   mapSurface: PlannerUrlMapSurface;
   /** Dataset cities, used to resolve ids (v2) / legacy names (v1). */
   cities: readonly PlannerCity[];
+  /** Optional old id -> current id map (dataset.cityIdRedirects). */
+  cityIdRedirects?: Readonly<Record<string, string>>;
 }): PlannerUrlBinding {
   let muted = false;
   let scheduledCommitTimer = 0;
@@ -359,7 +432,7 @@ export function bindPlannerUrlState({
 
     muted = true;
     try {
-      const resolved = resolvePlannerUrlTrip(parsed, cities);
+      const resolved = resolvePlannerUrlTrip(parsed, cities, cityIdRedirects);
       diagnostics.info("hydrating planner state from url", {
         ...parsed,
         reason,
@@ -368,6 +441,7 @@ export function bindPlannerUrlState({
       });
       const snapshot: PlannerStoreSnapshot = {
         trip: resolved.trip,
+        daysInCity: resolved.daysInCity,
         filterInterest: parsed.filterInterest,
         filterPop: parsed.filterPop,
         popFilterManual: parsed.popFilterManual,

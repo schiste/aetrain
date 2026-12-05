@@ -40,6 +40,9 @@ pub struct PlannerNode {
     pub country: String,
     pub population: u64,
     pub interest: u8,
+    /// Alternative names (exonyms, native spellings). Searchable only; they
+    /// never replace `name`.
+    pub aliases: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -49,13 +52,51 @@ pub struct PlannerEdgeInput {
     /// Canonical city id of the other endpoint.
     pub to: String,
     pub minutes: u32,
+    /// Changes embedded in riding this edge (`change_count_estimate`; unknown
+    /// is passed as 0). Only matters when a transfer penalty is configured.
+    pub changes: u8,
+}
+
+impl PlannerEdgeInput {
+    /// An edge with no embedded changes (the pre-penalty shape).
+    pub fn new(from: impl Into<String>, to: impl Into<String>, minutes: u32) -> Self {
+        Self {
+            from: from.into(),
+            to: to.into(),
+            minutes,
+            changes: 0,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlannerRouteResult {
+    /// Travel minutes along the path (the sum of edge minutes, without any
+    /// transfer penalty).
     pub time: u32,
     /// Canonical city ids from origin to destination, inclusive.
     pub path: Vec<String>,
+    /// Optimised cost: `time + transfer_penalty * changes`. Equals `time`
+    /// when the penalty is 0 (the default).
+    pub cost: u32,
+    /// Total changes along the path (sum of `leg_changes`).
+    pub changes: u32,
+    /// Changes embedded in each edge of the path, `path.len() - 1` entries.
+    pub leg_changes: Vec<u8>,
+}
+
+impl PlannerRouteResult {
+    /// A result carrying only minutes and path (no change information).
+    pub fn from_minutes(time: u32, path: Vec<String>) -> Self {
+        let legs = path.len().saturating_sub(1);
+        Self {
+            time,
+            path,
+            cost: time,
+            changes: 0,
+            leg_changes: vec![0; legs],
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -71,8 +112,12 @@ struct PlannerSearchEntry {
     city_index: usize,
     name_normalized: String,
     country_normalized: String,
+    aliases_normalized: Vec<String>,
     search_text: String,
 }
+
+/// Predecessor node index, minutes and changes of the edge used to reach a node.
+type Predecessor = (usize, u32, u8);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct HeapItem {
@@ -100,7 +145,10 @@ impl PartialOrd for HeapItem {
 pub struct PlannerGraph {
     cities: Vec<PlannerNode>,
     index_by_id: HashMap<String, usize>,
-    adjacency: Vec<Vec<(usize, u32)>>,
+    /// `(neighbour, minutes, embedded changes)`.
+    adjacency: Vec<Vec<(usize, u32, u8)>>,
+    /// Minutes added to the route cost per change (0 = off).
+    transfer_penalty_min: u32,
     /// Edges dropped at build time (unknown endpoint or self-loop), as
     /// structured `(from, to)` pairs of the ids supplied by the caller.
     invalid_edges: Vec<(String, String)>,
@@ -135,7 +183,7 @@ impl PlannerGraph {
             }
         }
 
-        let mut adjacency: Vec<Vec<(usize, u32)>> = vec![Vec::new(); cities.len()];
+        let mut adjacency: Vec<Vec<(usize, u32, u8)>> = vec![Vec::new(); cities.len()];
         let mut invalid_edges: Vec<(String, String)> = Vec::new();
 
         for edge in edges {
@@ -143,8 +191,8 @@ impl PlannerGraph {
             let to_index = index_by_id.get(&edge.to).copied();
             match (from_index, to_index) {
                 (Some(from_idx), Some(to_idx)) if from_idx != to_idx => {
-                    adjacency[from_idx].push((to_idx, edge.minutes));
-                    adjacency[to_idx].push((from_idx, edge.minutes));
+                    adjacency[from_idx].push((to_idx, edge.minutes, edge.changes));
+                    adjacency[to_idx].push((from_idx, edge.minutes, edge.changes));
                 }
                 _ => invalid_edges.push((edge.from.clone(), edge.to.clone())),
             }
@@ -156,9 +204,22 @@ impl PlannerGraph {
             cities,
             index_by_id,
             adjacency,
+            transfer_penalty_min: 0,
             invalid_edges,
             sorted_search,
         })
+    }
+
+    /// Sets the transfer penalty in minutes per change (default 0 keeps the
+    /// pure fastest-minutes behaviour). Edges carry their change counts, so
+    /// the cost of a route is `minutes + penalty * changes`.
+    pub fn with_transfer_penalty(mut self, penalty_min: u32) -> Self {
+        self.transfer_penalty_min = penalty_min;
+        self
+    }
+
+    pub fn transfer_penalty(&self) -> u32 {
+        self.transfer_penalty_min
     }
 
     pub fn cities(&self) -> &[PlannerNode] {
@@ -178,32 +239,41 @@ impl PlannerGraph {
         let start_index = *self.index_by_id.get(from)?;
         let end_index = *self.index_by_id.get(to)?;
         if start_index == end_index {
-            return Some(PlannerRouteResult {
-                time: 0,
-                path: vec![from.to_string()],
-            });
+            return Some(PlannerRouteResult::from_minutes(0, vec![from.to_string()]));
         }
 
         let (distances, previous) = self.dijkstra(start_index, Some(end_index));
-        let total = distances[end_index]?;
+        let cost = distances[end_index]?;
 
         let mut path_indexes = Vec::<usize>::new();
+        let mut leg_changes = Vec::<u8>::new();
         let mut cursor = end_index;
         loop {
             path_indexes.push(cursor);
             if cursor == start_index {
                 break;
             }
-            cursor = previous[cursor]?;
+            let (prior, _, changes) = previous[cursor]?;
+            leg_changes.push(changes);
+            cursor = prior;
         }
         path_indexes.reverse();
+        leg_changes.reverse();
 
         let path = path_indexes
             .into_iter()
             .map(|index| self.cities[index].id.clone())
             .collect();
+        let changes: u32 = leg_changes.iter().map(|c| u32::from(*c)).sum();
+        let time = cost.saturating_sub(self.transfer_penalty_min.saturating_mul(changes));
 
-        Some(PlannerRouteResult { time: total, path })
+        Some(PlannerRouteResult {
+            time,
+            path,
+            cost,
+            changes,
+            leg_changes,
+        })
     }
 
     pub fn shortest_path_all(&self, from: &str) -> HashMap<String, u32> {
@@ -351,36 +421,41 @@ impl PlannerGraph {
             .collect()
     }
 
+    /// Matches the normalized query against names, aliases, countries and the
+    /// combined search text. Results are ranked by match quality first
+    /// (exact name/alias, then name/alias prefix, then any substring) and,
+    /// within a rank, by the pre-sorted interest/population order. The TS
+    /// engine (`searchCities` in planner-core.ts) implements the same rule.
     pub fn search_cities(&self, query: &str, limit: usize) -> Vec<PlannerNode> {
         let normalized = normalize_query(query);
         if normalized.is_empty() || limit == 0 {
             return Vec::new();
         }
 
-        // Cap the allocation: callers may pass usize::MAX.
-        let mut matches = Vec::with_capacity(limit.min(self.sorted_search.len()));
+        let mut ranked: Vec<(u8, usize)> = Vec::new();
         for entry in &self.sorted_search {
-            if entry.name_normalized.contains(&normalized)
-                || entry.country_normalized.contains(&normalized)
-                || entry.search_text.contains(&normalized)
-            {
-                matches.push(self.cities[entry.city_index].clone());
-                if matches.len() >= limit {
-                    break;
-                }
+            if let Some(rank) = search_rank(entry, &normalized) {
+                ranked.push((rank, entry.city_index));
             }
         }
-        matches
+        // Stable: keeps the interest/population order inside a rank.
+        ranked.sort_by_key(|(rank, _)| *rank);
+        ranked
+            .into_iter()
+            .take(limit)
+            .map(|(_, city_index)| self.cities[city_index].clone())
+            .collect()
     }
 
     fn dijkstra(
         &self,
         start_index: usize,
         end_index: Option<usize>,
-    ) -> (Vec<Option<u32>>, Vec<Option<usize>>) {
+    ) -> (Vec<Option<u32>>, Vec<Option<Predecessor>>) {
         let n = self.cities.len();
         let mut distances: Vec<Option<u32>> = vec![None; n];
-        let mut previous: Vec<Option<usize>> = vec![None; n];
+        // Predecessor, minutes and changes of the edge used to reach each node.
+        let mut previous: Vec<Option<Predecessor>> = vec![None; n];
         let mut visited = vec![false; n];
         let mut heap = BinaryHeap::<HeapItem>::new();
 
@@ -399,8 +474,12 @@ impl PlannerGraph {
                 break;
             }
 
-            for (next_node, weight) in &self.adjacency[node] {
-                let alt = cost.saturating_add(*weight);
+            for (next_node, minutes, changes) in &self.adjacency[node] {
+                let weight = minutes.saturating_add(
+                    self.transfer_penalty_min
+                        .saturating_mul(u32::from(*changes)),
+                );
+                let alt = cost.saturating_add(weight);
                 let neighbor_distance = distances[*next_node];
                 let should_update = match neighbor_distance {
                     None => true,
@@ -410,7 +489,7 @@ impl PlannerGraph {
                     continue;
                 }
                 distances[*next_node] = Some(alt);
-                previous[*next_node] = Some(node);
+                previous[*next_node] = Some((node, *minutes, *changes));
                 heap.push(HeapItem {
                     cost: alt,
                     node: *next_node,
@@ -420,6 +499,24 @@ impl PlannerGraph {
 
         (distances, previous)
     }
+}
+
+/// 0 = exact name/alias, 1 = name/alias prefix, 2 = other substring match.
+fn search_rank(entry: &PlannerSearchEntry, query: &str) -> Option<u8> {
+    let names = || std::iter::once(&entry.name_normalized).chain(entry.aliases_normalized.iter());
+    if names().any(|name| name == query) {
+        return Some(0);
+    }
+    if names().any(|name| name.starts_with(query)) {
+        return Some(1);
+    }
+    if names().any(|name| name.contains(query))
+        || entry.country_normalized.contains(query)
+        || entry.search_text.contains(query)
+    {
+        return Some(2);
+    }
+    None
 }
 
 fn build_sorted_search(cities: &[PlannerNode]) -> Vec<PlannerSearchEntry> {
@@ -440,11 +537,25 @@ fn build_sorted_search(cities: &[PlannerNode]) -> Vec<PlannerSearchEntry> {
             let city = &cities[index];
             let name_normalized = normalize_query(&city.name);
             let country_normalized = normalize_query(&city.country);
-            let search_text = format!("{} {}", name_normalized, country_normalized);
+            let mut aliases_normalized: Vec<String> = city
+                .aliases
+                .iter()
+                .map(|alias| normalize_query(alias))
+                .filter(|alias| !alias.is_empty())
+                .collect();
+            aliases_normalized.sort();
+            aliases_normalized.dedup();
+            let search_text = format!(
+                "{} {} {}",
+                name_normalized,
+                country_normalized,
+                aliases_normalized.join(" ")
+            );
             PlannerSearchEntry {
                 city_index: index,
                 name_normalized,
                 country_normalized,
+                aliases_normalized,
                 search_text,
             }
         })
@@ -493,14 +604,18 @@ mod tests {
             country: country.to_string(),
             population,
             interest,
+            aliases: Vec::new(),
         }
     }
 
     fn edge(from: &str, to: &str, minutes: u32) -> PlannerEdgeInput {
+        PlannerEdgeInput::new(from, to, minutes)
+    }
+
+    fn edge_with_changes(from: &str, to: &str, minutes: u32, changes: u8) -> PlannerEdgeInput {
         PlannerEdgeInput {
-            from: from.to_string(),
-            to: to.to_string(),
-            minutes,
+            changes,
+            ..PlannerEdgeInput::new(from, to, minutes)
         }
     }
 
@@ -550,6 +665,79 @@ mod tests {
             .expect("route exists");
         assert_eq!(route.time, 360);
         assert_eq!(route.path, vec!["paris-fr-1", "lyon-fr-1", "milano-it-1"]);
+    }
+
+    /// Paris -> Milano: two fast legs with a change each (100 + 100 min, 2
+    /// changes) versus one slower direct edge (260 min, no change).
+    fn change_trade_off_graph(penalty: u32) -> PlannerGraph {
+        PlannerGraph::new(
+            vec![paris(), lyon(), milano()],
+            &[
+                edge_with_changes("paris-fr-1", "lyon-fr-1", 100, 1),
+                edge_with_changes("lyon-fr-1", "milano-it-1", 100, 1),
+                edge_with_changes("paris-fr-1", "milano-it-1", 260, 0),
+            ],
+        )
+        .expect("valid graph")
+        .with_transfer_penalty(penalty)
+    }
+
+    #[test]
+    fn zero_penalty_ignores_changes_and_matches_minutes_only_behaviour() {
+        let route = change_trade_off_graph(0)
+            .shortest_path("paris-fr-1", "milano-it-1")
+            .expect("route");
+        assert_eq!(route.path, vec!["paris-fr-1", "lyon-fr-1", "milano-it-1"]);
+        assert_eq!(route.time, 200);
+        assert_eq!(route.cost, 200);
+        assert_eq!(route.changes, 2);
+        assert_eq!(route.leg_changes, vec![1, 1]);
+        // Same answer as a graph built without any change information.
+        let legacy = PlannerGraph::new(
+            vec![paris(), lyon(), milano()],
+            &[
+                edge("paris-fr-1", "lyon-fr-1", 100),
+                edge("lyon-fr-1", "milano-it-1", 100),
+                edge("paris-fr-1", "milano-it-1", 260),
+            ],
+        )
+        .unwrap()
+        .shortest_path("paris-fr-1", "milano-it-1")
+        .unwrap();
+        assert_eq!(legacy.path, route.path);
+        assert_eq!(legacy.time, route.time);
+        assert_eq!(legacy.changes, 0);
+    }
+
+    #[test]
+    fn transfer_penalty_trades_minutes_for_fewer_changes() {
+        // 200 + 2*20 = 240 still beats the direct 260.
+        let graph = change_trade_off_graph(20);
+        let route = graph.shortest_path("paris-fr-1", "milano-it-1").unwrap();
+        assert_eq!(route.path.len(), 3);
+        assert_eq!(route.cost, 240);
+        assert_eq!(route.time, 200);
+        // At penalty 40 the direct edge (260) beats 200 + 80 = 280.
+        let graph = change_trade_off_graph(40);
+        let route = graph.shortest_path("paris-fr-1", "milano-it-1").unwrap();
+        assert_eq!(route.path, vec!["paris-fr-1", "milano-it-1"]);
+        assert_eq!(route.time, 260);
+        assert_eq!(route.cost, 260);
+        assert_eq!(route.changes, 0);
+        assert_eq!(route.leg_changes, vec![0]);
+    }
+
+    #[test]
+    fn route_time_stays_pure_minutes_when_penalty_is_active() {
+        let graph = change_trade_off_graph(10);
+        let route = graph.shortest_path("paris-fr-1", "milano-it-1").unwrap();
+        assert_eq!(route.time, 200);
+        assert_eq!(route.cost, 220);
+        assert_eq!(graph.transfer_penalty(), 10);
+        // shortest_path_all reports the optimised cost.
+        let all = graph.shortest_path_all("paris-fr-1");
+        assert_eq!(all["milano-it-1"], 220);
+        assert_eq!(all["lyon-fr-1"], 110);
     }
 
     #[test]
@@ -753,6 +941,122 @@ mod tests {
         assert_eq!(poland[0].id, "krakow-pl-1");
 
         assert!(graph.search_cities("   ", 5).is_empty());
+    }
+
+    fn aliased(mut node: PlannerNode, aliases: &[&str]) -> PlannerNode {
+        node.aliases = aliases.iter().map(|alias| alias.to_string()).collect();
+        node
+    }
+
+    fn exonym_graph() -> PlannerGraph {
+        PlannerGraph::new(
+            vec![
+                aliased(
+                    node(
+                        "wien-at-1",
+                        "Wien",
+                        48.2082,
+                        16.3738,
+                        "Austria",
+                        1_900_000,
+                        9,
+                    ),
+                    &["Vienna", "Vienne"],
+                ),
+                aliased(
+                    node(
+                        "geneve-ch-1",
+                        "Genève",
+                        46.2044,
+                        6.1432,
+                        "Switzerland",
+                        200_000,
+                        7,
+                    ),
+                    &["Geneva", "Genf"],
+                ),
+                aliased(
+                    node(
+                        "munchen-de-1",
+                        "München",
+                        48.1351,
+                        11.582,
+                        "Germany",
+                        1_500_000,
+                        9,
+                    ),
+                    &["Munich"],
+                ),
+                aliased(
+                    node("roma-it-1", "Roma", 41.9028, 12.4964, "Italy", 2_800_000, 9),
+                    &["Rome"],
+                ),
+                node(
+                    "romanshorn-ch-1",
+                    "Romanshorn",
+                    47.565,
+                    9.379,
+                    "Switzerland",
+                    11_000,
+                    3,
+                ),
+                node(
+                    "romont-ch-1",
+                    "Romont",
+                    46.695,
+                    6.918,
+                    "Switzerland",
+                    5_000,
+                    2,
+                ),
+                node(
+                    "rome-us-1",
+                    "Rome Junction",
+                    34.25,
+                    -85.18,
+                    "Imported",
+                    1_000,
+                    1,
+                ),
+            ],
+            &[],
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn search_cities_matches_aliases_diacritic_folded() {
+        let graph = exonym_graph();
+        for (query, expected) in [
+            ("vienna", "wien-at-1"),
+            ("Geneva", "geneve-ch-1"),
+            ("genf", "geneve-ch-1"),
+            ("munich", "munchen-de-1"),
+            ("MÜNCHEN", "munchen-de-1"),
+        ] {
+            let hits = graph.search_cities(query, 5);
+            assert_eq!(
+                hits.first().map(|h| h.id.as_str()),
+                Some(expected),
+                "{query}"
+            );
+        }
+    }
+
+    #[test]
+    fn search_cities_ranks_exact_then_prefix_then_substring() {
+        let graph = exonym_graph();
+        let hits = graph.search_cities("rome", 10);
+        let ids: Vec<&str> = hits.iter().map(|h| h.id.as_str()).collect();
+        // Exact alias (Roma/Rome) first, then the "Rome Junction" prefix hit;
+        // Romanshorn and Romont never match "rome".
+        assert_eq!(ids, vec!["roma-it-1", "rome-us-1"]);
+
+        // Prefix ranks above substring even when the substring city is more
+        // important: "gen" is a prefix of Genève/Genf and inside nothing else.
+        let hits = graph.search_cities("rom", 10);
+        assert_eq!(hits[0].id, "roma-it-1");
+        assert!(hits.iter().any(|h| h.id == "romanshorn-ch-1"));
     }
 
     #[test]

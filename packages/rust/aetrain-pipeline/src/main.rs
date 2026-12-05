@@ -5,10 +5,11 @@ use std::{
 };
 
 use aetrain_normalize::{
-    DEFAULT_LOCK_FILE, FetchOptions, FetchStatus, FetchedSource, ManualOverrideRegistry,
-    PipelineArtifactManifest, SourceManifest, TargetDefinition, build_pipeline_target,
-    fetch_sources_with_options, resolve_cached_sources, sync_web_debug_artifacts,
-    verify_cached_sources,
+    DEFAULT_ENV_FILE, DEFAULT_LOCK_FILE, FetchOptions, FetchStatus, FetchedSource, LayoutOptions,
+    ManualOverrideRegistry, PipelineArtifactManifest, PipelineBuildOptions, PipelineEnv,
+    SourceManifest, TargetDefinition, build_dataset_layout, build_dataset_layout_with,
+    build_pipeline_target_with_options, enrich_web_artifact_dir, fetch_sources_with_options,
+    resolve_cached_sources, sync_web_debug_artifacts, verify_cached_sources,
 };
 use anyhow::{Context, Result, bail};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -19,7 +20,7 @@ fn main() -> Result<()> {
             print!("{}", help_text());
             Ok(())
         }
-        ParseOutcome::Run(args) => run(args),
+        ParseOutcome::Run(args) => run(*args),
     }
 }
 
@@ -28,13 +29,17 @@ enum Command {
     Run,
     Fetch,
     Build,
+    /// Convert a flat web-debug dataset dir into the versioned layout.
+    Layout,
+    /// Re-derive itinerary edge attributes on an exported web artifact dir.
+    EnrichEdges,
 }
 
 /// Result of argument parsing. `parse` never exits the process; `main`
 /// decides what to do with `Help`.
 #[derive(Debug, PartialEq, Eq)]
 enum ParseOutcome {
-    Run(Args),
+    Run(Box<Args>),
     Help,
 }
 
@@ -47,6 +52,17 @@ struct Args {
     output_root: PathBuf,
     target_ids: Vec<String>,
     sync_web_debug: Option<PathBuf>,
+    previous_runtime: Option<PathBuf>,
+    /// Write the versioned `datasets/<version>/` layout (tiles, LODs, boot
+    /// artifact, manifest, current.json) into this directory after a build.
+    dataset_out: Option<PathBuf>,
+    /// `layout` command: flat dataset directory to convert.
+    layout_input: Option<PathBuf>,
+    /// `layout` command: tile target size override (bytes).
+    tile_target_bytes: Option<usize>,
+    /// `layout` command: omit full cities.json/edges.json (fixture builds).
+    boot_only: bool,
+    data_dir: PathBuf,
     force: bool,
     locked: bool,
 }
@@ -69,6 +85,12 @@ impl Args {
             output_root: PathBuf::from("data/build/stage1"),
             target_ids: Vec::new(),
             sync_web_debug: None,
+            previous_runtime: None,
+            dataset_out: None,
+            layout_input: None,
+            tile_target_bytes: None,
+            boot_only: false,
+            data_dir: PathBuf::from("apps/web/public/data/production"),
             force: false,
             locked: false,
         };
@@ -80,6 +102,25 @@ impl Args {
                 "run" => parsed.command = Command::Run,
                 "fetch" => parsed.command = Command::Fetch,
                 "build" => parsed.command = Command::Build,
+                "layout" => parsed.command = Command::Layout,
+                "--dataset-out" => {
+                    parsed.dataset_out = Some(PathBuf::from(Self::value(&args, &mut index, flag)?))
+                }
+                "--tile-target-bytes" => {
+                    parsed.tile_target_bytes = Some(
+                        Self::value(&args, &mut index, flag)?
+                            .parse()
+                            .context("--tile-target-bytes must be an integer")?,
+                    )
+                }
+                "--boot-only" => parsed.boot_only = true,
+                "--input" => {
+                    parsed.layout_input = Some(PathBuf::from(Self::value(&args, &mut index, flag)?))
+                }
+                "enrich-edges" => parsed.command = Command::EnrichEdges,
+                "--data-dir" => {
+                    parsed.data_dir = PathBuf::from(Self::value(&args, &mut index, flag)?)
+                }
                 "--manifest" => {
                     parsed.manifest_path = PathBuf::from(Self::value(&args, &mut index, flag)?)
                 }
@@ -99,6 +140,10 @@ impl Args {
                     parsed.sync_web_debug =
                         Some(PathBuf::from(Self::value(&args, &mut index, flag)?))
                 }
+                "--previous-runtime" => {
+                    parsed.previous_runtime =
+                        Some(PathBuf::from(Self::value(&args, &mut index, flag)?))
+                }
                 "--force" => parsed.force = true,
                 "--locked" => parsed.locked = true,
                 "--help" | "-h" => return Ok(ParseOutcome::Help),
@@ -107,20 +152,54 @@ impl Args {
             index += 1;
         }
 
-        Ok(ParseOutcome::Run(parsed))
+        Ok(ParseOutcome::Run(Box::new(parsed)))
     }
 }
 
 fn run(args: Args) -> Result<()> {
+    if matches!(args.command, Command::Layout) {
+        let input = args
+            .layout_input
+            .as_ref()
+            .context("layout requires --input <flat dataset dir>")?;
+        let output = args
+            .dataset_out
+            .as_ref()
+            .context("layout requires --dataset-out <output root>")?;
+        let mut options = LayoutOptions::default();
+        if let Some(bytes) = args.tile_target_bytes {
+            options.tile_target_bytes = bytes;
+        }
+        options.boot_only = args.boot_only;
+        let summary = build_dataset_layout_with(input, output, &options)?;
+        println!("{}", serde_json::to_string_pretty(&summary)?);
+        return Ok(());
+    }
+    if matches!(args.command, Command::EnrichEdges) {
+        let manifest_dir = args.manifest_path.parent().unwrap_or(Path::new("."));
+        let stats = enrich_web_artifact_dir(&args.data_dir, manifest_dir)?;
+        println!("enriched {}: {stats:#?}", args.data_dir.display());
+        return Ok(());
+    }
     let manifest = SourceManifest::load(&args.manifest_path)?;
+    // Credentials come from the process environment, optionally seeded by the
+    // gitignored `.env.pipeline`. Sources with missing credentials or unaccepted
+    // licences are skipped with a warning (an error with --locked).
+    let env_file = env::var("AETRAIN_ENV_FILE").unwrap_or_else(|_| DEFAULT_ENV_FILE.to_string());
+    let pipeline_env = PipelineEnv::from_process(Path::new(&env_file))?;
+    // Only the requested targets' closure is reported on (or fails --locked).
+    let scope = manifest.resolve_target_closure(&args.target_ids).ok();
+    let (manifest, _skipped) =
+        manifest.without_unavailable_sources(&pipeline_env, args.locked, scope.as_deref())?;
 
     match args.command {
+        Command::Layout => unreachable!("handled above"),
         Command::Fetch => {
             let scoped_manifest = fetch_manifest_scope(&manifest, &args.target_ids)?;
             let fetched = fetch_sources_with_options(
                 &scoped_manifest,
                 &args.cache_root,
-                &fetch_options(&args),
+                &fetch_options(&args, &pipeline_env),
             )?;
             print_fetch_summary(&args.manifest_path, &fetched);
             Ok(())
@@ -136,6 +215,7 @@ fn run(args: Args) -> Result<()> {
             print_build_summary(&artifacts);
             Ok(())
         }
+        Command::EnrichEdges => unreachable!("handled before the manifest is loaded"),
         Command::Run => {
             // Fetch must walk the full target closure (an aggregate
             // target like europe-validated has source_ids=[] but
@@ -148,7 +228,7 @@ fn run(args: Args) -> Result<()> {
             let fetched = fetch_sources_with_options(
                 &scoped_manifest,
                 &args.cache_root,
-                &fetch_options(&args),
+                &fetch_options(&args, &pipeline_env),
             )?;
             let artifacts = build_targets(&manifest, &args, &fetched)?;
             print_fetch_summary(&args.manifest_path, &fetched);
@@ -159,10 +239,11 @@ fn run(args: Args) -> Result<()> {
 }
 
 /// Options for fetching; `--locked` makes the fetch verify pins and the lock file.
-fn fetch_options(args: &Args) -> FetchOptions {
+fn fetch_options(args: &Args, env: &PipelineEnv) -> FetchOptions {
     FetchOptions {
         force: args.force,
         locked: args.locked,
+        env: env.clone(),
         ..Default::default()
     }
 }
@@ -202,9 +283,12 @@ fn build_targets(
         .replace('T', "-")
         .replace('Z', "");
 
+    let build_options = PipelineBuildOptions {
+        previous_runtime_dir: args.previous_runtime.clone(),
+    };
     let mut artifacts = Vec::new();
     for target in targets {
-        let artifact = build_pipeline_target(
+        let artifact = build_pipeline_target_with_options(
             manifest,
             args.manifest_path.parent().unwrap_or(Path::new(".")),
             target,
@@ -213,6 +297,7 @@ fn build_targets(
             &args.output_root,
             &dataset_version,
             &generated_at,
+            &build_options,
         )
         .with_context(|| format!("failed to build target {}", target.id))?;
         artifacts.push(artifact);
@@ -225,6 +310,28 @@ fn build_targets(
             .cloned()
             .collect::<Vec<_>>();
         sync_runtime_projections(sync_root, &selected_artifacts)?;
+    }
+
+    if let Some(dataset_out) = &args.dataset_out {
+        for artifact in artifacts
+            .iter()
+            .filter(|artifact| requested_target_ids.contains(artifact.target_id.as_str()))
+        {
+            let Some(web_debug_dir) = artifact.outputs.web_debug_dir.as_ref() else {
+                continue;
+            };
+            let summary = build_dataset_layout(Path::new(web_debug_dir), dataset_out)
+                .with_context(|| {
+                    format!("failed to build dataset layout for {}", artifact.target_id)
+                })?;
+            println!(
+                "dataset layout: {} ({} artifacts, {} bytes) -> {}",
+                summary.dataset_version,
+                summary.artifact_count,
+                summary.total_bytes,
+                summary.current_json.display()
+            );
+        }
     }
 
     Ok(artifacts)
@@ -354,7 +461,7 @@ fn print_build_summary(artifacts: &[PipelineArtifactManifest]) {
 fn help_text() -> String {
     [
         "Usage:",
-        "  cargo run -p aetrain-pipeline -- [run|fetch|build] [options]",
+        "  cargo run -p aetrain-pipeline -- [run|fetch|build|enrich-edges] [options]",
         "",
         "Options:",
         "  --manifest PATH         Manifest file (default: data/manifests/stage1.sources.toml)",
@@ -363,6 +470,12 @@ fn help_text() -> String {
         "  --output-root DIR       Build artifact root (default: data/build/stage1)",
         "  --target TARGET_ID      Target to build (repeatable)",
         "  --sync-web-debug DIR    Copy runtime/web-debug artifacts into DIR after build",
+        "  --previous-runtime DIR  Previous production runtime dir (its cities.json); aggregate",
+        "                          targets publish city-id-redirects.json against it",
+        "  --dataset-out DIR       Also write the versioned datasets/<version>/ layout into DIR",
+        "  layout --input FLAT --dataset-out DIR [--tile-target-bytes N] [--boot-only]",
+        "                          Convert a flat web-debug dir to the versioned layout",
+        "  --data-dir DIR          enrich-edges: exported web artifact dir (default: apps/web/public/data/production)",
         "  --force                 Force source re-download during fetch/run",
         "  --locked                Require sha256 pins on every source and verify them (and",
         "                          data/manifests/sources.lock.toml) during fetch/run/build;",
@@ -383,7 +496,7 @@ mod tests {
 
     fn parse_args(args: &[&str]) -> Args {
         match parse(args).expect("parse ok") {
-            ParseOutcome::Run(args) => args,
+            ParseOutcome::Run(args) => *args,
             ParseOutcome::Help => panic!("unexpected help"),
         }
     }
@@ -400,8 +513,23 @@ mod tests {
         assert_eq!(args.output_root, PathBuf::from("data/build/stage1"));
         assert!(args.target_ids.is_empty());
         assert_eq!(args.sync_web_debug, None);
+        assert_eq!(args.previous_runtime, None);
         assert!(!args.force);
         assert!(!args.locked);
+    }
+
+    #[test]
+    fn parses_previous_runtime_flag() {
+        let args = parse_args(&[
+            "run",
+            "--previous-runtime",
+            "apps/web/public/data/production",
+        ]);
+        assert_eq!(
+            args.previous_runtime,
+            Some(PathBuf::from("apps/web/public/data/production"))
+        );
+        assert!(help_text().contains("--previous-runtime"));
     }
 
     #[test]
@@ -458,10 +586,10 @@ mod tests {
     fn locked_flag_feeds_fetch_options() {
         let args = parse_args(&["fetch", "--locked"]);
         assert!(args.locked);
-        let options = fetch_options(&args);
+        let options = fetch_options(&args, &PipelineEnv::default());
         assert!(options.locked);
         assert!(!options.force);
-        assert!(!fetch_options(&parse_args(&["fetch"])).locked);
+        assert!(!fetch_options(&parse_args(&["fetch"]), &PipelineEnv::default()).locked);
         assert!(help_text().contains("--locked"));
     }
 

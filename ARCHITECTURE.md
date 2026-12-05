@@ -426,6 +426,71 @@ Fields:
 - `change_count_estimate`
 - `source_confidence`
 - `provenance`
+- itinerary fields (all optional, see below): `night`, `direct`,
+  `frequency_per_weekday`, `first_departure`, `last_departure`, `operators[]`
+
+An edge is a hop: two consecutive mapped city stops of a GTFS trip. A trip
+through several cities produces several edges, so leg-level questions ("how
+many changes from Paris to Milan?") are answered by combining edges, not by
+one edge.
+
+#### Itinerary fields
+
+Added by the edge-enrichment stage (`aetrain-normalize/src/edge_enrichment.rs`,
+run after cross-source merge in `build_pipeline_target`). Every field has a
+serde default, so datasets written before them still load, and empty values
+are not serialized.
+
+| Field | Rule |
+| --- | --- |
+| `service_class` | `high_speed`, `intercity`, `inter_regional`, `regional`, `suburban`, `sleeper`, `ferry`. GTFS `route_type` wins where it is specific (101/102/114 and so on, sleeper 105). Name heuristics (ordered regexes in `data/manifests/edge-service-rules.toml`) apply only to the generic types (2, 3 and unknown). Unknown stays `regional`, the value used before classification existed. Taken from the fastest serving pattern; ties go to the higher class, then to more weekday departures. |
+| `night` | Brand list (Nightjet, Intercités de nuit, ...) in the rules file, or a time rule (departs 20:00-02:00 and rides over 300 minutes), or `sleeper` class. |
+| `direct` | `true` when a service pattern or GTFS trip provenance serves the pair. Otherwise a bounded transfer search runs (RAPTOR-style rounds, per-city minimum change time from `[transfer]` in the rules file, at most `max_changes` changes, 48 h window, boarding budget). `null` when nothing is found: unknown is never reported as "not direct". |
+| `change_count_estimate` | `0` for direct edges, otherwise the fewest changes the bounded search finds (a proxy for the fastest journey, not a guarantee). `null` when unknown. |
+| `frequency_per_weekday` | Departures of the serving patterns on a representative Wednesday: the Wednesday nearest the midpoint of the feed's service window, active services from `calendar.txt` plus `calendar_dates.txt` exceptions. `null` without schedule data. |
+| `first_departure`, `last_departure` | Local `HH:MM` of the earliest and latest of those departures, offset to the edge's own stop and shown modulo 24 h. |
+| `operators` | Agency names, deduplicated, ordered by trip share. A per-source default (`[[source_operators]]`) fills in when a feed has no agency names. |
+
+#### Compact boot payload and lazy side artifact
+
+`edges.json` is on the boot path, so it keeps only the cheap fields
+(`service_class`, `change_count_estimate`, `night`, `direct`). The verbose
+ones move to artifacts that the web app fetches lazily the first time a trip
+has two stops:
+
+- `edge-details.json`: per directed pair `frequency_per_weekday`,
+  `first_departure`, `last_departure`, `operators[]` (each with an optional
+  `booking_provider` id) and `lines[]`, indices into a shared line table.
+  `lines` lets the browser count a multi-hop leg's changes (greedy minimal
+  line cover); a hop without line data makes the leg's changes "unknown".
+- `booking-providers.json`: the providers from
+  `data/manifests/booking-providers.toml` (id, name, homepage, `prefill`,
+  optional `url_template`). Match regexes stay build-side.
+
+`aetrain-pipeline enrich-edges [--data-dir DIR]` re-runs the enrichment over an
+already exported directory (`edges.json` plus `services/`) and rewrites
+`edges.json` compactly and the two side artifacts.
+
+#### Booking links
+
+Booking URLs come only from the curated table in `data/manifests/`. A
+template is accepted only for a documented prefill pattern (https, placeholders
+`{from} {to} {date} {time}`, values percent-encoded). If a placeholder has no
+value the operator homepage is used; parameters are never invented. All
+shipped providers are homepage links (`prefill = false`). The web app renders
+the link with `target="_blank" rel="noopener noreferrer"`.
+
+#### Routing with changes
+
+The planner takes an optional transfer penalty (minutes per change, default 0):
+`cost = minutes + penalty * changes`, where `changes` is the sum of the path
+edges' `change_count_estimate` (unknown counts as 0). `time` stays pure travel
+minutes; `cost`, `changes` and per-leg `legChanges` are added to route results.
+Rust (`aetrain-routing`, exposed through wasm as `setTransferPenalty`) and the
+TypeScript fallback (`planner-core.ts`) share the same semantics and the same
+test graph. The penalty is per edge, so it prices hop-level changes only;
+changes between hops of one route are not priced (line-aware routing is future
+work). The web app keeps the penalty at 0 and does not put it in the URL.
 
 Important rule:
 
@@ -440,6 +505,30 @@ ID format (minted in `packages/rust/aetrain-normalize/src/sncf.rs`):
   `packages/rust/aetrain-normalize/src/stable_id.rs` (explicit SipHash-1-3, so
   IDs do not change with the Rust toolchain). Normalization rejects collisions.
 - Example from the production dataset: `a-coruna-es-ded13bdd`
+
+The `<country>` part is the city's geometric country, not the feed's. A feed
+routinely references stops across a border (Prague in a German feed), so the
+aggregate step assigns each city's `country_code` by point-in-polygon against
+the vendored Natural Earth boundaries (`data/reference/europe-countries.geojson`,
+`packages/rust/aetrain-normalize/src/country.rs`). Points within 2 km of a
+polygon but inside none snap to the nearest one; points with no country
+(open sea) keep the feed value and are reported as unresolved. Correcting a
+country swaps the `<country>` segment of the ID and keeps the suffix
+(`praha-de-979d6318` becomes `praha-cz-979d6318`).
+
+Because IDs are persisted in shared URLs, every ID change is published in
+`city-id-redirects.json` (old ID -> current ID), computed against the previous
+production `cities.json` (`--previous-runtime`). The web app loads it as an
+optional artifact (`apps/web/src/data/city-id-redirects.ts`) and
+`resolvePlannerUrlTrip` follows it, so old `#v2;t=...` links keep resolving.
+Datasets without the artifact load exactly as before.
+
+`population`, `interest_score`, `wikidata_qid` and `aliases` are enrichment,
+never identity. They come from the cached Wikidata snapshot
+(`data/manifests/README.md`, "City enrichment"): QID, multilingual labels and
+aliases (so "Vienna" finds Wien), latest population, and a deterministic
+`interest_score` (1-10) blended from sitelinks, population, station count and
+rail degree. `display_name` is never changed by enrichment.
 
 URL and routing use these IDs throughout. The routing planner
 (`packages/rust/aetrain-routing/src/planner.rs`) is keyed by `city_id`, and
@@ -521,6 +610,12 @@ override must record:
 ## Decision 8: Wikidata is build-time only
 
 The frontend must not call Wikidata directly.
+
+The pipeline consumes a cached Wikidata snapshot of European settlements with a
+railway station (`wikidata-settlements` source, `adapter = "wikidata_sparql"`).
+It is fetched per country with paged, rate-limited SPARQL queries, cached under
+`cache/raw/`, and pinned in `sources.lock.toml` like every other source, so
+enrichment never touches the network during a build.
 
 Wikidata enrichment is an offline step that produces cached, versioned fields
 for the app dataset.
@@ -651,6 +746,13 @@ The pipeline should build an alias/search index containing:
 - country hints where useful
 
 The browser then loads a ready-to-use search structure keyed to `city_id`.
+
+Both engines (TypeScript `searchCities` in `planner-core.ts`, Rust
+`PlannerGraph::search_cities`) match diacritic-folded names and aliases and rank
+identically: exact name/alias, then name/alias prefix, then any substring
+(country or combined text), each tier ordered by interest, population, name,
+id. Aliases ride along in the search index (`aliasesNormalized`) and in
+`PlannerNode.aliases` for the wasm engine.
 
 ## Decision 14: Attribution is a first-class artifact
 

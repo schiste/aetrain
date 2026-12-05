@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs::File,
+    io::Read,
     path::Path,
 };
 
@@ -337,12 +338,6 @@ struct GtfsServiceCalendarSummary {
     last_date: Option<String>,
 }
 
-#[derive(Deserialize)]
-struct GtfsCalendarDateRow {
-    service_id: String,
-    date: String,
-}
-
 #[derive(Clone, Debug)]
 struct RawServiceStop {
     stop_sequence: u32,
@@ -366,6 +361,37 @@ struct ServicePatternAccumulator {
     trip_ids: BTreeSet<String>,
     service_ids: BTreeSet<String>,
     headsigns: BTreeSet<String>,
+    route_meta: Option<GtfsRouteMeta>,
+    /// First-stop departure minutes of trips active on the representative
+    /// weekday (see `gtfs_calendar`).
+    weekday_departure_minutes: Vec<u16>,
+}
+
+/// Route-level display metadata used by service classification and operator
+/// attribution (never by routing).
+#[derive(Clone, Debug, Default)]
+struct GtfsRouteMeta {
+    agency_name: Option<String>,
+    short_name: Option<String>,
+    long_name: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct GtfsRouteMetaRow {
+    route_id: String,
+    #[serde(default)]
+    agency_id: Option<String>,
+    #[serde(default)]
+    route_short_name: Option<String>,
+    #[serde(default)]
+    route_long_name: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct GtfsAgencyRow {
+    #[serde(default)]
+    agency_id: Option<String>,
+    agency_name: String,
 }
 
 #[allow(clippy::too_many_arguments)] // Public API re-exported from aetrain-normalize.
@@ -1459,6 +1485,7 @@ fn build_city_edges(
             service_kind: ServiceKind::Rail,
             service_class: ServiceClass::Regional,
             change_count_estimate: Some(0),
+            itinerary: Default::default(),
             source_confidence: edge.source_confidence,
             provenance: edge.provenance.clone(),
         });
@@ -1991,6 +2018,8 @@ fn build_gtfs_service_patterns(
     let route_types = load_route_types_from_gtfs(gtfs_path)?;
     let trip_descriptors = load_service_trip_descriptors_from_gtfs(gtfs_path, &route_types)?;
     let calendar_summaries = load_service_calendar_summaries_from_gtfs(gtfs_path)?;
+    let route_meta = load_route_meta_from_gtfs(gtfs_path)?;
+    let service_calendars = crate::gtfs_calendar::load_service_calendars(gtfs_path)?;
     let gtfs_station_by_key = gtfs_stations
         .iter()
         .map(|station| (station.station_key.clone(), station))
@@ -2072,7 +2101,19 @@ fn build_gtfs_service_patterns(
                     trip_ids: BTreeSet::new(),
                     service_ids: BTreeSet::new(),
                     headsigns: BTreeSet::new(),
+                    route_meta: route_meta.get(&descriptor.route_id).cloned(),
+                    weekday_departure_minutes: Vec::new(),
                 });
+        if let Some(service_id) = descriptor.service_id.as_deref()
+            && service_calendars.active_service_ids.contains(service_id)
+            && let Some(first_departure) = stops
+                .first()
+                .and_then(|stop| stop.departure_seconds.or(stop.arrival_seconds))
+        {
+            accumulator
+                .weekday_departure_minutes
+                .push((first_departure / 60).min(u32::from(u16::MAX)) as u16);
+        }
         accumulator.trip_ids.insert(trip_id);
         if let Some(service_id) = non_empty(descriptor.service_id.as_deref()) {
             accumulator.service_ids.insert(service_id);
@@ -2084,7 +2125,13 @@ fn build_gtfs_service_patterns(
 
     let mut patterns = pattern_accumulators
         .into_values()
-        .map(|accumulator| service_pattern_record(accumulator, &calendar_summaries))
+        .map(|accumulator| {
+            service_pattern_record(
+                accumulator,
+                &calendar_summaries,
+                service_calendars.representative_weekday.as_deref(),
+            )
+        })
         .collect::<Result<Vec<_>>>()?;
     patterns.sort_by(|left, right| {
         left.source_id
@@ -2097,6 +2144,63 @@ fn build_gtfs_service_patterns(
         schema_version: aetrain_domain::DATASET_SCHEMA_VERSION,
         patterns,
     })
+}
+
+fn load_route_meta_from_gtfs(gtfs_path: &Path) -> Result<HashMap<String, GtfsRouteMeta>> {
+    let file =
+        File::open(gtfs_path).with_context(|| format!("failed to open {}", gtfs_path.display()))?;
+    let mut archive = ZipArchive::new(file).context("failed to open GTFS archive")?;
+
+    // agency.txt is optional in practice; a missing file just means no
+    // operator names (the enrichment falls back to the feed publisher).
+    let mut agency_names = HashMap::<String, String>::new();
+    let mut only_agency: Option<String> = None;
+    let mut agency_count = 0usize;
+    if let Some(entry) = resolve_gtfs_archive_member_name(&mut archive, "agency.txt") {
+        let agencies = archive
+            .by_name(&entry)
+            .context("missing agency.txt in GTFS archive")?;
+        let mut reader = ReaderBuilder::new().trim(Trim::All).from_reader(agencies);
+        for row in reader.deserialize::<GtfsAgencyRow>() {
+            let row = row.context("failed to parse GTFS agency")?;
+            let Some(name) = non_empty(Some(&row.agency_name)) else {
+                continue;
+            };
+            agency_count += 1;
+            only_agency = Some(name.clone());
+            agency_names.insert(row.agency_id.unwrap_or_default(), name);
+        }
+    }
+
+    let routes_entry = resolve_gtfs_archive_member_name(&mut archive, "routes.txt")
+        .context("missing routes.txt in GTFS archive")?;
+    let routes = archive
+        .by_name(&routes_entry)
+        .context("missing routes.txt in GTFS archive")?;
+    let mut reader = ReaderBuilder::new().trim(Trim::All).from_reader(routes);
+    let mut meta = HashMap::new();
+    for row in reader.deserialize::<GtfsRouteMetaRow>() {
+        let row = row.context("failed to parse GTFS route")?;
+        // `agency_id` may be omitted when the feed has a single agency.
+        let agency_name = match row.agency_id.as_deref().and_then(|id| non_empty(Some(id))) {
+            Some(id) => agency_names.get(&id).cloned(),
+            None if agency_count == 1 => only_agency.clone(),
+            None => agency_names.get("").cloned(),
+        };
+        meta.insert(
+            row.route_id,
+            GtfsRouteMeta {
+                agency_name,
+                short_name: row
+                    .route_short_name
+                    .and_then(|value| non_empty(Some(&value))),
+                long_name: row
+                    .route_long_name
+                    .and_then(|value| non_empty(Some(&value))),
+            },
+        );
+    }
+    Ok(meta)
 }
 
 fn load_route_types_from_gtfs(gtfs_path: &Path) -> Result<HashMap<String, i16>> {
@@ -2155,43 +2259,184 @@ fn load_service_calendar_summaries_from_gtfs(
     let file =
         File::open(gtfs_path).with_context(|| format!("failed to open {}", gtfs_path.display()))?;
     let mut archive = ZipArchive::new(file).context("failed to open GTFS archive")?;
-    let Some(calendar_dates_entry) =
-        resolve_gtfs_archive_member_name(&mut archive, "calendar_dates.txt")
-    else {
-        return Ok(HashMap::new());
-    };
-    let calendar_dates = archive
-        .by_name(&calendar_dates_entry)
-        .context("missing calendar_dates.txt in GTFS archive")?;
-    let mut reader = ReaderBuilder::new()
-        .trim(Trim::All)
-        .from_reader(calendar_dates);
-    let mut summaries = HashMap::<String, GtfsServiceCalendarSummary>::new();
-    for row in reader.deserialize::<GtfsCalendarDateRow>() {
-        let row = row.context("failed to parse GTFS calendar date")?;
+    let calendar_entry = resolve_gtfs_archive_member_name(&mut archive, "calendar.txt");
+    let calendar_dates_entry = resolve_gtfs_archive_member_name(&mut archive, "calendar_dates.txt");
+    let mut days = HashMap::<String, BTreeSet<i32>>::new();
+    if let Some(entry) = calendar_entry {
+        let member = archive
+            .by_name(&entry)
+            .context("missing calendar.txt in GTFS archive")?;
+        expand_gtfs_calendar(member, &mut days, max_gtfs_calendar_service_days())?;
+    }
+    if let Some(entry) = calendar_dates_entry {
+        let member = archive
+            .by_name(&entry)
+            .context("missing calendar_dates.txt in GTFS archive")?;
+        apply_gtfs_calendar_dates(member, &mut days)?;
+    }
+    Ok(days
+        .into_iter()
+        .filter(|(_, set)| !set.is_empty())
+        .map(|(service_id, set)| {
+            let summary = GtfsServiceCalendarSummary {
+                date_count: u32::try_from(set.len()).unwrap_or(u32::MAX),
+                first_date: set.first().map(|day| format_gtfs_day(*day)),
+                last_date: set.last().map(|day| format_gtfs_day(*day)),
+            };
+            (service_id, summary)
+        })
+        .collect())
+}
+
+/// Longest `calendar.txt` range expanded per service (guards hostile feeds).
+const MAX_GTFS_CALENDAR_SPAN_DAYS: i32 = 366 * 20;
+
+/// Default budget of expanded service-days across a whole `calendar.txt`. The
+/// per-row span cap alone still lets millions of rows amplify into billions of
+/// set entries.
+const DEFAULT_MAX_GTFS_CALENDAR_SERVICE_DAYS: u64 = 50_000_000;
+
+/// Budget override: `AETRAIN_MAX_CALENDAR_SERVICE_DAYS`.
+fn max_gtfs_calendar_service_days() -> u64 {
+    std::env::var("AETRAIN_MAX_CALENDAR_SERVICE_DAYS")
+        .ok()
+        .and_then(|value| value.trim().parse().ok())
+        .unwrap_or(DEFAULT_MAX_GTFS_CALENDAR_SERVICE_DAYS)
+}
+
+#[derive(Deserialize)]
+struct GtfsCalendarRow {
+    service_id: String,
+    monday: String,
+    tuesday: String,
+    wednesday: String,
+    thursday: String,
+    friday: String,
+    saturday: String,
+    sunday: String,
+    start_date: String,
+    end_date: String,
+}
+
+fn expand_gtfs_calendar(
+    reader: impl Read,
+    days: &mut HashMap<String, BTreeSet<i32>>,
+    max_total_days: u64,
+) -> Result<()> {
+    let mut reader = ReaderBuilder::new().trim(Trim::All).from_reader(reader);
+    let mut expanded = 0u64;
+    for row in reader.deserialize::<GtfsCalendarRow>() {
+        let row = row.context("failed to parse GTFS calendar row")?;
         let service_id = row.service_id.trim();
-        let date = row.date.trim();
-        if service_id.is_empty() || date.is_empty() {
+        let (Some(start), Some(end)) = (
+            parse_gtfs_day(&row.start_date),
+            parse_gtfs_day(&row.end_date),
+        ) else {
+            continue;
+        };
+        if service_id.is_empty() || end < start || end - start > MAX_GTFS_CALENDAR_SPAN_DAYS {
             continue;
         }
-        let summary = summaries.entry(service_id.to_string()).or_default();
-        summary.date_count = summary.date_count.saturating_add(1);
-        if summary
-            .first_date
-            .as_deref()
-            .is_none_or(|existing| date < existing)
-        {
-            summary.first_date = Some(date.to_string());
-        }
-        if summary
-            .last_date
-            .as_deref()
-            .is_none_or(|existing| date > existing)
-        {
-            summary.last_date = Some(date.to_string());
+        let mask = [
+            row.monday,
+            row.tuesday,
+            row.wednesday,
+            row.thursday,
+            row.friday,
+            row.saturday,
+            row.sunday,
+        ]
+        .map(|flag| flag == "1");
+        let set = days.entry(service_id.to_string()).or_default();
+        for day in start..=end {
+            // 1970-01-01 (day 0) was a Thursday; Monday is index 0.
+            if mask[(day + 3).rem_euclid(7) as usize] {
+                expanded += 1;
+                if expanded > max_total_days {
+                    bail!(
+                        "calendar.txt expands to more than {max_total_days} service-days (service {service_id}); \
+raise AETRAIN_MAX_CALENDAR_SERVICE_DAYS if this feed is legitimate"
+                    );
+                }
+                set.insert(day);
+            }
         }
     }
-    Ok(summaries)
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct GtfsCalendarExceptionRow {
+    service_id: String,
+    date: String,
+    #[serde(default)]
+    exception_type: String,
+}
+
+fn apply_gtfs_calendar_dates(
+    reader: impl Read,
+    days: &mut HashMap<String, BTreeSet<i32>>,
+) -> Result<()> {
+    let mut reader = ReaderBuilder::new().trim(Trim::All).from_reader(reader);
+    let mut removals = Vec::<(String, i32)>::new();
+    for row in reader.deserialize::<GtfsCalendarExceptionRow>() {
+        let row = row.context("failed to parse GTFS calendar date")?;
+        let service_id = row.service_id.trim();
+        let Some(day) = parse_gtfs_day(&row.date) else {
+            continue;
+        };
+        if service_id.is_empty() {
+            continue;
+        }
+        // A missing exception_type keeps the historical meaning: an added date.
+        match row.exception_type.trim() {
+            "2" => removals.push((service_id.to_string(), day)),
+            _ => {
+                days.entry(service_id.to_string()).or_default().insert(day);
+            }
+        }
+    }
+    // Removals apply after all additions so file order never matters.
+    for (service_id, day) in removals {
+        if let Some(set) = days.get_mut(&service_id) {
+            set.remove(&day);
+        }
+    }
+    Ok(())
+}
+
+/// Days since 1970-01-01 for a `YYYYMMDD` GTFS date.
+fn parse_gtfs_day(text: &str) -> Option<i32> {
+    let text = text.trim();
+    if text.len() != 8 || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let year: i32 = text[..4].parse().ok()?;
+    let month: i32 = text[4..6].parse().ok()?;
+    let day: i32 = text[6..].parse().ok()?;
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some(era * 146_097 + doe - 719_468)
+}
+
+fn format_gtfs_day(days: i32) -> String {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i32::from(month <= 2);
+    format!("{year:04}{month:02}{day:02}")
 }
 
 fn service_pattern_mode_for_trip(
@@ -2232,9 +2477,12 @@ fn service_pattern_key(
 }
 
 fn service_pattern_record(
-    accumulator: ServicePatternAccumulator,
+    mut accumulator: ServicePatternAccumulator,
     calendar_summaries: &HashMap<String, GtfsServiceCalendarSummary>,
+    representative_weekday: Option<&str>,
 ) -> Result<ServicePatternRecord> {
+    accumulator.weekday_departure_minutes.sort_unstable();
+    let route_meta = accumulator.route_meta.take().unwrap_or_default();
     let pattern_key = service_pattern_key(
         &accumulator.source_id,
         &accumulator.route_id,
@@ -2297,6 +2545,11 @@ fn service_pattern_record(
         mapped_city_count,
         direct_journey_pair_count,
         stops,
+        agency_name: route_meta.agency_name,
+        route_short_name: route_meta.short_name,
+        route_long_name: route_meta.long_name,
+        representative_weekday: representative_weekday.map(str::to_string),
+        weekday_departure_minutes: accumulator.weekday_departure_minutes,
     })
 }
 
@@ -2435,7 +2688,7 @@ fn build_override_lookup(
     Ok(lookup)
 }
 
-fn resolve_gtfs_archive_member_name(
+pub(crate) fn resolve_gtfs_archive_member_name(
     archive: &mut ZipArchive<File>,
     logical_name: &str,
 ) -> Option<String> {
@@ -5161,6 +5414,178 @@ T1,10:30:00,10:35:00,AT:SZG,2\n",
     }
 
     #[test]
+    fn fixture_gtfs_derives_itinerary_fields_end_to_end() {
+        // T1/T2 run Mon-Fri (so on the representative Wednesday), T3 only on
+        // weekends; T1 is the fastest.
+        let zip_path = write_test_gtfs_zip(
+            "aetrain-itinerary-test.zip",
+            &[
+                (
+                    "stops.txt",
+                    "stop_id,stop_name,stop_lat,stop_lon,location_type,parent_station\n\
+StopArea:OCE8727100,Paris Nord,48.8809,2.3553,1,\n\
+StopArea:OCE8772319,Lyon Part Dieu,45.7604,4.8599,1,\n",
+                ),
+                (
+                    "agency.txt",
+                    "agency_id,agency_name,agency_url,agency_timezone\nA1,SNCF Voyageurs,https://x.example,Europe/Paris\n",
+                ),
+                (
+                    "routes.txt",
+                    "route_id,agency_id,route_short_name,route_long_name,route_type\nR1,A1,TGV INOUI,,2\n",
+                ),
+                (
+                    "trips.txt",
+                    "route_id,trip_id,service_id\nR1,T1,WK\nR1,T2,WK\nR1,T3,WE\n",
+                ),
+                (
+                    "calendar.txt",
+                    "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n\
+WK,1,1,1,1,1,0,0,20260101,20261231\n\
+WE,0,0,0,0,0,1,1,20260101,20261231\n",
+                ),
+                (
+                    "stop_times.txt",
+                    "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n\
+T1,06:00:00,06:00:00,StopArea:OCE8727100,1\n\
+T1,08:00:00,08:00:00,StopArea:OCE8772319,2\n\
+T2,17:30:00,17:30:00,StopArea:OCE8727100,1\n\
+T2,19:30:00,19:30:00,StopArea:OCE8772319,2\n\
+T3,09:00:00,09:00:00,StopArea:OCE8727100,1\n\
+T3,11:00:00,11:00:00,StopArea:OCE8772319,2\n",
+                ),
+            ],
+        )
+        .expect("test GTFS zip should be created");
+        let stations_csv_path = write_text_file(
+            "aetrain-itinerary-stations-test.csv",
+            "id,nom,position_geographique,codeinsee,codes_uic\n\
+ref-paris-nord,Paris Nord,\"48.8809,2.3553\",75056,8727100\n\
+ref-lyon-part-dieu,Lyon Part Dieu,\"45.7604,4.8599\",69123,8772319\n",
+        )
+        .expect("station reference CSV should be created");
+
+        let output = build_sncf_dataset(
+            &zip_path,
+            &stations_csv_path,
+            None,
+            "sncf-fr-gtfs",
+            "sncf-fr-stations",
+            None,
+            "test-version",
+            "2026-05-08T18:00:00Z",
+            Vec::new(),
+            &ManualOverrideRegistry::default(),
+        )
+        .expect("sncf dataset should build");
+
+        assert_eq!(output.services.patterns.len(), 1);
+        let pattern = &output.services.patterns[0];
+        assert_eq!(pattern.agency_name.as_deref(), Some("SNCF Voyageurs"));
+        assert_eq!(pattern.route_short_name.as_deref(), Some("TGV INOUI"));
+        assert_eq!(pattern.trip_count, 3);
+        // 2026-01-01..2026-12-31 -> Wednesday 2026-07-01; the weekend trip is excluded.
+        assert_eq!(pattern.representative_weekday.as_deref(), Some("20260701"));
+        assert_eq!(pattern.weekday_departure_minutes, vec![360, 1050]);
+
+        let rules = crate::service_rules::ServiceRules::default_rules().unwrap();
+        let booking = crate::booking::BookingTable::default_table().unwrap();
+        let enriched = crate::edge_enrichment::enrich_edges(
+            &output.edges,
+            &output.services.patterns,
+            &rules,
+            &booking,
+        );
+        assert_eq!(enriched.edges.len(), 1);
+        let edge = &enriched.edges[0];
+        // Generic route_type 2 + name "TGV INOUI" -> high speed (names are the fallback).
+        assert_eq!(edge.service_class, ServiceClass::HighSpeed);
+        assert!(!edge.itinerary.night);
+        assert_eq!(edge.itinerary.direct, Some(true));
+        assert_eq!(edge.change_count_estimate, Some(0));
+        assert_eq!(edge.itinerary.frequency_per_weekday, Some(2));
+        assert_eq!(edge.itinerary.first_departure.as_deref(), Some("06:00"));
+        assert_eq!(edge.itinerary.last_departure.as_deref(), Some("17:30"));
+        assert_eq!(edge.itinerary.operators, vec!["SNCF Voyageurs".to_string()]);
+        assert_eq!(
+            enriched.details.edges[0].operators[0]
+                .booking_provider
+                .as_deref(),
+            Some("sncf-connect")
+        );
+
+        let _ = fs::remove_file(zip_path);
+        let _ = fs::remove_file(stations_csv_path);
+    }
+
+    #[test]
+    fn gtfs_basic_non_sncf_feed_yields_operators_and_class() {
+        // A German-style feed through the generic gtfs_basic path: the agency
+        // name and route name must reach the service pattern, so the enriched
+        // edge reports a real operator and class instead of "regional".
+        let zip_path = write_test_gtfs_zip(
+            "aetrain-db-itinerary-test.zip",
+            &[
+                (
+                    "stops.txt",
+                    "stop_id,stop_name,stop_lat,stop_lon,location_type,parent_station\n\
+S1,Koeln Hbf,50.9430,6.9589,0,\n\
+S2,Frankfurt Hbf,50.1070,8.6638,0,\n",
+                ),
+                (
+                    "agency.txt",
+                    "agency_id,agency_name,agency_url,agency_timezone\nDB,Deutsche Bahn,https://db.example,Europe/Berlin\n",
+                ),
+                (
+                    "routes.txt",
+                    "route_id,agency_id,route_short_name,route_long_name,route_type\nR1,DB,ICE 27,,2\n",
+                ),
+                ("trips.txt", "route_id,trip_id,service_id\nR1,T1,WK\n"),
+                (
+                    "calendar.txt",
+                    "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n\
+WK,1,1,1,1,1,1,1,20260101,20261231\n",
+                ),
+                (
+                    "stop_times.txt",
+                    "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n\
+T1,08:00:00,08:00:00,S1,1\n\
+T1,09:05:00,09:05:00,S2,2\n",
+                ),
+            ],
+        )
+        .expect("test GTFS zip should be created");
+        let output = build_gtfs_basic_dataset(
+            &zip_path,
+            "de-db-gtfs",
+            "DE",
+            "test-version",
+            "2026-05-09T10:30:00Z",
+            Vec::new(),
+            &ManualOverrideRegistry::default(),
+        )
+        .expect("gtfs_basic feed should build");
+        assert_eq!(output.services.patterns.len(), 1);
+        assert_eq!(
+            output.services.patterns[0].agency_name.as_deref(),
+            Some("Deutsche Bahn")
+        );
+        let rules = crate::service_rules::ServiceRules::default_rules().unwrap();
+        let booking = crate::booking::BookingTable::default_table().unwrap();
+        let enriched = crate::edge_enrichment::enrich_edges(
+            &output.edges,
+            &output.services.patterns,
+            &rules,
+            &booking,
+        );
+        let edge = &enriched.edges[0];
+        assert_eq!(edge.service_class, ServiceClass::HighSpeed);
+        assert_eq!(edge.itinerary.operators, vec!["Deutsche Bahn".to_string()]);
+        assert_eq!(edge.itinerary.frequency_per_weekday, Some(1));
+        let _ = fs::remove_file(zip_path);
+    }
+
+    #[test]
     fn sncf_dataset_exports_shape_segment_geometry() {
         let zip_path = write_test_gtfs_zip(
             "aetrain-shapes-test.zip",
@@ -5453,6 +5878,73 @@ ref-saint-cyr,Saint-Cyr-en-Val,\"47.819215,1.947581\",45272,87543116\n",
         let _ = fs::remove_file(zip_path);
         let _ = fs::remove_file(stations_csv_path);
         let _ = fs::remove_file(rail_geojson_path);
+    }
+
+    #[test]
+    fn calendar_txt_weekday_masks_combine_with_calendar_date_exceptions() {
+        // 2026-05-04 is a Monday. WEEK runs Mon-Fri for two weeks (10 days), minus one
+        // removed day, plus one added Saturday; ONLY_ADDS has no calendar.txt row;
+        // GONE loses every date and disappears.
+        let zip_path = write_test_gtfs_zip(
+            "aetrain-calendar-txt-test.zip",
+            &[
+                (
+                    "calendar.txt",
+                    "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n\
+WEEK,1,1,1,1,1,0,0,20260504,20260515\n\
+GONE,0,0,0,0,0,0,1,20260503,20260503\n",
+                ),
+                (
+                    "calendar_dates.txt",
+                    "service_id,date,exception_type\n\
+WEEK,20260506,2\n\
+WEEK,20260516,1\n\
+WEEK,20260601,2\n\
+GONE,20260503,2\n\
+ONLY_ADDS,20260701,1\n\
+ONLY_ADDS,20260702,1\n",
+                ),
+            ],
+        )
+        .expect("test GTFS zip should be created");
+        let summaries = load_service_calendar_summaries_from_gtfs(&zip_path)
+            .expect("calendar summaries should load");
+        let _ = fs::remove_file(zip_path);
+
+        let week = &summaries["WEEK"];
+        assert_eq!(week.date_count, 10, "10 weekdays - 1 removed + 1 added");
+        assert_eq!(week.first_date.as_deref(), Some("20260504"));
+        assert_eq!(week.last_date.as_deref(), Some("20260516"));
+        let adds = &summaries["ONLY_ADDS"];
+        assert_eq!(adds.date_count, 2);
+        assert_eq!(adds.first_date.as_deref(), Some("20260701"));
+        assert!(!summaries.contains_key("GONE"));
+    }
+
+    #[test]
+    fn calendar_txt_expansion_budget_is_enforced() {
+        let csv = "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n\
+A,1,1,1,1,1,1,1,20260101,20260110\n\
+B,1,1,1,1,1,1,1,20260101,20260110\n";
+        let mut days = HashMap::new();
+        expand_gtfs_calendar(csv.as_bytes(), &mut days, 20).expect("exactly on budget");
+        assert_eq!(days["A"].len() + days["B"].len(), 20);
+        let mut days = HashMap::new();
+        let error = expand_gtfs_calendar(csv.as_bytes(), &mut days, 19)
+            .expect_err("one day over budget must fail");
+        let message = format!("{error:#}");
+        assert!(message.contains("service-days") && message.contains("service B"));
+    }
+
+    #[test]
+    fn gtfs_day_conversion_round_trips() {
+        for text in ["19700101", "20000229", "20261231", "20240229", "21000301"] {
+            let day = parse_gtfs_day(text).expect("valid date");
+            assert_eq!(format_gtfs_day(day), text);
+        }
+        assert_eq!(parse_gtfs_day("19700101"), Some(0));
+        assert_eq!(parse_gtfs_day("20261301"), None);
+        assert_eq!(parse_gtfs_day("2026-05-01"), None);
     }
 
     #[test]

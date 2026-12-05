@@ -60,6 +60,41 @@ export function fitBoundsZoom(
   return Math.log2(scale / WORLD_SIZE);
 }
 
+export interface ViewportInsets {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+}
+
+/**
+ * Camera that frames `bounds` inside the part of the viewport left after
+ * subtracting `insets` (e.g. a bottom sheet covering the lower edge). The
+ * zoom is capped at `maxZoom` so a single point or a tiny cluster does not
+ * zoom to street level.
+ */
+export function cameraForBounds(
+  bounds: MapBounds,
+  size: MapSize,
+  insets: ViewportInsets,
+  maxZoom = 9
+): MapView {
+  const available: MapSize = {
+    x: Math.max(1, size.x - insets.left - insets.right),
+    y: Math.max(1, size.y - insets.top - insets.bottom)
+  };
+  const zoom = Math.min(maxZoom, fitBoundsZoom(bounds, available, 0));
+  const center = boundsCenter(bounds);
+  const centerWorld = mercatorProject(center.lon, center.lat);
+  const scale = scaleForZoom(zoom);
+  // The bounds centre must land on the centre of the *inset* viewport, which
+  // is offset from the canvas centre by half the inset difference.
+  const cameraWorldX = centerWorld.x - (insets.left - insets.right) / (2 * scale);
+  const cameraWorldY = centerWorld.y - (insets.top - insets.bottom) / (2 * scale);
+  const camera = mercatorUnproject(cameraWorldX, cameraWorldY);
+  return { lat: camera.lat, lon: camera.lon, zoom };
+}
+
 export function mercatorProject(lon: number, lat: number): WorldPoint {
   const clampedLat = clamp(lat, -MAX_MERCATOR_LAT, MAX_MERCATOR_LAT);
   const normalizedLon = clamp(lon, -180, 180);

@@ -13,6 +13,9 @@ Status intent:
 
 - `onboarded_manifest_ready`: the current pipeline can fetch and normalize the
   feed with existing adapters
+- `onboarded_with_credentials`: the manifest source is fully wired, but it is
+  skipped (with a warning) until the operator supplies credentials or a
+  location through environment variables
 - `ready_after_catalog_resolver`: the source is official and usable, but the
   published URL changes over time and needs a resolver step
 - `ready_with_api_key_support`: the source is official, but download requires a

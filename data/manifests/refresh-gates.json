@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "_comment": "Release-gate policy for the scheduled data refresh (scripts/check-dataset-gates.mjs, docs/data-refresh.md). Every pipeline gate_results entry that fails is a hard failure unless relaxed here. gate_ceilings are ratchets: tighten them towards the roadmap targets (docs/data-hardening-roadmap.md, Phase B: station-like < 100, zz < 250) as the dataset improves; never raise them without a reviewed reason.",
+  "min_service_horizon_days": 14,
+  "service_horizon_exempt_sources": [],
+  "advisory_gates": [],
+  "gate_ceilings": {
+    "residual_station_like_city_count": { "max": 150 },
+    "residual_zz_city_count": { "max": 400 }
+  },
+  "max_total_city_drop_pct": 10,
+  "max_country_city_drop_pct": 25,
+  "country_drop_min_previous_cities": 20,
+  "required_corridors": [],
+  "min_service_sources": 1
+}

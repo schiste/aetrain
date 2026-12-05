@@ -38,10 +38,11 @@ export function buildProductionPlannerData({
   rawCities,
   rawEdges,
   rawEdgeGeometries,
-  rawStations
+  rawStations,
+  rawCityIdRedirects
 }: ProductionArtifactBundle): PlannerDataset {
   assertProductionArtifactBundle(
-    { meta, rawCities, rawEdges, rawEdgeGeometries, rawStations },
+    { meta, rawCities, rawEdges, rawEdgeGeometries, rawStations, rawCityIdRedirects },
     "Production runtime artifact bundle"
   );
   diagnostics.debug("adapting production runtime bundle", {
@@ -100,7 +101,9 @@ export function buildProductionPlannerData({
 
   const cities: PlannerCity[] = rawCities.map((city): PlannerCity => {
     const degree = neighborMap.get(city.city_id)?.size || 0;
-    const population = city.population ?? derivePopulation(degree, city.station_ids?.length || 1);
+    const popDerived = city.population == null;
+    const interestDerived = city.interest_score == null;
+    const population = city.population ?? derivePopulation(degree, (city.station_count ?? city.station_ids?.length) || 1);
     const interest = city.interest_score ?? deriveInterest(degree);
     const mapLocation = city.map_location ?? city.location;
 
@@ -111,7 +114,9 @@ export function buildProductionPlannerData({
       lon: mapLocation.lon,
       country: countryLabel(city.country_code),
       pop: population,
-      interest
+      popDerived,
+      interest,
+      interestDerived
     };
   });
 
@@ -186,13 +191,28 @@ export function buildProductionPlannerData({
       geometry = fallbackGeometry;
     }
 
-    routePairs.push({
+    const pair: RoutePair = {
       from,
       minutes: edge.duration_min,
       to,
       geometry,
       isStubGeometry: !directGeometry
-    });
+    };
+    // Itinerary attributes are optional (datasets written before them lack
+    // them) and only attached when present, keeping route pairs compact.
+    if (typeof edge.change_count_estimate === "number") {
+      pair.changes = edge.change_count_estimate;
+    }
+    if (typeof edge.service_class === "string") {
+      pair.serviceClass = edge.service_class;
+    }
+    if (edge.night === true) {
+      pair.night = true;
+    }
+    if (typeof edge.direct === "boolean") {
+      pair.direct = edge.direct;
+    }
+    routePairs.push(pair);
     const routeKey = makeUndirectedRouteKey(from, to);
     routeData[routeKey] = Math.min(routeData[routeKey] ?? Infinity, edge.duration_min);
   }
@@ -202,13 +222,18 @@ export function buildProductionPlannerData({
       const cityNameNormalized = normalizeSearchValue(city.name);
       const countryNormalized = normalizeSearchValue(city.country);
       const rawCity = rawCities[cityIndex];
-      const aliasNormalized = (rawCity?.aliases || [])
-        .map((alias) => normalizeSearchValue(alias))
-        .filter((alias): alias is string => Boolean(alias));
+      const aliasNormalized = Array.from(
+        new Set(
+          (rawCity?.aliases || [])
+            .map((alias) => normalizeSearchValue(alias))
+            .filter((alias): alias is string => Boolean(alias))
+        )
+      );
       return {
         cityIndex,
         cityNameNormalized,
         countryNormalized,
+        aliasesNormalized: aliasNormalized,
         searchText: `${cityNameNormalized} ${countryNormalized} ${aliasNormalized.join(" ")}`
       };
     }
@@ -227,7 +252,10 @@ export function buildProductionPlannerData({
       routePairs,
       searchIndex
     },
-    routeData
+    routeData,
+    ...(rawCityIdRedirects && Object.keys(rawCityIdRedirects.redirects).length > 0
+      ? { cityIdRedirects: rawCityIdRedirects.redirects }
+      : {})
   }, "Production planner dataset");
   diagnostics.info("adapted production planner dataset", {
     dataset_version: dataset.meta?.dataset_version || null,
@@ -259,6 +287,19 @@ export function decodeRawEdgeGeometriesById(
       geometryKey(geometry.from_city_id, geometry.to_city_id),
       decodeGeometryPoints(geometry.points)
     );
+  }
+  return out;
+}
+
+/** LOD per directed geometry key; only geometries that carry `lod` appear. */
+export function decodeRawEdgeGeometryLods(
+  rawEdgeGeometries: RawEdgeGeometries
+): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const geometry of rawEdgeGeometries.geometries) {
+    if (geometry.lod !== undefined) {
+      out.set(geometryKey(geometry.from_city_id, geometry.to_city_id), geometry.lod);
+    }
   }
   return out;
 }

@@ -1,0 +1,18 @@
+[package]
+name = "aetrain-netex"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Streaming NeTEx (EPIP / Nordic / Italian profiles) reader that converts rail data into a GTFS archive."
+
+[dependencies]
+anyhow = "1.0"
+csv = "1.4"
+quick-xml = "0.41"
+time = { version = "0.3", features = ["formatting", "parsing", "macros"] }
+zip = { version = "9.9", default-features = false, features = ["deflate"] }
+
+[[bin]]
+name = "netex-to-gtfs"
+path = "src/bin/netex_to_gtfs.rs"
