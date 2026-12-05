@@ -153,7 +153,22 @@ async function waitForSettledTripHash(page: Page): Promise<string> {
   await expect
     .poll(async () => page.evaluate(() => window.location.hash), { timeout: 10_000 })
     .toMatch(/^#v2;t=[a-z0-9-]+,[a-z0-9-]+;.*ui\.map=7\.000%2F48\./);
-  return page.evaluate(() => window.location.hash);
+  // The auto population filter (`fp=`) follows the zoom while the camera
+  // settles, so also wait until the hash stops changing before sampling it.
+  let previous = await page.evaluate(() => window.location.hash);
+  await expect
+    .poll(
+      async () => {
+        await page.waitForTimeout(600);
+        const current = await page.evaluate(() => window.location.hash);
+        const stable = current === previous;
+        previous = current;
+        return stable;
+      },
+      { timeout: 10_000 }
+    )
+    .toBe(true);
+  return previous;
 }
 
 test.describe("aetrain canonical city ids", () => {
