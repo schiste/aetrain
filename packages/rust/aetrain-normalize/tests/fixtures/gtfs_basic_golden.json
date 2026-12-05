@@ -243,9 +243,7 @@
         "lon": 2.3553
       },
       "networks": [],
-      "operators": [
-        "SNCF"
-      ],
+      "operators": [],
       "prominence": null,
       "rail_anchor_location": null,
       "source_refs": [
@@ -270,9 +268,7 @@
         "lon": 4.86
       },
       "networks": [],
-      "operators": [
-        "SNCF"
-      ],
+      "operators": [],
       "prominence": null,
       "rail_anchor_location": null,
       "source_refs": [
@@ -297,9 +293,7 @@
         "lon": 2.3591
       },
       "networks": [],
-      "operators": [
-        "SNCF"
-      ],
+      "operators": [],
       "prominence": null,
       "rail_anchor_location": null,
       "source_refs": [
