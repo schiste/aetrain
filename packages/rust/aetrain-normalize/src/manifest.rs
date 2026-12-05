@@ -23,6 +23,13 @@ pub enum SourceKind {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DirectoryListingStep {
     pub href_pattern: String,
+    /// The pattern captures `(?P<year>\d{4})`, a timetable year. Among the
+    /// matches, years that are not yet in effect (see
+    /// `fetch::timetable_year_in_effect`) are skipped while any older year
+    /// matches, so the feed moves to the next timetable year automatically a
+    /// few weeks before the December timetable change, and not earlier.
+    #[serde(default)]
+    pub timetable_year: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,6 +43,9 @@ pub enum SourceResolver {
     HtmlLatestMatch {
         page_url: String,
         href_pattern: String,
+        /// Same as `DirectoryListingStep::timetable_year`.
+        #[serde(default)]
+        timetable_year: bool,
     },
     UdataLatestResource {
         dataset_api_url: String,
