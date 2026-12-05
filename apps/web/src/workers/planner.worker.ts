@@ -37,6 +37,10 @@ interface SearchCitiesPayload {
   limit?: number;
 }
 
+interface SetTransferPenaltyPayload {
+  minutes?: number;
+}
+
 interface AugmentGeometryPayload {
   rawEdgeGeometries?: RawEdgeGeometries;
 }
@@ -52,6 +56,7 @@ interface IncomingMessage {
     | InitializePayload
     | DeriveTripPayload
     | SearchCitiesPayload
+    | SetTransferPenaltyPayload
     | AugmentGeometryPayload
     | ReleaseGeometryPayload;
 }
@@ -144,6 +149,16 @@ self.addEventListener("message", async (event: MessageEvent<IncomingMessage>) =>
         duration_ms: elapsedSince(startedAt)
       });
       postSuccess(message.requestId, derived);
+      return;
+    }
+
+    if (message.type === PLANNER_WORKER_MESSAGE_TYPES.SET_TRANSFER_PENALTY) {
+      if (!model) {
+        throw new Error("Planner worker is not initialized");
+      }
+      const payload = (message.payload as SetTransferPenaltyPayload | undefined) || {};
+      model.setTransferPenalty(payload.minutes ?? 0);
+      postSuccess(message.requestId, { minutes: model.transferPenaltyMin });
       return;
     }
 

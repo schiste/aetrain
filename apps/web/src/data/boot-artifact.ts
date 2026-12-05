@@ -17,7 +17,13 @@
 //       "station_count": [...],
 //       "aliases": [[cityIndex, [alias, ...]], ...]      // sparse
 //     },
-//     "edges": { "count": M, "from": [cityIndex], "to": [cityIndex], "min": [minutes] }
+//     "service_classes": ["regional", "high_speed", ...],  // dictionary for edges.class
+//     "edges": {
+//       "count": M, "from": [cityIndex], "to": [cityIndex], "min": [minutes],
+//       // Optional itinerary columns (each omitted when no edge carries data):
+//       "class": [index into service_classes], "changes": [n | -1 unknown],
+//       "direct": [1 | 0 | -1 unknown], "night": [edgeIndex, ...]   // sparse
+//     }
 //   }
 //
 // The logical model is identical to cities.json + edges.json (same cities,
@@ -30,6 +36,8 @@ export interface BootArtifact {
   version: number;
   dataset_version: string;
   countries: string[];
+  /** Dictionary for `edges.class`; absent in boots written before itineraries. */
+  service_classes?: string[];
   cities: {
     count: number;
     id: string[];
@@ -47,6 +55,10 @@ export interface BootArtifact {
     from: number[];
     to: number[];
     min: number[];
+    class?: number[];
+    changes?: number[];
+    direct?: number[];
+    night?: number[];
   };
 }
 
@@ -83,6 +95,17 @@ export function assertBootArtifact(boot: unknown, context: string): asserts boot
   for (const column of ["from", "to", "min"]) {
     assertColumn(edges[column], edges.count, `${context}.edges.${column}`);
   }
+  for (const column of ["class", "changes", "direct"]) {
+    if (edges[column] !== undefined) {
+      assertColumn(edges[column], edges.count, `${context}.edges.${column}`);
+    }
+  }
+  if (edges.class !== undefined && !Array.isArray(record.service_classes)) {
+    throw new Error(`${context}.service_classes is required when edges.class is present`);
+  }
+  if (edges.night !== undefined && !Array.isArray(edges.night)) {
+    throw new Error(`${context}.edges.night must be an array`);
+  }
 }
 
 export interface BootRecords {
@@ -115,6 +138,7 @@ export function bootArtifactToRecords(boot: BootArtifact): BootRecords {
   }
 
   const rawEdges: RawEdge[] = new Array(edges.count);
+  const nightEdges = new Set<number>(edges.night ?? []);
   for (let index = 0; index < edges.count; index += 1) {
     const from = rawCities[edges.from[index]!];
     const to = rawCities[edges.to[index]!];
@@ -126,6 +150,21 @@ export function bootArtifactToRecords(boot: BootArtifact): BootRecords {
       to_city_id: to.city_id,
       duration_min: edges.min[index]!
     };
+    const edge = rawEdges[index]!;
+    const classIndex = edges.class?.[index];
+    if (classIndex !== undefined) {
+      const label = boot.service_classes?.[classIndex];
+      if (label === undefined) {
+        throw new Error(`boot edge ${index} references an unknown service class index`);
+      }
+      if (label !== "regional") edge.service_class = label;
+    }
+    const changes = edges.changes?.[index];
+    if (changes !== undefined && changes >= 0) edge.change_count_estimate = changes;
+    const direct = edges.direct?.[index];
+    if (direct === 1) edge.direct = true;
+    else if (direct === 0) edge.direct = false;
+    if (nightEdges.has(index)) edge.night = true;
   }
   return { rawCities, rawEdges };
 }

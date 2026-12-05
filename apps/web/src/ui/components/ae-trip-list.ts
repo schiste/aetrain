@@ -8,6 +8,8 @@ import { tryUseAppContext } from "../runtime/context.ts";
 import { populationFact } from "../runtime/city-facts.ts";
 import { formatMinutes } from "../runtime/format.ts";
 import { summarizeVia } from "../runtime/trip-copy.ts";
+import { buildLegViewModel } from "../../data/itinerary.ts";
+import { renderLegCard } from "./leg-card.ts";
 import type { PlannerSuggestion } from "../../types/planner-engine.ts";
 
 const diagnostics = createDiagnostics("web/ui/trip-list");
@@ -242,7 +244,24 @@ defineComponent("ae-trip-list", (host) => {
       let badge: DocumentFragment | null = null;
       if (segment?.time) {
         const previousStop = nameOf(state.trip[index - 1] ?? "");
-        badge = html`<div class="tt">${`🚂 ${formatMinutes(segment.time)} from ${previousStop}`}</div>`;
+        const previousId = state.trip[index - 1] ?? "";
+        const legCard =
+          segment.hops && segment.hops.length > 0
+            ? renderLegCard(
+                buildLegViewModel(
+                  {
+                    from: previousId,
+                    to: cityId,
+                    fromName: previousStop,
+                    toName: cityName,
+                    minutes: segment.time,
+                    hops: segment.hops
+                  },
+                  ctx.itinerary()
+                )
+              )
+            : null;
+        badge = html`<div class="tt">${`🚂 ${formatMinutes(segment.time)} from ${previousStop}`}</div>${legCard}`;
       } else if (index > 0) {
         badge = html`<div class="tt err">⚠ No route found</div>`;
       }

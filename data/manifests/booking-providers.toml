@@ -1,0 +1,124 @@
+# Booking deep-link table for the web "Book" link on leg cards.
+#
+# Rules (enforced by tests in packages/rust/aetrain-normalize/src/booking.rs):
+#   * Never invent URL parameters. A provider may set `prefill = true` and a
+#     `url_template` ONLY when the pattern is documented by the operator or is a
+#     publicly verifiable, stable URL (record where in `source`).
+#   * Everything else links to the operator's booking homepage (`prefill =
+#     false`, no `url_template`). That is the default and the safe fallback.
+#   * Templates may only use the placeholders {from} {to} {date} {time}; values
+#     are percent-encoded when rendered. `date` is YYYY-MM-DD, `time` is HH:MM.
+#     Anything else in braces fails validation.
+#   * URLs must be https.
+#
+# `match` entries are Rust regexes tested against the operator name (GTFS
+# agency_name); first provider in file order that matches wins. Short names
+# (DB, NS, SJ, VR) are anchored and case-sensitive on purpose.
+#
+# Status of prefill patterns: none of the operators below has been verified as
+# having a documented, stable prefill URL, so all providers ship as homepage
+# links. Add `prefill = true` + `url_template` + `source` once one is verified.
+
+[[provider]]
+id = "sncf-connect"
+name = "SNCF Connect"
+homepage = "https://www.sncf-connect.com/en-en/train-ticket"
+match = ['(?i)\bsncf\b', '(?i)intercit[eé]s']
+prefill = false
+source = "Operator booking homepage (public)."
+
+[[provider]]
+id = "db"
+name = "Deutsche Bahn"
+homepage = "https://int.bahn.de/en"
+match = ['^DB\b', '(?i)deutsche bahn', '(?i)\bdb (fernverkehr|regio)']
+prefill = false
+source = "Operator booking homepage (public)."
+
+[[provider]]
+id = "oebb"
+name = "ÖBB"
+homepage = "https://shop.oebbtickets.at/en/ticket"
+match = ['(?i)\b(öbb|oebb)\b', '(?i)nightjet', '(?i)österreichische bundesbahnen']
+prefill = false
+source = "Operator ticket shop (public)."
+
+[[provider]]
+id = "sbb"
+name = "SBB CFF FFS"
+homepage = "https://www.sbb.ch/en"
+match = ['(?i)\b(sbb|cff|ffs)\b', '(?i)schweizerische bundesbahnen']
+prefill = false
+source = "Operator booking homepage (public)."
+
+[[provider]]
+id = "trenitalia"
+name = "Trenitalia"
+homepage = "https://www.trenitalia.com/en.html"
+match = ['(?i)trenitalia', '(?i)frecciarossa', '(?i)frecciargento']
+prefill = false
+source = "Operator booking homepage (public)."
+
+[[provider]]
+id = "renfe"
+name = "Renfe"
+homepage = "https://www.renfe.com/en/en"
+match = ['(?i)renfe']
+prefill = false
+source = "Operator booking homepage (public)."
+
+[[provider]]
+id = "ns-international"
+name = "NS International"
+homepage = "https://www.nsinternational.com/en"
+match = ['^NS\b', '(?i)nederlandse spoorwegen', '(?i)ns international']
+prefill = false
+source = "Operator international booking homepage (public)."
+
+[[provider]]
+id = "sncb"
+name = "SNCB / NMBS"
+homepage = "https://www.belgiantrain.be/en"
+match = ['(?i)\b(sncb|nmbs)\b']
+prefill = false
+source = "Operator booking homepage (public)."
+
+[[provider]]
+id = "cfl"
+name = "CFL"
+homepage = "https://www.cfl.lu/en-gb"
+match = ['^CFL\b', '(?i)chemins de fer luxembourgeois']
+prefill = false
+source = "Operator homepage (public)."
+
+[[provider]]
+id = "vy"
+name = "Vy / Entur"
+homepage = "https://www.vy.no/en"
+match = ['^Vy\b', '(?i)\bentur\b', '(?i)norges statsbaner']
+prefill = false
+source = "Operator booking homepage (public)."
+
+[[provider]]
+id = "vr"
+name = "VR"
+homepage = "https://www.vr.fi/en"
+match = ['^VR\b', '(?i)\bvr group\b']
+prefill = false
+source = "Operator booking homepage (public)."
+
+[[provider]]
+id = "irish-rail"
+name = "Irish Rail"
+homepage = "https://www.irishrail.ie/en-ie/"
+match = ['(?i)irish rail', '(?i)iarnr[oó]d [eé]ireann']
+prefill = false
+source = "Operator booking homepage (public)."
+
+[[provider]]
+id = "sj"
+name = "SJ"
+homepage = "https://www.sj.se/en/home.html"
+match = ['^SJ\b', '(?i)statens j[aä]rnv[aä]gar']
+prefill = false
+source = "Operator booking homepage (public)."

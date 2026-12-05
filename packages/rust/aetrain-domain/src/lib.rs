@@ -184,12 +184,56 @@ pub enum ServiceKind {
 
 /// Product class of an edge (see [`ServiceKind`] for why `Ferry` appears in
 /// both enums).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// `Intercity` is the generic long-distance class (GTFS extended route types
+/// 102/114/104 and `IC`/`EC`-style brands). The finer classes are only
+/// assigned when the data says so (see `aetrain-normalize`
+/// `service_classification`); everything unknown stays `Regional`, which was
+/// the only value produced before classification existed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ServiceClass {
+    /// GTFS 101 and TGV/ICE/AVE/Frecciarossa/Eurostar-style brands.
+    HighSpeed,
+    /// GTFS 102/114: generic long-distance / intercity.
     Intercity,
+    /// GTFS 103: inter-regional (faster than regional, slower than intercity).
+    InterRegional,
+    /// GTFS 100/106/107/...: regional, and the default for unclassified rail.
     Regional,
+    /// GTFS 109: suburban / commuter rail (S-Bahn, RER, Cercanias).
+    Suburban,
+    /// GTFS 105 and curated night brands. Also sets `EdgeItinerary::night`.
+    Sleeper,
     Ferry,
+}
+
+impl ServiceClass {
+    /// Stable snake_case label (matches the serde representation).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::HighSpeed => "high_speed",
+            Self::Intercity => "intercity",
+            Self::InterRegional => "inter_regional",
+            Self::Regional => "regional",
+            Self::Suburban => "suburban",
+            Self::Sleeper => "sleeper",
+            Self::Ferry => "ferry",
+        }
+    }
+
+    /// Tie-break between equally fast services: the more premium product wins.
+    pub fn rank(self) -> u8 {
+        match self {
+            Self::HighSpeed => 6,
+            Self::Sleeper => 5,
+            Self::Intercity => 4,
+            Self::InterRegional => 3,
+            Self::Regional => 2,
+            Self::Suburban => 1,
+            Self::Ferry => 0,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -314,6 +358,51 @@ where
     Ok(value)
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+/// Itinerary-grade attributes of an edge. Flattened into [`TravelEdge`] so the
+/// JSON stays one flat object; every field has a serde default so datasets
+/// written before these fields existed still load, and empty values are not
+/// serialized (keeps the boot payload compact).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EdgeItinerary {
+    /// True when the fastest representative journey is a sleeper / night
+    /// service (see `aetrain-normalize` night detection).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub night: bool,
+    /// Whether a single trip serves the pair without a change. `None` means
+    /// unknown (no service pattern data), never "false".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct: Option<bool>,
+    /// Departures on a typical weekday (representative-week rule in
+    /// `edge_enrichment`). `None` when unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frequency_per_weekday: Option<u16>,
+    /// Local time `HH:MM` of the first / last typical-weekday departure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_departure: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_departure: Option<String>,
+    /// Agency names, deduplicated, ordered by trip share (most trips first).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub operators: Vec<String>,
+}
+
+impl EdgeItinerary {
+    /// The compact subset kept in the boot-time `edges.json`; verbose fields
+    /// (frequency, times, operators) move to the lazily loaded edge-details
+    /// artifact.
+    pub fn compact(&self) -> Self {
+        Self {
+            night: self.night,
+            direct: self.direct,
+            ..Self::default()
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TravelEdge {
     pub from_city_id: CityId,
@@ -321,11 +410,16 @@ pub struct TravelEdge {
     pub duration_min: u32,
     pub service_kind: ServiceKind,
     pub service_class: ServiceClass,
+    /// Minimum changes for the fastest journey: `Some(0)` when one trip
+    /// serves the pair, `Some(n)` when a bounded transfer search found it,
+    /// `None` when unknown.
     pub change_count_estimate: Option<u8>,
     /// Confidence percentage, 0..=100. Enforced on deserialize.
     #[serde(deserialize_with = "deserialize_source_confidence")]
     pub source_confidence: u8,
     pub provenance: Vec<String>,
+    #[serde(flatten)]
+    pub itinerary: EdgeItinerary,
 }
 
 #[cfg(test)]

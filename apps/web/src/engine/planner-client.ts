@@ -186,6 +186,9 @@ const REQUEST_PRIORITY: Record<PlannerWorkerMessageType, number> = {
   [PLANNER_WORKER_MESSAGE_TYPES.INITIALIZE]: 0,
   [PLANNER_WORKER_MESSAGE_TYPES.SEARCH_CITIES]: 0,
   [PLANNER_WORKER_MESSAGE_TYPES.DERIVE_TRIP]: 1,
+  // Same level as derive-trip (FIFO) so a penalty change applies before the
+  // derivations queued after it.
+  [PLANNER_WORKER_MESSAGE_TYPES.SET_TRANSFER_PENALTY]: 1,
   // Lane C's LOD tile streaming: viewport tiles are merged via augment-geometry
   // and evicted via release-geometry. Both are background work below search and
   // derive-trip (the dispatcher ages them so they cannot starve).
@@ -327,6 +330,12 @@ async function attachPlannerClient(
         }
       }
     },
+    async setTransferPenalty({ minutes }: { minutes: number }): Promise<void> {
+      await request<{ minutes: number }>(
+        PLANNER_WORKER_MESSAGE_TYPES.SET_TRANSFER_PENALTY,
+        { minutes }
+      );
+    },
     async augmentGeometry(rawEdgeGeometries: RawEdgeGeometries): Promise<void> {
       const result = await request<{ edges?: PlannerEdge[] }>(
         PLANNER_WORKER_MESSAGE_TYPES.AUGMENT_GEOMETRY,
@@ -392,6 +401,9 @@ function createInlinePlannerClient(
         query_length: String(query || "").length,
         limit
       });
+    },
+    async setTransferPenalty({ minutes }: { minutes: number }): Promise<void> {
+      model.setTransferPenalty(minutes);
     },
     async augmentGeometry(rawEdgeGeometries: RawEdgeGeometries): Promise<void> {
       diagnostics.info("inline planner augmenting geometry", {

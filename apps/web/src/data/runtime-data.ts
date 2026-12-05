@@ -15,6 +15,11 @@ import {
 } from "./artifact-guards.ts";
 import { loadPlannerDatasetFromArtifacts } from "./boot-loader.ts";
 import {
+  assertRuntimeBookingProviders,
+  assertRuntimeEdgeDetails
+} from "./planner-dataset-contracts.ts";
+import { createItineraryIndex, type ItineraryIndex } from "./itinerary.ts";
+import {
   isTileManifest,
   legacyManifestToTiles,
   type TileManifest
@@ -179,6 +184,55 @@ export async function loadPlannerDataset(): Promise<PlannerDataset> {
         error: summarizeError(error)
       });
       return loadProductionDataSourceInline();
+    }
+  });
+}
+
+let itineraryIndexPromise: Promise<ItineraryIndex | null> | null = null;
+
+/**
+ * Lazily loads the verbose per-edge side artifacts (`edge-details.json`:
+ * frequency, first/last departure, operators, lines; `booking-providers.json`)
+ * and indexes them. Kept off the boot path: the first call fetches, later
+ * calls share the same promise. Resolves to null when neither artifact is
+ * published (older datasets) or loading fails, so the leg card simply shows
+ * what ships with `edges.json`.
+ */
+export function loadItineraryIndex(): Promise<ItineraryIndex | null> {
+  itineraryIndexPromise ??= diagnostics.timeAsync("load-itinerary-index", async () => {
+    try {
+      // Let the first trip render and any in-flight search settle before the
+      // (potentially large) edge-details JSON is fetched and parsed on the
+      // main thread. Bounded wait: leg cards must still appear promptly.
+      await whenIdle(1500);
+      const [details, providers] = await Promise.all([
+        fetchOptionalJsonWithFallback("edge-details.json", assertRuntimeEdgeDetails),
+        fetchOptionalJsonWithFallback("booking-providers.json", assertRuntimeBookingProviders)
+      ]);
+      if (!details && !providers) {
+        diagnostics.info("no itinerary side artifacts published");
+        return null;
+      }
+      return createItineraryIndex(details?.json ?? null, providers?.json ?? null);
+    } catch (error) {
+      // Optional data: a bad or unreachable artifact must never break planning.
+      diagnostics.warn("itinerary side artifacts unavailable", {
+        error: summarizeError(error)
+      });
+      return null;
+    }
+  });
+  return itineraryIndexPromise;
+}
+
+function whenIdle(timeoutMs: number): Promise<void> {
+  return new Promise((resolve) => {
+    const idle = (globalThis as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number })
+      .requestIdleCallback;
+    if (typeof idle === "function") {
+      idle(() => resolve(), { timeout: timeoutMs });
+    } else {
+      setTimeout(resolve, 0);
     }
   });
 }

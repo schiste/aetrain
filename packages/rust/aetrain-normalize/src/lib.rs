@@ -1,16 +1,24 @@
+mod booking;
 mod country;
 mod credentials;
+mod edge_enrichment;
 mod fetch;
 mod geo;
+mod gtfs_calendar;
 mod manifest;
 mod pipeline;
 mod rail_geometry;
+mod service_rules;
 mod sncf;
 mod stable_id;
 #[cfg(test)]
 mod test_util;
 mod wikidata_snapshot;
 
+pub use booking::{
+    BookingProvider, BookingProviderExport, BookingProvidersArtifact, BookingQuery, BookingTable,
+    render_booking_url,
+};
 pub use country::{
     BORDER_SLACK_M, CountryDecision, CountryIndex, CountryMatch, CountryMatchKind, CountryOutcome,
     DEFAULT_NEAREST_TOLERANCE_M,
@@ -18,6 +26,9 @@ pub use country::{
 pub use credentials::{
     DEFAULT_ENV_FILE, LicenceAcceptance, PipelineEnv, ResolvedAuth, SourceAuth, UnavailableSource,
     parse_env_file, redact, resolve_source_access, unavailable_sources,
+};
+pub use edge_enrichment::{
+    EnrichmentOutput, EnrichmentStats, compact_edges_for_boot, enrich_edges, min_changes_between,
 };
 pub use fetch::{
     DEFAULT_LOCK_FILE, DEFAULT_MAX_DOWNLOAD_BYTES, FetchOptions, FetchStatus, FetchedSource,
@@ -38,8 +49,9 @@ pub use pipeline::{
     PipelineAdapter, PipelineArtifactManifest, PipelineAttributionFile, PipelineBuildOptions,
     PipelineBuildSummary, PipelineOutputPaths, PipelineSourceArtifact, StationIdentityReport,
     build_dataset_layout, build_dataset_layout_with, build_pipeline_target,
-    build_pipeline_target_with_options, sync_web_debug_artifacts,
+    build_pipeline_target_with_options, enrich_web_artifact_dir, sync_web_debug_artifacts,
 };
+pub use service_rules::{ClassifyInput, ServiceRules, TransferConfig};
 pub use sncf::{
     BasicGtfsBuildOutput, BasicGtfsBuildSummary, DEFAULT_DUPLICATE_DISTANCE_METERS,
     DuplicateCityCandidate, DuplicateCityReport, GtfsBasicBuildInputs, RejectedCityCandidateRecord,

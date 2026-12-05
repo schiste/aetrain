@@ -12,7 +12,12 @@
 import { createDiagnostics, summarizeError } from "../../app-shell/diagnostics.ts";
 import { notifyServiceWorkerDatasetVersion } from "../../app-shell/service-worker.ts";
 import { borderData as rawBorderData } from "../../data/landmass-borders.ts";
-import { loadPlannerDataset, loadRuntimePlaces } from "../../data/runtime-data.ts";
+import type { ItineraryIndex } from "../../data/itinerary.ts";
+import {
+  loadItineraryIndex,
+  loadPlannerDataset,
+  loadRuntimePlaces
+} from "../../data/runtime-data.ts";
 import type { PlannerPlace } from "../../data/runtime-place-artifacts.ts";
 import {
   createPlannerClient,
@@ -150,6 +155,8 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
     const shareButtonLabel = signal("Share link");
     const announcement = signal("");
     const datasetMeta = signal<string>("Loading dataset…");
+    const itinerary = signal<ItineraryIndex | null>(null);
+    let itineraryRequested = false;
     const searchOpen = signal<boolean>(false);
     const pendingInsertAt = signal<number | null>(null);
 
@@ -297,6 +304,7 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
         return state.suggestions;
       },
       visibility,
+      itinerary,
       statusText,
       datasetMeta,
       search: {
@@ -438,6 +446,16 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
     // directly inside onStateChange — we mirror that here.
     plannerStore.subscribe(() => {
       mapSurface.render(plannerStore.getState());
+      // Itinerary details are only needed once a leg exists; fetch them the
+      // first time the trip has two stops so the boot path stays lean.
+      if (!itineraryRequested && plannerStore.getState().trip.length >= 2) {
+        itineraryRequested = true;
+        void loadItineraryIndex().then((index) => {
+          if (index) {
+            itinerary.set(index);
+          }
+        });
+      }
     });
 
     const urlBinding = bindPlannerUrlState({
@@ -668,7 +686,8 @@ function createSeedState(): PlannerState {
     searchSettledQuery: "",
     segments: [],
     suggestions: [],
-    trip: []
+    trip: [],
+    daysInCity: {}
   };
 }
 

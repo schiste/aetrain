@@ -1209,6 +1209,7 @@ mod tests {
             service_kind: ServiceKind::Rail,
             service_class: ServiceClass::Intercity,
             change_count_estimate: Some(0),
+            itinerary: Default::default(),
             source_confidence: 90,
             provenance: vec!["sncf-fr-gtfs:FR:Line::test-route".to_string()],
         }];
@@ -1340,6 +1341,7 @@ mod tests {
             service_kind: ServiceKind::Rail,
             service_class: ServiceClass::Regional,
             change_count_estimate: Some(0),
+            itinerary: Default::default(),
             source_confidence: 100,
             provenance: vec!["test:route".to_string()],
         }];

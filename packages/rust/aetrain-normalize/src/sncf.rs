@@ -361,6 +361,37 @@ struct ServicePatternAccumulator {
     trip_ids: BTreeSet<String>,
     service_ids: BTreeSet<String>,
     headsigns: BTreeSet<String>,
+    route_meta: Option<GtfsRouteMeta>,
+    /// First-stop departure minutes of trips active on the representative
+    /// weekday (see `gtfs_calendar`).
+    weekday_departure_minutes: Vec<u16>,
+}
+
+/// Route-level display metadata used by service classification and operator
+/// attribution (never by routing).
+#[derive(Clone, Debug, Default)]
+struct GtfsRouteMeta {
+    agency_name: Option<String>,
+    short_name: Option<String>,
+    long_name: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct GtfsRouteMetaRow {
+    route_id: String,
+    #[serde(default)]
+    agency_id: Option<String>,
+    #[serde(default)]
+    route_short_name: Option<String>,
+    #[serde(default)]
+    route_long_name: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct GtfsAgencyRow {
+    #[serde(default)]
+    agency_id: Option<String>,
+    agency_name: String,
 }
 
 #[allow(clippy::too_many_arguments)] // Public API re-exported from aetrain-normalize.
@@ -1454,6 +1485,7 @@ fn build_city_edges(
             service_kind: ServiceKind::Rail,
             service_class: ServiceClass::Regional,
             change_count_estimate: Some(0),
+            itinerary: Default::default(),
             source_confidence: edge.source_confidence,
             provenance: edge.provenance.clone(),
         });
@@ -1986,6 +2018,8 @@ fn build_gtfs_service_patterns(
     let route_types = load_route_types_from_gtfs(gtfs_path)?;
     let trip_descriptors = load_service_trip_descriptors_from_gtfs(gtfs_path, &route_types)?;
     let calendar_summaries = load_service_calendar_summaries_from_gtfs(gtfs_path)?;
+    let route_meta = load_route_meta_from_gtfs(gtfs_path)?;
+    let service_calendars = crate::gtfs_calendar::load_service_calendars(gtfs_path)?;
     let gtfs_station_by_key = gtfs_stations
         .iter()
         .map(|station| (station.station_key.clone(), station))
@@ -2067,7 +2101,19 @@ fn build_gtfs_service_patterns(
                     trip_ids: BTreeSet::new(),
                     service_ids: BTreeSet::new(),
                     headsigns: BTreeSet::new(),
+                    route_meta: route_meta.get(&descriptor.route_id).cloned(),
+                    weekday_departure_minutes: Vec::new(),
                 });
+        if let Some(service_id) = descriptor.service_id.as_deref()
+            && service_calendars.active_service_ids.contains(service_id)
+            && let Some(first_departure) = stops
+                .first()
+                .and_then(|stop| stop.departure_seconds.or(stop.arrival_seconds))
+        {
+            accumulator
+                .weekday_departure_minutes
+                .push((first_departure / 60).min(u32::from(u16::MAX)) as u16);
+        }
         accumulator.trip_ids.insert(trip_id);
         if let Some(service_id) = non_empty(descriptor.service_id.as_deref()) {
             accumulator.service_ids.insert(service_id);
@@ -2079,7 +2125,13 @@ fn build_gtfs_service_patterns(
 
     let mut patterns = pattern_accumulators
         .into_values()
-        .map(|accumulator| service_pattern_record(accumulator, &calendar_summaries))
+        .map(|accumulator| {
+            service_pattern_record(
+                accumulator,
+                &calendar_summaries,
+                service_calendars.representative_weekday.as_deref(),
+            )
+        })
         .collect::<Result<Vec<_>>>()?;
     patterns.sort_by(|left, right| {
         left.source_id
@@ -2092,6 +2144,63 @@ fn build_gtfs_service_patterns(
         schema_version: aetrain_domain::DATASET_SCHEMA_VERSION,
         patterns,
     })
+}
+
+fn load_route_meta_from_gtfs(gtfs_path: &Path) -> Result<HashMap<String, GtfsRouteMeta>> {
+    let file =
+        File::open(gtfs_path).with_context(|| format!("failed to open {}", gtfs_path.display()))?;
+    let mut archive = ZipArchive::new(file).context("failed to open GTFS archive")?;
+
+    // agency.txt is optional in practice; a missing file just means no
+    // operator names (the enrichment falls back to the feed publisher).
+    let mut agency_names = HashMap::<String, String>::new();
+    let mut only_agency: Option<String> = None;
+    let mut agency_count = 0usize;
+    if let Some(entry) = resolve_gtfs_archive_member_name(&mut archive, "agency.txt") {
+        let agencies = archive
+            .by_name(&entry)
+            .context("missing agency.txt in GTFS archive")?;
+        let mut reader = ReaderBuilder::new().trim(Trim::All).from_reader(agencies);
+        for row in reader.deserialize::<GtfsAgencyRow>() {
+            let row = row.context("failed to parse GTFS agency")?;
+            let Some(name) = non_empty(Some(&row.agency_name)) else {
+                continue;
+            };
+            agency_count += 1;
+            only_agency = Some(name.clone());
+            agency_names.insert(row.agency_id.unwrap_or_default(), name);
+        }
+    }
+
+    let routes_entry = resolve_gtfs_archive_member_name(&mut archive, "routes.txt")
+        .context("missing routes.txt in GTFS archive")?;
+    let routes = archive
+        .by_name(&routes_entry)
+        .context("missing routes.txt in GTFS archive")?;
+    let mut reader = ReaderBuilder::new().trim(Trim::All).from_reader(routes);
+    let mut meta = HashMap::new();
+    for row in reader.deserialize::<GtfsRouteMetaRow>() {
+        let row = row.context("failed to parse GTFS route")?;
+        // `agency_id` may be omitted when the feed has a single agency.
+        let agency_name = match row.agency_id.as_deref().and_then(|id| non_empty(Some(id))) {
+            Some(id) => agency_names.get(&id).cloned(),
+            None if agency_count == 1 => only_agency.clone(),
+            None => agency_names.get("").cloned(),
+        };
+        meta.insert(
+            row.route_id,
+            GtfsRouteMeta {
+                agency_name,
+                short_name: row
+                    .route_short_name
+                    .and_then(|value| non_empty(Some(&value))),
+                long_name: row
+                    .route_long_name
+                    .and_then(|value| non_empty(Some(&value))),
+            },
+        );
+    }
+    Ok(meta)
 }
 
 fn load_route_types_from_gtfs(gtfs_path: &Path) -> Result<HashMap<String, i16>> {
@@ -2368,9 +2477,12 @@ fn service_pattern_key(
 }
 
 fn service_pattern_record(
-    accumulator: ServicePatternAccumulator,
+    mut accumulator: ServicePatternAccumulator,
     calendar_summaries: &HashMap<String, GtfsServiceCalendarSummary>,
+    representative_weekday: Option<&str>,
 ) -> Result<ServicePatternRecord> {
+    accumulator.weekday_departure_minutes.sort_unstable();
+    let route_meta = accumulator.route_meta.take().unwrap_or_default();
     let pattern_key = service_pattern_key(
         &accumulator.source_id,
         &accumulator.route_id,
@@ -2433,6 +2545,11 @@ fn service_pattern_record(
         mapped_city_count,
         direct_journey_pair_count,
         stops,
+        agency_name: route_meta.agency_name,
+        route_short_name: route_meta.short_name,
+        route_long_name: route_meta.long_name,
+        representative_weekday: representative_weekday.map(str::to_string),
+        weekday_departure_minutes: accumulator.weekday_departure_minutes,
     })
 }
 
@@ -2571,7 +2688,7 @@ fn build_override_lookup(
     Ok(lookup)
 }
 
-fn resolve_gtfs_archive_member_name(
+pub(crate) fn resolve_gtfs_archive_member_name(
     archive: &mut ZipArchive<File>,
     logical_name: &str,
 ) -> Option<String> {
@@ -5293,6 +5410,178 @@ T1,10:30:00,10:35:00,AT:SZG,2\n",
         assert_eq!(output.summary.city_count, 2);
         assert_eq!(output.summary.edge_count, 1);
 
+        let _ = fs::remove_file(zip_path);
+    }
+
+    #[test]
+    fn fixture_gtfs_derives_itinerary_fields_end_to_end() {
+        // T1/T2 run Mon-Fri (so on the representative Wednesday), T3 only on
+        // weekends; T1 is the fastest.
+        let zip_path = write_test_gtfs_zip(
+            "aetrain-itinerary-test.zip",
+            &[
+                (
+                    "stops.txt",
+                    "stop_id,stop_name,stop_lat,stop_lon,location_type,parent_station\n\
+StopArea:OCE8727100,Paris Nord,48.8809,2.3553,1,\n\
+StopArea:OCE8772319,Lyon Part Dieu,45.7604,4.8599,1,\n",
+                ),
+                (
+                    "agency.txt",
+                    "agency_id,agency_name,agency_url,agency_timezone\nA1,SNCF Voyageurs,https://x.example,Europe/Paris\n",
+                ),
+                (
+                    "routes.txt",
+                    "route_id,agency_id,route_short_name,route_long_name,route_type\nR1,A1,TGV INOUI,,2\n",
+                ),
+                (
+                    "trips.txt",
+                    "route_id,trip_id,service_id\nR1,T1,WK\nR1,T2,WK\nR1,T3,WE\n",
+                ),
+                (
+                    "calendar.txt",
+                    "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n\
+WK,1,1,1,1,1,0,0,20260101,20261231\n\
+WE,0,0,0,0,0,1,1,20260101,20261231\n",
+                ),
+                (
+                    "stop_times.txt",
+                    "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n\
+T1,06:00:00,06:00:00,StopArea:OCE8727100,1\n\
+T1,08:00:00,08:00:00,StopArea:OCE8772319,2\n\
+T2,17:30:00,17:30:00,StopArea:OCE8727100,1\n\
+T2,19:30:00,19:30:00,StopArea:OCE8772319,2\n\
+T3,09:00:00,09:00:00,StopArea:OCE8727100,1\n\
+T3,11:00:00,11:00:00,StopArea:OCE8772319,2\n",
+                ),
+            ],
+        )
+        .expect("test GTFS zip should be created");
+        let stations_csv_path = write_text_file(
+            "aetrain-itinerary-stations-test.csv",
+            "id,nom,position_geographique,codeinsee,codes_uic\n\
+ref-paris-nord,Paris Nord,\"48.8809,2.3553\",75056,8727100\n\
+ref-lyon-part-dieu,Lyon Part Dieu,\"45.7604,4.8599\",69123,8772319\n",
+        )
+        .expect("station reference CSV should be created");
+
+        let output = build_sncf_dataset(
+            &zip_path,
+            &stations_csv_path,
+            None,
+            "sncf-fr-gtfs",
+            "sncf-fr-stations",
+            None,
+            "test-version",
+            "2026-05-08T18:00:00Z",
+            Vec::new(),
+            &ManualOverrideRegistry::default(),
+        )
+        .expect("sncf dataset should build");
+
+        assert_eq!(output.services.patterns.len(), 1);
+        let pattern = &output.services.patterns[0];
+        assert_eq!(pattern.agency_name.as_deref(), Some("SNCF Voyageurs"));
+        assert_eq!(pattern.route_short_name.as_deref(), Some("TGV INOUI"));
+        assert_eq!(pattern.trip_count, 3);
+        // 2026-01-01..2026-12-31 -> Wednesday 2026-07-01; the weekend trip is excluded.
+        assert_eq!(pattern.representative_weekday.as_deref(), Some("20260701"));
+        assert_eq!(pattern.weekday_departure_minutes, vec![360, 1050]);
+
+        let rules = crate::service_rules::ServiceRules::default_rules().unwrap();
+        let booking = crate::booking::BookingTable::default_table().unwrap();
+        let enriched = crate::edge_enrichment::enrich_edges(
+            &output.edges,
+            &output.services.patterns,
+            &rules,
+            &booking,
+        );
+        assert_eq!(enriched.edges.len(), 1);
+        let edge = &enriched.edges[0];
+        // Generic route_type 2 + name "TGV INOUI" -> high speed (names are the fallback).
+        assert_eq!(edge.service_class, ServiceClass::HighSpeed);
+        assert!(!edge.itinerary.night);
+        assert_eq!(edge.itinerary.direct, Some(true));
+        assert_eq!(edge.change_count_estimate, Some(0));
+        assert_eq!(edge.itinerary.frequency_per_weekday, Some(2));
+        assert_eq!(edge.itinerary.first_departure.as_deref(), Some("06:00"));
+        assert_eq!(edge.itinerary.last_departure.as_deref(), Some("17:30"));
+        assert_eq!(edge.itinerary.operators, vec!["SNCF Voyageurs".to_string()]);
+        assert_eq!(
+            enriched.details.edges[0].operators[0]
+                .booking_provider
+                .as_deref(),
+            Some("sncf-connect")
+        );
+
+        let _ = fs::remove_file(zip_path);
+        let _ = fs::remove_file(stations_csv_path);
+    }
+
+    #[test]
+    fn gtfs_basic_non_sncf_feed_yields_operators_and_class() {
+        // A German-style feed through the generic gtfs_basic path: the agency
+        // name and route name must reach the service pattern, so the enriched
+        // edge reports a real operator and class instead of "regional".
+        let zip_path = write_test_gtfs_zip(
+            "aetrain-db-itinerary-test.zip",
+            &[
+                (
+                    "stops.txt",
+                    "stop_id,stop_name,stop_lat,stop_lon,location_type,parent_station\n\
+S1,Koeln Hbf,50.9430,6.9589,0,\n\
+S2,Frankfurt Hbf,50.1070,8.6638,0,\n",
+                ),
+                (
+                    "agency.txt",
+                    "agency_id,agency_name,agency_url,agency_timezone\nDB,Deutsche Bahn,https://db.example,Europe/Berlin\n",
+                ),
+                (
+                    "routes.txt",
+                    "route_id,agency_id,route_short_name,route_long_name,route_type\nR1,DB,ICE 27,,2\n",
+                ),
+                ("trips.txt", "route_id,trip_id,service_id\nR1,T1,WK\n"),
+                (
+                    "calendar.txt",
+                    "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n\
+WK,1,1,1,1,1,1,1,20260101,20261231\n",
+                ),
+                (
+                    "stop_times.txt",
+                    "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n\
+T1,08:00:00,08:00:00,S1,1\n\
+T1,09:05:00,09:05:00,S2,2\n",
+                ),
+            ],
+        )
+        .expect("test GTFS zip should be created");
+        let output = build_gtfs_basic_dataset(
+            &zip_path,
+            "de-db-gtfs",
+            "DE",
+            "test-version",
+            "2026-05-09T10:30:00Z",
+            Vec::new(),
+            &ManualOverrideRegistry::default(),
+        )
+        .expect("gtfs_basic feed should build");
+        assert_eq!(output.services.patterns.len(), 1);
+        assert_eq!(
+            output.services.patterns[0].agency_name.as_deref(),
+            Some("Deutsche Bahn")
+        );
+        let rules = crate::service_rules::ServiceRules::default_rules().unwrap();
+        let booking = crate::booking::BookingTable::default_table().unwrap();
+        let enriched = crate::edge_enrichment::enrich_edges(
+            &output.edges,
+            &output.services.patterns,
+            &rules,
+            &booking,
+        );
+        let edge = &enriched.edges[0];
+        assert_eq!(edge.service_class, ServiceClass::HighSpeed);
+        assert_eq!(edge.itinerary.operators, vec!["Deutsche Bahn".to_string()]);
+        assert_eq!(edge.itinerary.frequency_per_weekday, Some(1));
         let _ = fs::remove_file(zip_path);
     }
 

@@ -63,6 +63,40 @@ For the SNCF target, the route-geometry precedence is:
 - the RFN geometry source via the `rail_geometry` role when GTFS has no shapes
 - straight-line fallback only when neither source can provide a usable path
 
+## Edge itinerary manifests
+
+Two manifests drive the edge-enrichment stage (itinerary fields on
+`TravelEdge`, see ARCHITECTURE.md "Itinerary fields"). Both are embedded in the
+binary as defaults and read from this directory when present, so a run can
+override them without a rebuild.
+
+`edge-service-rules.toml`:
+
+- `[transfer]`: `default_min_change_minutes`, `max_changes`, and optional
+  per-city `city_overrides` used by the bounded transfer search.
+- `[night]`: night-train brand names and the time rule (departure window and
+  minimum ride length).
+- `[[class_rules]]`: ordered regexes for the generic GTFS route types only
+  (2, 3, unknown). Specific route types are classified from data and never
+  consult names. First match wins.
+- `[[source_class_defaults]]`: a default class for a whole source (for example
+  the Renfe Cercanias feed is suburban).
+- `[[source_operators]]`: the operator name to use when a feed has no agency
+  names.
+
+The file is validated on load (bad regexes or empty brand names fail the run).
+
+`booking-providers.toml`: one `[[provider]]` per operator booking site with
+`id`, `name`, `homepage`, `match` regexes (matched against the operator name),
+`prefill`, optional `url_template` and `source` (where the pattern was
+verified). Rules:
+
+- https only, and only the placeholders `{from} {to} {date} {time}`.
+- `prefill = true` requires a `url_template` backed by a public, documented
+  pattern named in `source`. Without one, set `prefill = false` and the app
+  links to `homepage`. Never guess a query string.
+- If a placeholder has no value at render time the homepage is used.
+
 Sources may also carry a version probe URL when the download endpoint does not
 publish stable `ETag` or `Last-Modified` headers. That lets the pipeline skip
 unchanged sources without redownloading them blindly.

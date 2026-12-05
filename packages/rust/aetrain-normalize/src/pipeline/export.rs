@@ -5,6 +5,7 @@ pub(super) struct ExportPipelineTargetRequest<'a> {
     pub(super) manifest_dir: &'a Path,
     pub(super) target: &'a TargetDefinition,
     pub(super) artifacts: &'a AdapterBuildArtifacts,
+    pub(super) edge_enrichment: &'a EdgeEnrichmentArtifacts,
     pub(super) sources: &'a [&'a FetchedSource],
     pub(super) output_root: &'a Path,
     pub(super) dataset_version: &'a str,
@@ -20,6 +21,7 @@ pub(super) fn export_pipeline_target(
         manifest_dir,
         target,
         artifacts,
+        edge_enrichment,
         sources,
         output_root,
         dataset_version,
@@ -74,6 +76,7 @@ pub(super) fn export_pipeline_target(
             registry_overlay.as_ref(),
             &attribution,
         )?;
+        write_edge_enrichment_artifacts(&canonical_dir, edge_enrichment)?;
         Some(canonical_dir)
     } else {
         None
@@ -116,6 +119,7 @@ pub(super) fn export_pipeline_target(
         if let Some(redirects) = &artifacts.city_id_redirects {
             write_city_id_redirects(&runtime_dir, redirects, dataset_version, generated_at)?;
         }
+        write_edge_enrichment_artifacts(&runtime_dir, edge_enrichment)?;
         Some(runtime_dir)
     } else {
         None

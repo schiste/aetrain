@@ -184,3 +184,32 @@ test("dataset location: normalise roots, validate pointers, resolve versioned ba
 
   await assert.rejects(resolveDatasetLocation("http://x.test/d/", async () => ({ status: 500 })), /HTTP 500/);
 });
+
+test("boot edge itinerary columns expand to raw edge fields and stay optional", () => {
+  const boot = sampleBoot();
+  boot.service_classes = ["regional", "high_speed", "sleeper"];
+  boot.edges.class = [1, 2];
+  boot.edges.changes = [0, -1];
+  boot.edges.direct = [1, -1];
+  boot.edges.night = [1];
+  assertBootArtifact(boot, "boot");
+  const { rawEdges } = bootArtifactToRecords(boot);
+  assert.deepEqual(rawEdges[0], {
+    from_city_id: "paris-fr",
+    to_city_id: "lyon-fr",
+    duration_min: 120,
+    service_class: "high_speed",
+    change_count_estimate: 0,
+    direct: true
+  });
+  assert.deepEqual(rawEdges[1], {
+    from_city_id: "lyon-fr",
+    to_city_id: "luxembourg-lu",
+    duration_min: 300,
+    service_class: "sleeper",
+    night: true
+  });
+  const ragged = sampleBoot();
+  ragged.edges.class = [0];
+  assert.throws(() => assertBootArtifact(ragged, "boot"));
+});

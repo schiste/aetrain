@@ -83,6 +83,19 @@ session: load with `?source=production`, search for `Lyon`, add it to the
 trip, search for `Madrid`, add it, pan once, zoom in twice, reload from the
 hash. Every metric is sampled across that session.
 
+## Boot payload note: itinerary fields
+
+The itinerary edge fields (`night`, `direct`, `change_count_estimate`,
+`service_class`) add roughly 10-25 bytes per edge to `edges.json`
+(about 26.7k edges today, so a few hundred KB before compression; `night` and
+`direct` are omitted when empty or unknown). Everything verbose (frequency,
+first/last departure, operators, line table, booking providers) is in
+`edge-details.json` and `booking-providers.json`, which are fetched lazily the
+first time a trip has two stops and never block boot. Keep new per-edge data
+out of `edges.json` unless it is needed to route or to draw the map; add it to
+the side artifact instead. If the compressed `edges.json` grows by more than
+10% in one change, treat it as a budget revision (see below).
+
 ## Revision policy
 
 - Tightening a budget: open a PR with the new number and a HUD or

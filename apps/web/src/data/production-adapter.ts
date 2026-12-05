@@ -191,13 +191,28 @@ export function buildProductionPlannerData({
       geometry = fallbackGeometry;
     }
 
-    routePairs.push({
+    const pair: RoutePair = {
       from,
       minutes: edge.duration_min,
       to,
       geometry,
       isStubGeometry: !directGeometry
-    });
+    };
+    // Itinerary attributes are optional (datasets written before them lack
+    // them) and only attached when present, keeping route pairs compact.
+    if (typeof edge.change_count_estimate === "number") {
+      pair.changes = edge.change_count_estimate;
+    }
+    if (typeof edge.service_class === "string") {
+      pair.serviceClass = edge.service_class;
+    }
+    if (edge.night === true) {
+      pair.night = true;
+    }
+    if (typeof edge.direct === "boolean") {
+      pair.direct = edge.direct;
+    }
+    routePairs.push(pair);
     const routeKey = makeUndirectedRouteKey(from, to);
     routeData[routeKey] = Math.min(routeData[routeKey] ?? Infinity, edge.duration_min);
   }

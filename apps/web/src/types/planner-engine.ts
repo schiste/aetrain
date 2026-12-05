@@ -21,6 +21,11 @@ export interface PlannerEdge {
   toIndex: number;
   minutes: number;
   key: string;
+  /** Embedded changes (unknown = absent, routed as 0). */
+  changes?: number;
+  serviceClass?: string;
+  night?: boolean;
+  direct?: boolean | null;
   geometry?: GeoPoint[];
   // True when geometry is a 2-point endpoint stub synthesized by the data
   // adapter (no real polyline available for this corridor yet). Flipped to
@@ -33,6 +38,8 @@ export interface PlannerEdge {
 export interface PlannerAdjacencyEntry {
   toIndex: number;
   t: number;
+  /** Embedded changes of this edge (absent = unknown/0). */
+  changes?: number;
   geometry?: GeoPoint[];
   isStubGeometry?: boolean;
 }
@@ -45,11 +52,33 @@ export interface PlannerSearchIndexEntry {
   searchText: string;
 }
 
+/** One edge of a route path with the itinerary attributes known at boot. */
+export interface PlannerHop {
+  /** Canonical city ids of the edge, in travel order. */
+  from: string;
+  to: string;
+  minutes: number;
+  /** Embedded changes; null when unknown. */
+  changes: number | null;
+  serviceClass: string | null;
+  night: boolean;
+  direct: boolean | null;
+}
+
 export interface PlannerRouteResult {
+  /** Travel minutes along the path (never includes a transfer penalty). */
   time: number;
   /** Canonical city ids, origin to destination inclusive. */
   path: string[];
   geometry?: GeoPoint[];
+  /** Optimised cost, `time + penalty * changes`; equals `time` at penalty 0. */
+  cost?: number;
+  /** Sum of `legChanges` (embedded changes of the path's edges). */
+  changes?: number;
+  /** Embedded changes of each edge of the path (`path.length - 1` entries). */
+  legChanges?: number[];
+  /** Per-edge attributes of the path (`path.length - 1` entries). */
+  hops?: PlannerHop[];
 }
 
 /** Minutes keyed by canonical city id. */
@@ -88,8 +117,17 @@ export interface PlannerModelMetadata {
   engineKind?: PlannerEngineKind;
 }
 
+/** Construction options shared by both engines. */
+export interface PlannerModelOptions {
+  /** Minutes added to a route's cost per change; 0 (default) = minutes only. */
+  transferPenaltyMin?: number;
+}
+
 export interface PlannerModel extends PlannerModelMetadata {
   adjacency: PlannerAdjacencyEntry[][];
+  /** Current transfer penalty in minutes per change (0 = off). */
+  readonly transferPenaltyMin: number;
+  setTransferPenalty(minutes: number): void;
   cityIndexById: Map<string, number>;
   searchIndex: PlannerSearchIndexEntry[];
   dijkstra(startId: string, endId: string): PlannerRouteResult | null;
@@ -128,6 +166,11 @@ export interface PlannerEngine {
   /** `trip` is an ordered list of canonical city ids. */
   deriveTripPlan(args: { trip: string[] }): Promise<PlannerTripPlan>;
   searchCities(args: { query: string; limit: number }): Promise<PlannerCity[]>;
+  /**
+   * Sets the transfer penalty (minutes per change). 0 keeps minutes-only
+   * routing. The next `deriveTripPlan` uses it.
+   */
+  setTransferPenalty(args: { minutes: number }): Promise<void>;
   /**
    * Augment the worker-side planner model with previously-deferred edge
    * geometry. Resolves once the worker has merged the new geometry index

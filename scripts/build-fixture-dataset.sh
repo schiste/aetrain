@@ -35,4 +35,17 @@ rm -rf "${FIXTURE_ROOT}/datasets"
 cargo run --quiet -p aetrain-pipeline -- layout \
   --input "${WORK}/flat" --dataset-out "${FIXTURE_ROOT}" \
   --tile-target-bytes 120000 --boot-only >/dev/null
+
+# The slice drops service patterns, so when the input had no real edge-details
+# the itinerary layer is synthesized (deterministic, test-only values) so e2e
+# can exercise leg cards. See scripts/extend-fixture-itinerary.mjs.
+FIXTURE_DIR="$(node -e 'const p=require("./'"${FIXTURE_ROOT}"'/datasets/current.json");console.log(p.base_path)')"
+if [[ ! -f "${FIXTURE_ROOT}/${FIXTURE_DIR}edge-details.json" ]]; then
+  mkdir -p "${WORK}/booking"
+  echo '[]' > "${WORK}/booking/edges.json"
+  echo '{"chunks":[]}' > "${WORK}/booking/services.manifest.json"
+  cargo run --quiet -p aetrain-pipeline -- enrich-edges \
+    --data-dir "${WORK}/booking" --manifest data/manifests/sources.toml >/dev/null
+  node scripts/extend-fixture-itinerary.mjs --booking "${WORK}/booking/booking-providers.json" --root "${FIXTURE_ROOT}"
+fi
 du -sh "${FIXTURE_ROOT}"

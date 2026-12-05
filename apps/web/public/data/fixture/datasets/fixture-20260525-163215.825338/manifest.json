@@ -1,5 +1,5 @@
 {
-  "artifact_count": 103,
+  "artifact_count": 105,
   "artifacts": [
     {
       "content_type": "application/json",
@@ -9,9 +9,21 @@
     },
     {
       "content_type": "application/json",
+      "path": "booking-providers.json",
+      "sha256": "10bf984ba91c557253eee8f6a043d17d83f957636466f6488c0f78875ed68941",
+      "size": 1245
+    },
+    {
+      "content_type": "application/json",
       "path": "boot.json",
-      "sha256": "4eb5d16f331eab8af5d8dbf8814cb38a80c65c2929a66ba6da59e6f5d2142ebe",
-      "size": 12992
+      "sha256": "6659846c0cf45c587319e979fdc106587ff09837380a1c956f95f2dd98c8ab61",
+      "size": 14795
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-details.json",
+      "sha256": "ad78bf021b60620cf83dfb6c2d07ee328f8c167cd828c40264877aceae065bfe",
+      "size": 66847
     },
     {
       "content_type": "application/json",
@@ -623,5 +635,5 @@
   "dataset_version": "fixture-20260525-163215.825338",
   "generated_at": "2026-05-25T16:32:15.825338Z",
   "schema_version": 1,
-  "total_bytes": 1831831
+  "total_bytes": 1901726
 }

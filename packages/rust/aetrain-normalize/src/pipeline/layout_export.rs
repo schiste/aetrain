@@ -388,6 +388,14 @@ struct BootEdgeIn {
     from_city_id: String,
     to_city_id: String,
     duration_min: u32,
+    #[serde(default)]
+    service_class: Option<String>,
+    #[serde(default)]
+    change_count_estimate: Option<u8>,
+    #[serde(default)]
+    night: bool,
+    #[serde(default)]
+    direct: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -412,6 +420,19 @@ struct BootEdges {
     from: Vec<u32>,
     to: Vec<u32>,
     min: Vec<u32>,
+    /// Itinerary fields, each omitted when no edge carries information:
+    /// index into `BootArtifact::service_classes` (0 is "regional").
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    class: Vec<u8>,
+    /// Minimum changes estimate per edge, -1 when unknown.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    changes: Vec<i16>,
+    /// Direct service per edge: 1 yes, 0 no, -1 unknown.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    direct: Vec<i8>,
+    /// Sparse: indices of night/sleeper edges.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    night: Vec<u32>,
 }
 
 #[derive(Serialize)]
@@ -419,6 +440,8 @@ struct BootArtifact {
     version: u8,
     dataset_version: String,
     countries: Vec<String>,
+    /// Dictionary for `edges.class` (first entry is always "regional").
+    service_classes: Vec<String>,
     cities: BootCities,
     edges: BootEdges,
 }
@@ -469,7 +492,17 @@ fn build_boot_artifact(flat_dir: &Path, dataset_version: &str) -> Result<BootArt
         from: Vec::with_capacity(edges.len()),
         to: Vec::with_capacity(edges.len()),
         min: Vec::with_capacity(edges.len()),
+        class: Vec::new(),
+        changes: Vec::new(),
+        direct: Vec::new(),
+        night: Vec::new(),
     };
+    let mut service_classes = vec!["regional".to_string()];
+    let mut class_index = HashMap::<String, u8>::new();
+    class_index.insert("regional".to_string(), 0);
+    let mut class_col = Vec::<u8>::with_capacity(edges.len());
+    let mut changes_col = Vec::<i16>::with_capacity(edges.len());
+    let mut direct_col = Vec::<i8>::with_capacity(edges.len());
     for edge in &edges {
         // Edges touching unknown cities are dropped, exactly as the web
         // adapter skips them when building route pairs.
@@ -482,13 +515,43 @@ fn build_boot_artifact(flat_dir: &Path, dataset_version: &str) -> Result<BootArt
         boot_edges.from.push(*from);
         boot_edges.to.push(*to);
         boot_edges.min.push(edge.duration_min);
+        let label = edge.service_class.as_deref().unwrap_or("regional");
+        let code = match class_index.get(label) {
+            Some(code) => *code,
+            None => {
+                let code = service_classes.len() as u8;
+                service_classes.push(label.to_string());
+                class_index.insert(label.to_string(), code);
+                code
+            }
+        };
+        class_col.push(code);
+        changes_col.push(edge.change_count_estimate.map_or(-1, i16::from));
+        direct_col.push(match edge.direct {
+            Some(true) => 1,
+            Some(false) => 0,
+            None => -1,
+        });
+        if edge.night {
+            boot_edges.night.push((boot_edges.from.len() - 1) as u32);
+        }
     }
     boot_edges.count = boot_edges.from.len();
+    if class_col.iter().any(|code| *code != 0) {
+        boot_edges.class = class_col;
+    }
+    if changes_col.iter().any(|value| *value != -1) {
+        boot_edges.changes = changes_col;
+    }
+    if direct_col.iter().any(|value| *value != -1) {
+        boot_edges.direct = direct_col;
+    }
 
     Ok(BootArtifact {
         version: 1,
         dataset_version: dataset_version.to_string(),
         countries,
+        service_classes,
         cities: out,
         edges: boot_edges,
     })
@@ -1082,6 +1145,52 @@ mod tests {
             .any(|entry| entry["path"] == "city-id-redirects.json");
         assert!(listed, "redirects artifact must be listed in the manifest");
         assert!(summary.dataset_dir.join("city-id-redirects.json").exists());
+        let _ = fs::remove_dir_all(flat);
+        let _ = fs::remove_dir_all(out);
+    }
+
+    #[test]
+    fn layout_boot_carries_compact_itinerary_fields_and_side_artifacts() {
+        let flat = crate::test_util::unique_temp_path("aetrain-layout-edge-flat");
+        let out = crate::test_util::unique_temp_path("aetrain-layout-edge-out");
+        fs::create_dir_all(&flat).unwrap();
+        let write = |name: &str, body: &str| fs::write(flat.join(name), body).unwrap();
+        write(
+            "meta.json",
+            r#"{"dataset_version":"v-edge","generated_at":"2026-01-01T00:00:00Z"}"#,
+        );
+        write(
+            "cities.json",
+            r#"[{"city_id":"a","display_name":"A","country_code":"FR","location":{"lat":45.0,"lon":5.0}},
+{"city_id":"b","display_name":"B","country_code":"FR","location":{"lat":46.0,"lon":5.0}}]"#,
+        );
+        write(
+            "edges.json",
+            r#"[{"from_city_id":"a","to_city_id":"b","duration_min":90,"service_kind":"rail","service_class":"sleeper","change_count_estimate":0,"source_confidence":80,"provenance":[],"night":true,"direct":true}]"#,
+        );
+        write("edge-geometries.json", r#"{"geometries":[]}"#);
+        write("edge-details.json", r#"{"edges":[],"lines":[]}"#);
+        write("booking-providers.json", r#"{"providers":[]}"#);
+        let summary = build_dataset_layout(&flat, &out).expect("layout builds");
+        let boot: serde_json::Value = read_json(&summary.dataset_dir.join("boot.json")).unwrap();
+        assert_eq!(boot["service_classes"][0], "regional");
+        assert_eq!(boot["service_classes"][1], "sleeper");
+        assert_eq!(boot["edges"]["class"], serde_json::json!([1]));
+        assert_eq!(boot["edges"]["changes"], serde_json::json!([0]));
+        assert_eq!(boot["edges"]["direct"], serde_json::json!([1]));
+        assert_eq!(boot["edges"]["night"], serde_json::json!([0]));
+        let manifest: serde_json::Value =
+            read_json(&summary.dataset_dir.join("manifest.json")).unwrap();
+        for name in ["edge-details.json", "booking-providers.json"] {
+            assert!(
+                manifest["artifacts"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|entry| entry["path"] == name),
+                "{name} must be listed in the manifest"
+            );
+        }
         let _ = fs::remove_dir_all(flat);
         let _ = fs::remove_dir_all(out);
     }

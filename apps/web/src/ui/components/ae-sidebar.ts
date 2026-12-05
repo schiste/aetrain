@@ -13,6 +13,7 @@ import "./ae-stats.ts";
 import "./ae-filters.ts";
 import "./ae-search.ts";
 import "./ae-trip-list.ts";
+import "./ae-trip-timeline.ts";
 
 import { defineComponent } from "../runtime/component.ts";
 import { html } from "../runtime/html.ts";
@@ -116,6 +117,7 @@ defineComponent("ae-sidebar", (host) => {
             <ae-filters></ae-filters>
             <ae-search></ae-search>
             <ae-trip-list></ae-trip-list>
+            <ae-trip-timeline></ae-trip-timeline>
           </div>
           <div class="actions" role="group" aria-label="Trip actions">
             <button

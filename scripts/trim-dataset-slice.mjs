@@ -113,6 +113,28 @@ function main() {
       redirects: Object.fromEntries(Object.entries(redirects.redirects ?? {}).filter(([, to]) => keptIds.has(to)))
     });
   }
+  // Optional itinerary side artifacts (lane A3): keep edge details for kept
+  // edges only (re-indexing the line table) and the booking table verbatim.
+  const detailsPath = join(args.input, "edge-details.json");
+  if (existsSync(detailsPath)) {
+    const details = readJson(detailsPath);
+    const keptDetails = details.edges.filter((detail) => edgeKeys.has(`${detail.from_city_id}->${detail.to_city_id}`));
+    const lineRemap = new Map();
+    const lines = [];
+    const edgesOut = keptDetails.map((detail) => ({
+      ...detail,
+      lines: (detail.lines ?? []).map((line) => {
+        if (!lineRemap.has(line)) {
+          lineRemap.set(line, lines.length);
+          lines.push(details.lines[line]);
+        }
+        return lineRemap.get(line);
+      })
+    }));
+    write("edge-details.json", { ...details, lines, edges: edgesOut });
+  }
+  const bookingPath = join(args.input, "booking-providers.json");
+  if (existsSync(bookingPath)) write("booking-providers.json", readJson(bookingPath));
   write("edge-geometries/chunk-0000.json", geometries);
   write("edge-geometries.manifest.json", {
     version: 1,
