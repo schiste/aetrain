@@ -1,0 +1,627 @@
+{
+  "artifact_count": 103,
+  "artifacts": [
+    {
+      "content_type": "application/json",
+      "path": "attribution.json",
+      "sha256": "ff2fd28b3258dc3c576947703ecf2c7631f907e9d2a3e5b60694a6adf0a46e6d",
+      "size": 11343
+    },
+    {
+      "content_type": "application/json",
+      "path": "boot.json",
+      "sha256": "4eb5d16f331eab8af5d8dbf8814cb38a80c65c2929a66ba6da59e6f5d2142ebe",
+      "size": 12992
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries.manifest.json",
+      "sha256": "0000beb12d2a76437f956b2f38cb3b3a97919c9f299cffc494425aa31e2bf1f7",
+      "size": 14625
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z10-x522-y780.l0.json",
+      "sha256": "fbb4ac23039c4904fd0838ca7506d63773bce2f5d4392d84384c03a7d7968591",
+      "size": 27855
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z10-x522-y780.l1.json",
+      "sha256": "ea3d240b3a27d1da0a2861c6d41af561b4ae726dc43b6ec8e0d6443f4a7c65f4",
+      "size": 3231
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z10-x522-y780.l2.json",
+      "sha256": "5a2fa2d138bc33ff505bb245e3da73e4dc5e1db03c8456bd6e7e4db3d68b2ef3",
+      "size": 1203
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z10-x522-y781.l0.json",
+      "sha256": "d7ccde23e7c3b7fed54530e365141f83c4f4d8449dcfdb69b02763b2a54c6940",
+      "size": 53550
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z10-x522-y781.l1.json",
+      "sha256": "811fee6f498e6b777826a28f6202a5edc4c3a1a16addf8e173171b167c68f82a",
+      "size": 6439
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z10-x522-y781.l2.json",
+      "sha256": "98cec0ab9a4bae159803092eed74b9f0f2ba00a7467b01d0d852f67d39df8443",
+      "size": 2237
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z10-x523-y780.l0.json",
+      "sha256": "7a69f57f4f5d782c9f3bf2335567d40db4800237ce387f7e353df49358500ace",
+      "size": 34478
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z10-x523-y780.l1.json",
+      "sha256": "addce899e5acfa352a4dbca5588ad3f63a4caa1bd844e03e5c0c8d7f59f4b296",
+      "size": 4363
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z10-x523-y780.l2.json",
+      "sha256": "49420da44ad0334f9c5e97c114688faa3c0001eb3f9656d7172ac1a25eeeef78",
+      "size": 1547
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z10-x523-y781.l0.json",
+      "sha256": "c3331b05b545befd06d723279a980acfa0a8132cbe14b87951226d5082cc7490",
+      "size": 34082
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z10-x523-y781.l1.json",
+      "sha256": "c343bf19b30a0a97e115e2121f783db8d90260f1e2837b502eabb67fc7e53bfb",
+      "size": 4266
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z10-x523-y781.l2.json",
+      "sha256": "b279220056ba7ebfaa8c48c2991b10e40f2c84ec70b796cb79038598b21f6227",
+      "size": 1504
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z10-x530-y776.l0.json",
+      "sha256": "2a6f906ca9d4966430af87b02c94e9bfa25eccbd7cd024f5f82a498aadda54c1",
+      "size": 50930
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z10-x530-y776.l1.json",
+      "sha256": "bbd84e47b954598a5a08b9f395fad76d7e568c6d77d8f187235214942c181192",
+      "size": 1974
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z10-x530-y776.l2.json",
+      "sha256": "b33d39c34947148e4f04ca9e4de5ca40a090ede1155f147b0fe56e9aa81ccb45",
+      "size": 705
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z10-x530-y777.l0.json",
+      "sha256": "00e44a9e3415f65403e2ce95e5d952570df42e737716cf1eb188ae738611a842",
+      "size": 24260
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z10-x530-y777.l1.json",
+      "sha256": "7c19842df2d01d2d6be1de78758a0dfbc1cb5887f4935f756bfb278b679f1398",
+      "size": 996
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z10-x530-y777.l2.json",
+      "sha256": "3caf94603a1c0492641a55f6507100733104f4a9728d283f90670b09e65ca8ee",
+      "size": 391
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z10-x531-y776.l0.json",
+      "sha256": "c7502bbaaf656e138fea148458da7658240a64bfd290c73bff75bb3773996103",
+      "size": 76581
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z10-x531-y776.l1.json",
+      "sha256": "1ecc42bed1d9f75b91d07d9fee3519a52e59a6039e5cb4d261095aaf293fb842",
+      "size": 2533
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z10-x531-y776.l2.json",
+      "sha256": "14abc9ea9cdf401147fc3ca04e34fa017b69509511a423a9a2da6b2895a96528",
+      "size": 938
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z10-x531-y777.l0.json",
+      "sha256": "43d5cbdf9cf415e07711bf0e4e4368e5390de12d1fdf0a21ae1032ae6bc9aec5",
+      "size": 58296
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z10-x531-y777.l1.json",
+      "sha256": "1eae63c1a2b0faf7245ee8a30b134b362792b746f7d5357646b9561481c3c1e5",
+      "size": 1938
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z10-x531-y777.l2.json",
+      "sha256": "16bcde8a62f601ff006850bb1b95012bf0fc4760959d95cacd749d7f37fbb85b",
+      "size": 656
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z5-x16-y25.l0.json",
+      "sha256": "5a917b05e034dde0ef3c6b568f3bf4aca02e3847ebbf697e31c4c994b614b6c8",
+      "size": 85860
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z5-x16-y25.l1.json",
+      "sha256": "be224add82d2e62d15fa6a2edd61f8e2f26a5f9fe048246f91354f3f2a6f5222",
+      "size": 6153
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z5-x16-y25.l2.json",
+      "sha256": "f10cf6156b292039f7d06078041dd9c4422dfaca51bb75bb622e62bddd108316",
+      "size": 3563
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z6-x33-y49.l0.json",
+      "sha256": "26b8e54038e50facf64f427943a400074bebc6d8c84be36154cc8c6362ed15bb",
+      "size": 44147
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z6-x33-y49.l1.json",
+      "sha256": "7492e98b92e4511f85f6e37591de6353198be702d6e6156d8ff2a9466d5056d2",
+      "size": 4857
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z6-x33-y49.l2.json",
+      "sha256": "6cd198d7b83ff7eee2659d6a8b82de5399b541dff1cb95b6dec2e51cc4f646be",
+      "size": 2458
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z7-x64-y97.l0.json",
+      "sha256": "e58a0a9133ab5a2beb5c0fd10dd8dfa7f694fcc1dd58f71333ef66aff41b134f",
+      "size": 48970
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z7-x64-y97.l1.json",
+      "sha256": "23ab25b78d1cffc0022c7158a79c5ac0397425cc073a36e545aea7ab1fd3f22b",
+      "size": 5826
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z7-x64-y97.l2.json",
+      "sha256": "10de136a78e40bbf43c4f46e72404c81a423b1f2a7939b86ae1843f482e01bc3",
+      "size": 1856
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z7-x64-y98.l0.json",
+      "sha256": "55b06014ad26f2a18a477e20ef103807940619cd9de360cc575f896667314e21",
+      "size": 51694
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z7-x64-y98.l1.json",
+      "sha256": "816b4d4f9241f6b55876b984f6d46be2927da34ff0dbc11fba53833ce3aab325",
+      "size": 5099
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z7-x64-y98.l2.json",
+      "sha256": "a1ba84615ddd9bb3b38da3e3d2f22438efc42e81892b51912531d9142efd2825",
+      "size": 2135
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z7-x64-y99.l0.json",
+      "sha256": "890a17feb40185ee44b39552594ca5d908495a4c803dc3ead5c5ebe509a63ccf",
+      "size": 62850
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z7-x64-y99.l1.json",
+      "sha256": "e16dbda7f928b83eaa658da312f833bcbd2351f3ad4b3cd4213c335d1c21ebfe",
+      "size": 6623
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z7-x64-y99.l2.json",
+      "sha256": "2699cf457c9b1401ba51f0b418bd1ed12f3630ce96c510ce7499c76e6a5ca36f",
+      "size": 2526
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z7-x65-y99.l0.json",
+      "sha256": "8c1564e90d491637f9f993b98606b2584444b8132578298564b7da5be5cac95a",
+      "size": 103301
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z7-x65-y99.l1.json",
+      "sha256": "1434409b976423f5469e48d505ea4f42cb4196ec14367a344a885bffe1724144",
+      "size": 11047
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z7-x65-y99.l2.json",
+      "sha256": "ecdf58613ac504d5934cf60155479657c3d34e9a76be7dfa903b441072175375",
+      "size": 4798
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z7-x66-y96.l0.json",
+      "sha256": "1293785f2108cddf94e49d9d2daa1b4ccd10cc86d7fd300d86ad3864da33cb27",
+      "size": 54049
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z7-x66-y96.l1.json",
+      "sha256": "befd7181116bdfb00ff70681e6a8baf3c77cb0e90f91cd739dee72403f212167",
+      "size": 4165
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z7-x66-y96.l2.json",
+      "sha256": "615e137e1f72fed602c8b106ed64e68bab6f95f35bc7bfde5615b8fc054ffe6c",
+      "size": 1941
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z8-x130-y192.l0.json",
+      "sha256": "e6f1f6862698e7432ecd02a9a21bdc25b6fdd1d8bfc90868922e17ef54c74279",
+      "size": 61747
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z8-x130-y192.l1.json",
+      "sha256": "82b1ccca16ae5de00dcc64db2fd193007d7a565f9c29959f43b4ad69a704b1e7",
+      "size": 6048
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z8-x130-y192.l2.json",
+      "sha256": "25177e4ba1f10ccea5a090ae687d36fcf9239e5af441a72a91a07bd6183c23fc",
+      "size": 1602
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z8-x130-y193.l0.json",
+      "sha256": "a8dd75d221b22bcde0e45faea55ea847c939f36a60b8c063435a952cfc2b7637",
+      "size": 17150
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z8-x130-y193.l1.json",
+      "sha256": "55d805f84b37508514f1e3d09009205fcb02019eb26efe2340abe25ff8e779c0",
+      "size": 2438
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z8-x130-y193.l2.json",
+      "sha256": "6fff727f5cb3717cf804726a169de40908c52cacfd94e94bda257b405cac36c5",
+      "size": 676
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z8-x130-y194.l0.json",
+      "sha256": "c9caceb44ba4db5c1aaf93d646d0001d9fc50b130c9af306f234342fd9ef71cf",
+      "size": 58484
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z8-x130-y194.l1.json",
+      "sha256": "ad5f888c66b6efff7658f462ad2fce6a28bec9eccb207fb280114b587241ecdc",
+      "size": 6813
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z8-x130-y194.l2.json",
+      "sha256": "052ff93a3f46634e78d348ae4882c06e8a526f4871f68a48e91e5ade196d4898",
+      "size": 2188
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z8-x130-y196.l0.json",
+      "sha256": "69485ccb3c4e6dee164fbff36dfbb17e9786c9b158cd30276b183b1943ef7982",
+      "size": 18881
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z8-x130-y196.l1.json",
+      "sha256": "2702363959ed4b65212c19941047646961d1aa814da8c7ce7932bcdda36f9606",
+      "size": 2771
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z8-x130-y196.l2.json",
+      "sha256": "5656d868bca46de0d2854ae0fd1ad47ebc13487f2ea3d405f02c4bb70a16285a",
+      "size": 1111
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z8-x130-y197.l0.json",
+      "sha256": "3720f4b686b55b9a2b4250d4cf83c936fd55f62796c656540e1613458e5501d5",
+      "size": 22375
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z8-x130-y197.l1.json",
+      "sha256": "a5fa037d3640738220cb93f8e68b9ea1f9406f9be9c61812ff387d5a50b53e01",
+      "size": 3189
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z8-x130-y197.l2.json",
+      "sha256": "e239b8bb2bb0b949d3bce297577f5c1a666ef1fc2fc570ee7f6ef07f8619a389",
+      "size": 1305
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z8-x131-y192.l0.json",
+      "sha256": "bf4049a64d8dc080d8dedfc34bdb7d7da58297d0cafb4ef16bdefa0767fda528",
+      "size": 35726
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z8-x131-y192.l1.json",
+      "sha256": "e7bf808925b9bb489599ddd5a92d2e357fa39c333395e9592cc97a571ddc6da3",
+      "size": 3705
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z8-x131-y192.l2.json",
+      "sha256": "7b4c141a53956d0649499a886e7a68622fd7c30336077509635db629c6d21a2c",
+      "size": 1202
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z8-x131-y193.l0.json",
+      "sha256": "7bed1ba735ebc35ae5b3be5f3b1b8a8a9401de7651359e85f2ba6070c733c9ed",
+      "size": 115514
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z8-x131-y193.l1.json",
+      "sha256": "c4a3a3cbab0ad444dbf4797447e7b5f4cb23fe0a5229133993774c7d2366f87f",
+      "size": 13289
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z8-x131-y193.l2.json",
+      "sha256": "5bf61eac842d781c049b2064f16eb5451c03fc753bcbcea7064186cecd245f46",
+      "size": 5207
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z8-x131-y194.l0.json",
+      "sha256": "10e3395f03213e0c78878ce0bd458e3b1e79c12ac5fc82e875ca04bb26ef5f75",
+      "size": 41570
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z8-x131-y194.l1.json",
+      "sha256": "5e21810199690b70747dc895a1b0cbb95f17e914c486c0718e3d7e74f00fbc7d",
+      "size": 4805
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z8-x131-y194.l2.json",
+      "sha256": "9e55c7163afd7bdba9cb05c16dba230d4e78f442e6683d2ee57ee1f718ab6259",
+      "size": 1973
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z8-x131-y195.l0.json",
+      "sha256": "a0b8f6fc1fa658ecb1e326a75ad8067ac49b153242135043542b16ae176ae7b9",
+      "size": 31633
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z8-x131-y195.l1.json",
+      "sha256": "11ad36d1f0cafd1f2766cf68ee5458f82b39b4d33b303850308b015d60e338eb",
+      "size": 2891
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z8-x131-y195.l2.json",
+      "sha256": "473d2c76dc26630268426cc26a68c972be3c02b1a22b516db6fcc3ecf61aaebb",
+      "size": 1232
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z8-x131-y196.l0.json",
+      "sha256": "840246e3a1df338b6cc7420382a66a80654044e905b0ab59413a6483033300ae",
+      "size": 62616
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z8-x131-y196.l1.json",
+      "sha256": "75260b7df67816ce5eba5a5ceccdf3ca511264c40c357639c2a6ae73c283e3ea",
+      "size": 8217
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z8-x131-y196.l2.json",
+      "sha256": "d1fb12daad7aafca718c3e1656ea6fd4845f1a3e462ca4805c3be86ffc4a035e",
+      "size": 3047
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z8-x131-y197.l0.json",
+      "sha256": "774d113e8d7f19fa72df628e318bc6906095ec00ff7a23e79b8f3b70ac89cdfc",
+      "size": 116124
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z8-x131-y197.l1.json",
+      "sha256": "3f051dbad63bb75fd9713793d94443f048001b5927533d64095ab20731bae711",
+      "size": 12863
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z8-x131-y197.l2.json",
+      "sha256": "01f51baa56a7b9f966fc7237429c81a5dfd6e3cc5992f95ce7494954452bf527",
+      "size": 4648
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z8-x132-y195.l0.json",
+      "sha256": "b0922260ae38218b40f5cbcad85534693ffb10680e6e72f92b9878fb4d24dd50",
+      "size": 20165
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z8-x132-y195.l1.json",
+      "sha256": "863c134128a3341caa038c47b8b5cf072b41bdaaff4df136d72d93468d7d94da",
+      "size": 2661
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z8-x132-y195.l2.json",
+      "sha256": "a14faed2c9d8fcbffda80178cdf067ec9906c3ec215945d12e39b3a536691ac1",
+      "size": 1158
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z8-x133-y194.l0.json",
+      "sha256": "42029a5d5abc0174b168dda1fca16ed3912683df5d866b06332f77183ae2f435",
+      "size": 9091
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z8-x133-y194.l1.json",
+      "sha256": "6c9e49ff037516ab602693585d2e8fd3b8ee470994583d43a3f7425782f57797",
+      "size": 526
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z8-x133-y194.l2.json",
+      "sha256": "3921b47f3c702b6c2f94ca8d6e89396cd5bd9de4f8aba7c04006038288c06be9",
+      "size": 282
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z8-x133-y195.l0.json",
+      "sha256": "6b60872768d6ccc155c5d286d1318ab0b81e95942870a1f6fc174e3eb67413c6",
+      "size": 3540
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z8-x133-y195.l1.json",
+      "sha256": "ec2171ca182573ce8d6bbcebf140a90eb1604a88e31db0ea1c347feeb7ba6540",
+      "size": 730
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z8-x133-y195.l2.json",
+      "sha256": "4bd6b8df01b950ead91a6ddf1b48e7dae148814030fa31bf30d1e1d9b731b5bf",
+      "size": 358
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z9-x261-y391.l0.json",
+      "sha256": "5d2a5a4f4cda95d5abec769b8728b6eba3c6fcf2febeec78be2bcdc7ec7f394e",
+      "size": 41879
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z9-x261-y391.l1.json",
+      "sha256": "50beac8313b9768c042377a024d53c6df4cc2d7a46e0686a4f6d227c1e2f7737",
+      "size": 5510
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z9-x261-y391.l2.json",
+      "sha256": "0d58ce1a637166899a0d60ff54d919d0a7f7926eeb54f3c8623eb2f2415c8a45",
+      "size": 1998
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z9-x264-y389.l0.json",
+      "sha256": "f413324cca1cd6eb20ec0605df4704e1380be90b45dee2a223e8baf48fa489df",
+      "size": 14340
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z9-x264-y389.l1.json",
+      "sha256": "fc27f9195bb146b00ea3a5386d362b434e2f4ea8515d5ac897ba9c2097867575",
+      "size": 971
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z9-x264-y389.l2.json",
+      "sha256": "29aeee0a4e913a46cc834bd4c3b85b13116fcf206df484fab31d9821e20cef18",
+      "size": 404
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z9-x265-y389.l0.json",
+      "sha256": "eb737b78f582cdf550804e4a13e6a277dd8081cc319b1b144bef610d010f1b88",
+      "size": 14102
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z9-x265-y389.l1.json",
+      "sha256": "80f0996af3f9cba7bab3764c1a84e45f46111f048578331c74c300c3e6f5d58b",
+      "size": 675
+    },
+    {
+      "content_type": "application/json",
+      "path": "edge-geometries/z9-x265-y389.l2.json",
+      "sha256": "b15b6886ca3767763415ecce2871c78dbb4e1f0a39e22e8e7f3971d0cbc6f896",
+      "size": 377
+    },
+    {
+      "content_type": "application/json",
+      "path": "meta.json",
+      "sha256": "86d1dcd867076469e5cc01c63c497b3f054cbe8701644547524074ff888389a7",
+      "size": 6636
+    },
+    {
+      "content_type": "application/json",
+      "path": "station-complexes.json",
+      "sha256": "dea1362c3f7d2797f2792b15d729c87d2305ea22c7ef84598d0971061e7fe3dc",
+      "size": 16
+    },
+    {
+      "content_type": "application/json",
+      "path": "station-rail-anchors.json",
+      "sha256": "ebdc492e882c72f326ea57ad056e86e26e0a4d3070d305be4448d40c1fa36bbf",
+      "size": 14
+    },
+    {
+      "content_type": "application/json",
+      "path": "stations.json",
+      "sha256": "e2b184712476bf11cf650d1fc776e32803609869599d9eef20ce9616c307452e",
+      "size": 85527
+    }
+  ],
+  "dataset_version": "fixture-20260525-163215.825338",
+  "generated_at": "2026-05-25T16:32:15.825338Z",
+  "schema_version": 1,
+  "total_bytes": 1831831
+}

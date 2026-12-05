@@ -1,0 +1,26 @@
+{
+  "rules": [
+    {
+      "allowed": {
+        "origins": [
+          "https://aetrain.pages.dev",
+          "https://*.aetrain.pages.dev",
+          "http://localhost:5173",
+          "http://127.0.0.1:5173",
+          "http://localhost:4173",
+          "http://127.0.0.1:4173",
+          "http://localhost:4317",
+          "http://127.0.0.1:4317",
+          "http://localhost:2403",
+          "http://127.0.0.1:2403",
+          "http://localhost:2413",
+          "http://127.0.0.1:2413"
+        ],
+        "methods": ["GET", "HEAD"],
+        "headers": ["*"]
+      },
+      "exposeHeaders": ["Content-Length", "Content-Encoding", "ETag"],
+      "maxAgeSeconds": 86400
+    }
+  ]
+}

@@ -1,5 +1,6 @@
 import {
   decodeRawEdgeGeometriesById,
+  decodeRawEdgeGeometryLods,
   geometryKey
 } from "../data/production-adapter.ts";
 import { makeRouteKey, parseRouteKey } from "../data/route-keys.ts";
@@ -457,6 +458,7 @@ export function createPlannerModel(
 
   function augmentGeometry(rawEdgeGeometries: RawEdgeGeometries): PlannerEdge[] {
     const geometryById = decodeRawEdgeGeometriesById(rawEdgeGeometries);
+    const lodById = decodeRawEdgeGeometryLods(rawEdgeGeometries);
 
     // Edges that received a real polyline this call. Mirrors the wasm adapter:
     // the worker echoes only these back, not the whole edge array.
@@ -467,6 +469,7 @@ export function createPlannerModel(
       if (directGeometry) {
         edge.geometry = directGeometry;
         edge.isStubGeometry = false;
+        edge.geometryLod = lodById.get(geometryKey(edge.from, edge.to));
         touchedEdges.push(edge);
         const fromAdj = adjacency[edge.fromIndex];
         if (fromAdj) {
@@ -496,6 +499,7 @@ export function createPlannerModel(
           if (forward) {
             edge.geometry = forward;
             edge.isStubGeometry = false;
+            edge.geometryLod = lodById.get(geometryKey(edge.to, edge.from));
             touchedEdges.push(edge);
             const fromAdj = adjacency[edge.fromIndex];
             if (fromAdj) {
@@ -525,9 +529,51 @@ export function createPlannerModel(
     return touchedEdges;
   }
 
+  function releaseGeometry(pairs: ReadonlyArray<readonly [string, string]>): PlannerEdge[] {
+    const keys = new Set<string>();
+    for (const [from, to] of pairs) {
+      keys.add(geometryKey(from, to));
+      keys.add(geometryKey(to, from));
+    }
+    const touchedEdges: PlannerEdge[] = [];
+    for (const edge of edges) {
+      if (!keys.has(geometryKey(edge.from, edge.to))) {
+        continue;
+      }
+      const fromCity = cityMap[edge.from];
+      const toCity = cityMap[edge.to];
+      if (!fromCity || !toCity) {
+        continue;
+      }
+      const stub: GeoPoint[] = [
+        { lat: fromCity.lat, lon: fromCity.lon },
+        { lat: toCity.lat, lon: toCity.lon }
+      ];
+      edge.geometry = stub;
+      edge.isStubGeometry = true;
+      touchedEdges.push(edge);
+      for (const entry of adjacency[edge.fromIndex] ?? []) {
+        if (entry.toIndex === edge.toIndex) {
+          entry.geometry = stub;
+          entry.isStubGeometry = true;
+          break;
+        }
+      }
+      for (const entry of adjacency[edge.toIndex] ?? []) {
+        if (entry.toIndex === edge.fromIndex) {
+          entry.geometry = reverseGeometry(stub);
+          entry.isStubGeometry = true;
+          break;
+        }
+      }
+    }
+    return touchedEdges;
+  }
+
   return {
     adjacency,
     augmentGeometry,
+    releaseGeometry,
     cities,
     cityIndexById,
     cityMap,

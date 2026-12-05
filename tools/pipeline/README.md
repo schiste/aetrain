@@ -46,3 +46,19 @@ cargo run -p aetrain-pipeline -- fetch
 cargo run -p aetrain-pipeline -- build --target sncf-fr
 cargo run -p aetrain-pipeline -- run --sync-web-debug apps/web/public/data/production
 ```
+
+## Versioned layout and publishing
+
+`--sync-web-debug` output is a flat directory used for local development (it is
+git-ignored). To produce the immutable versioned layout that is published to
+R2 (`datasets/current.json`, `datasets/<version>/` with `manifest.json`,
+`boot.json` and LOD geometry tiles):
+
+```sh
+cargo run -p aetrain-pipeline --release -- layout \
+  --input apps/web/public/data/production --dataset-out dist-data
+node scripts/publish-dataset.mjs --input dist-data --dry-run
+```
+
+`run`/`build` accept `--dataset-out DIR` to do both steps. See
+`docs/data-storage.md`.

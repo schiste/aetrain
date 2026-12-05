@@ -55,3 +55,7 @@ output/playwright/
 
 # --- Local tool state -----------------------------------------------------------
 .aethyme/
+.wrangler/
+
+# Production dataset output (generated; published to R2, see docs/data-storage.md)
+apps/web/public/data/production/

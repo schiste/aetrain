@@ -26,6 +26,8 @@ export interface PlannerEdge {
   // adapter (no real polyline available for this corridor yet). Flipped to
   // false in augmentGeometry once a chunk-backed polyline is merged.
   isStubGeometry?: boolean;
+  /** LOD of the merged polyline (0/absent = full detail). See RawEdgeGeometry.lod. */
+  geometryLod?: number;
 }
 
 export interface PlannerAdjacencyEntry {
@@ -110,6 +112,14 @@ export interface PlannerModel extends PlannerModelMetadata {
    * handful of edges rather than the whole network — see planner.worker.ts.
    */
   augmentGeometry(rawEdgeGeometries: RawEdgeGeometries): PlannerEdge[];
+
+  /**
+   * Inverse of augmentGeometry for memory-capped tile streaming: revert the
+   * edges named by `pairs` (`[fromId, toId]`, either direction) to the
+   * synthesized 2-point stub and flag them `isStubGeometry`. Returns the edges
+   * touched so the worker can echo just those back.
+   */
+  releaseGeometry(pairs: ReadonlyArray<readonly [string, string]>): PlannerEdge[];
 }
 
 export interface PlannerEngine {
@@ -124,6 +134,11 @@ export interface PlannerEngine {
    * — the next derive call will produce route polylines with curves.
    */
   augmentGeometry(rawEdgeGeometries: RawEdgeGeometries): Promise<void>;
+  /**
+   * Drop streamed geometry for evicted tiles (see PlannerModel.releaseGeometry).
+   * Optional so engines/mocks that predate tile streaming stay valid.
+   */
+  releaseGeometry?(pairs: Array<[string, string]>): Promise<void>;
 }
 
 // Convenience re-exports so consumers can pull dataset shapes from one place.

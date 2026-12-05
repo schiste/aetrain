@@ -41,6 +41,10 @@ interface AugmentGeometryPayload {
   rawEdgeGeometries?: RawEdgeGeometries;
 }
 
+interface ReleaseGeometryPayload {
+  pairs?: Array<[string, string]>;
+}
+
 interface IncomingMessage {
   type?: PlannerWorkerMessageType;
   requestId?: string;
@@ -48,7 +52,8 @@ interface IncomingMessage {
     | InitializePayload
     | DeriveTripPayload
     | SearchCitiesPayload
-    | AugmentGeometryPayload;
+    | AugmentGeometryPayload
+    | ReleaseGeometryPayload;
 }
 
 const diagnostics = createDiagnostics("web/worker/planner");
@@ -169,6 +174,23 @@ self.addEventListener("message", async (event: MessageEvent<IncomingMessage>) =>
       postSuccess(message.requestId, {
         edges: touchedEdges
       });
+      return;
+    }
+
+    if (message.type === PLANNER_WORKER_MESSAGE_TYPES.RELEASE_GEOMETRY) {
+      if (!model) {
+        throw new Error("Planner worker is not initialized");
+      }
+
+      const payload = (message.payload as ReleaseGeometryPayload | undefined) || {};
+      const touchedEdges = model.releaseGeometry(payload.pairs ?? []);
+      diagnostics.info("planner worker released geometry", {
+        request_id: message.requestId,
+        pair_count: payload.pairs?.length ?? 0,
+        touched_edge_count: touchedEdges.length,
+        duration_ms: elapsedSince(startedAt)
+      });
+      postSuccess(message.requestId, { edges: touchedEdges });
       return;
     }
 

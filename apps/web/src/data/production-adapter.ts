@@ -101,7 +101,7 @@ export function buildProductionPlannerData({
 
   const cities: PlannerCity[] = rawCities.map((city): PlannerCity => {
     const degree = neighborMap.get(city.city_id)?.size || 0;
-    const population = city.population ?? derivePopulation(degree, city.station_ids?.length || 1);
+    const population = city.population ?? derivePopulation(degree, (city.station_count ?? city.station_ids?.length) || 1);
     const interest = city.interest_score ?? deriveInterest(degree);
     const mapLocation = city.map_location ?? city.location;
 
@@ -268,6 +268,19 @@ export function decodeRawEdgeGeometriesById(
       geometryKey(geometry.from_city_id, geometry.to_city_id),
       decodeGeometryPoints(geometry.points)
     );
+  }
+  return out;
+}
+
+/** LOD per directed geometry key; only geometries that carry `lod` appear. */
+export function decodeRawEdgeGeometryLods(
+  rawEdgeGeometries: RawEdgeGeometries
+): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const geometry of rawEdgeGeometries.geometries) {
+    if (geometry.lod !== undefined) {
+      out.set(geometryKey(geometry.from_city_id, geometry.to_city_id), geometry.lod);
+    }
   }
   return out;
 }

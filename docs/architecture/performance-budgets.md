@@ -35,6 +35,12 @@ All times in milliseconds, all sizes in kilobytes (1024 bytes).
 | Initial WASM gzipped (post Phase 1) | ≤ 250 | ≤ 250 | Vite build report |
 | Eager dataset bytes | ≤ 1500 | ≤ 1500 | `web/data/runtime` cumulative `metric` events |
 
+Eager dataset bytes (KB, gzipped) are meta + `boot.json` + `stations.json`.
+Measured on the 2026-05 production dataset: 1945 KB before the compact boot
+artifact (meta + cities + edges + stations), 823 KB after (raw 20.3 MB to
+4.5 MB), which is inside the 1500 KB budget. Edge geometry is not eager: tiles
+stream by viewport at the LOD for the zoom (see `docs/data-storage.md`).
+
 ### Warm load (with service worker, post Phase 3)
 
 | Metric | desktop-baseline | mobile-baseline |

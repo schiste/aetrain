@@ -12,13 +12,14 @@
 import { createDiagnostics, summarizeError } from "../../app-shell/diagnostics.ts";
 import { notifyServiceWorkerDatasetVersion } from "../../app-shell/service-worker.ts";
 import { borderData as rawBorderData } from "../../data/landmass-borders.ts";
-import { loadEdgeGeometries, loadPlannerDataset, loadRuntimePlaces } from "../../data/runtime-data.ts";
+import { loadPlannerDataset, loadRuntimePlaces } from "../../data/runtime-data.ts";
 import type { PlannerPlace } from "../../data/runtime-place-artifacts.ts";
 import {
   createPlannerClient,
   prewarmPlannerClient
 } from "../../engine/planner-client.ts";
 import { createCanvasMapSurface } from "../../map/canvas-map-surface.ts";
+import { startGeometryStreaming } from "../../map/geometry-streaming.ts";
 import type { LabelThresholdValue } from "../../map/render-model.ts";
 import type { RawBorderRecord } from "../../map/landmass-model.ts";
 import { derivePopThresholdForZoom } from "../../state/auto-pop-scale.ts";
@@ -376,24 +377,18 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
     // ref-count, so the overlay stays up seamlessly until that finishes too.
     endBootLoading();
 
-    // Hot upgrade: kick off the deferred edge-geometry load *after* the
-    // shell is interactive. Cold path remains under the small-payload
-    // budget; once geometry lands we augment the planner model in place
-    // and re-derive the current trip so its segments and the background
-    // network gain curves. Failures degrade silently to straight-line
-    // geometry — the planner adapter already synthesised those.
-    //
-    // The viewport-streaming stub passes the current map bounds so the
-    // backend's (forthcoming) per-chunk bbox metadata can be used to
-    // skip non-visible chunks. Without bboxes, every chunk is treated
-    // as visible — same behaviour as before. See
-    // docs/bugs/2026-05-edge-geometry-chunk-bboxes.md.
-    const loadedChunkFiles = new Set<string>();
-    void scheduleEdgeGeometryUpgrade({
+    // Hot upgrade: start viewport-driven geometry streaming *after* the shell
+    // is interactive. Cold path stays under the small-payload budget; spatial
+    // tiles for the visible area (+ margin) and the trip stream in by distance
+    // from the view center, at a LOD matched to the zoom, and are merged into
+    // the planner model in place. Fast pans cancel stale fetches and an LRU
+    // caps resident geometry. Tiles that are not loaded keep the straight-line
+    // stub (hidden by the map). See src/map/geometry-streaming.ts.
+    const stopGeometryRefetch = startGeometryStreaming({
       planner,
       plannerStore,
       mapSurface,
-      loadedChunkFiles
+      loading: { begin: beginMapLoading, updateLabel: updateMapLoadingLabel }
     });
     // Hot upgrade: stream the lazy place layers alongside the geometry.
     // Service-places reveal progressively as their supporting rail geometry
@@ -404,21 +399,6 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
       meta: dataset.meta,
       mapSurface
     });
-    // Re-fetch newly-visible chunks on view change. Debounced via the
-    // existing subscribeViewChange (which already batches at
-    // VIEW_CHANGE_COMMIT_DELAY_MS in the surface). When the manifest
-    // has no bboxes, the seenChunkFiles dedupe makes every re-fetch a
-    // no-op after the first call — current behaviour is preserved.
-    const stopGeometryRefetch = mapSurface.subscribeViewChange(() => {
-      void scheduleEdgeGeometryUpgrade({
-        planner,
-        plannerStore,
-        mapSurface,
-        loadedChunkFiles,
-        triggeredBy: "view-change"
-      });
-    });
-
     // Auto-adjust the population filter to match the current zoom
     // level. The store's setAutoFilterPop is a no-op when the user has
     // manually overridden the slider, so we can listen unconditionally
@@ -468,165 +448,6 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
     return await bootInFlight;
   } finally {
     bootInFlight = null;
-  }
-}
-
-// Coalesce window for streamed geometry chunks. Each chunk that lands within
-// this window of an open flush joins the same batch, so the boot burst of 7
-// chunks collapses into one (or few) merged `augmentGeometry` calls instead of
-// 7 serial round-trips on the single-threaded planner worker. That worker also
-// serves derive-trip, so fewer augments == less queue contention during the
-// post-boot window where the perf test adds stops and measures derive-trip P50.
-// A leading-edge throttle (not a reset debounce): the first un-flushed chunk
-// opens the window, later chunks join it, and the window still fires on time so
-// a slow trickle of chunks can't starve the flush indefinitely.
-const GEOMETRY_AUGMENT_COALESCE_MS = 250;
-
-interface EdgeGeometryUpgradeArgs {
-  planner: {
-    augmentGeometry(rawEdgeGeometries: import("../../types/planner-dataset.ts").RawEdgeGeometries): Promise<void>;
-  };
-  plannerStore: {
-    refreshDerivedState(): Promise<boolean>;
-  };
-  mapSurface: {
-    refreshGeometry(): void;
-    getViewportBounds(): import("../../map/canvas-map-surface.ts").MapViewportBounds;
-  };
-  /** Mutated in place to record which chunk files have been fetched
-   *  across all calls in this shell instance. Lets re-fetches dedupe. */
-  loadedChunkFiles: Set<string>;
-  triggeredBy?: "initial" | "view-change";
-}
-
-async function scheduleEdgeGeometryUpgrade({
-  planner,
-  plannerStore,
-  mapSurface,
-  loadedChunkFiles,
-  triggeredBy = "initial"
-}: EdgeGeometryUpgradeArgs): Promise<void> {
-  const startedAt =
-    typeof performance !== "undefined" && typeof performance.now === "function"
-      ? performance.now()
-      : Date.now();
-  // Only surface the loader for the initial deferred load. View-change
-  // refetches are mostly no-op cache hits (the manifest has no per-chunk
-  // bboxes yet) and would flash the overlay on every pan; skip them until
-  // real viewport streaming makes each refetch meaningful.
-  const endLoading =
-    triggeredBy === "initial" ? beginMapLoading("Loading rail geometry…") : null;
-  try {
-    let appliedChunks = 0;
-    let flushedBatches = 0;
-    // Geometries buffered behind the coalesce window, the open-window timer,
-    // and a serial chain so two flushes can never race an augment onto the
-    // worker concurrently.
-    let pendingGeometries: import("../../types/planner-dataset.ts").RawEdgeGeometry[] = [];
-    let flushTimer: ReturnType<typeof setTimeout> | null = null;
-    let flushChain: Promise<void> = Promise.resolve();
-
-    const flushPending = async (): Promise<void> => {
-      if (pendingGeometries.length === 0) {
-        return;
-      }
-      const batch = pendingGeometries;
-      pendingGeometries = [];
-      await planner.augmentGeometry({ geometries: batch });
-      mapSurface.refreshGeometry();
-      flushedBatches += 1;
-    };
-
-    const scheduleFlush = (): void => {
-      // Leading-edge throttle: the first buffered chunk opens the window;
-      // chunks arriving before it fires simply join the same batch.
-      if (flushTimer !== null) {
-        return;
-      }
-      flushTimer = setTimeout(() => {
-        flushTimer = null;
-        flushChain = flushChain.then(flushPending);
-      }, GEOMETRY_AUGMENT_COALESCE_MS);
-    };
-
-    const result = await loadEdgeGeometries({
-      viewport: mapSurface.getViewportBounds(),
-      seenChunkFiles: loadedChunkFiles,
-      // Buffer each chunk and let the coalesce window merge the boot burst
-      // into one (or few) augments instead of one worker round-trip per chunk.
-      // augmentGeometry walks all edges regardless of batch size, so a merged
-      // batch fills the same edges in a single O(edges) pass and refreshGeometry
-      // redraws the (now partially real) network once per flush. The combined
-      // `result.geometries` stays empty over the worker path and is
-      // intentionally NOT re-applied below.
-      onChunk: (chunk) => {
-        loadedChunkFiles.add(chunk.chunkFile);
-        for (const geometry of chunk.geometries.geometries) {
-          pendingGeometries.push(geometry);
-        }
-        appliedChunks += 1;
-        // Only the load that owns the overlay (the initial deferred load)
-        // advances its label. updateMapLoadingLabel is a no-op when nothing is
-        // loading, so a view-change refetch can't resurrect or stomp it.
-        if (endLoading) {
-          updateMapLoadingLabel(
-            `Loading rail geometry… ${chunk.loadedCount} of ${chunk.totalCount}`
-          );
-        }
-        scheduleFlush();
-      }
-    });
-
-    // Drain whatever is still buffered behind the throttle window so the final
-    // batch is augmented before derived state recomputes against it.
-    if (flushTimer !== null) {
-      clearTimeout(flushTimer);
-      flushTimer = null;
-    }
-    flushChain = flushChain.then(flushPending);
-    await flushChain;
-
-    if (result.loadedChunkFiles.length === 0) {
-      // Nothing new to apply (cache hit on every visible chunk). The
-      // common case for view-change triggers once everything's loaded.
-      // Checked via loadedChunkFiles, not result.geometries — the latter is
-      // empty in streaming mode even when chunks were applied via onChunk.
-      diagnostics.debug("geometry upgrade no-op", {
-        triggered_by: triggeredBy,
-        already_loaded_count: loadedChunkFiles.size
-      });
-      return;
-    }
-    for (const file of result.loadedChunkFiles) {
-      loadedChunkFiles.add(file);
-    }
-    // Derived planner state (trip legs, summaries) only needs recomputing once
-    // the network is fully upgraded, so it stays out of the per-chunk path —
-    // we don't pay its O(routes) cost on every chunk for state the background
-    // reveal doesn't depend on.
-    await plannerStore.refreshDerivedState();
-    const now =
-      typeof performance !== "undefined" && typeof performance.now === "function"
-        ? performance.now()
-        : Date.now();
-    diagnostics.info("geometry augmented", {
-      triggered_by: triggeredBy,
-      applied_chunks: appliedChunks,
-      // The coalesce ratio: how many streamed chunks collapsed into how many
-      // worker augment round-trips. The boot burst (7 chunks) should land as 1
-      // (or few) flushes — the headline metric for this contention fix.
-      flushed_batches: flushedBatches,
-      newly_loaded_chunks: result.loadedChunkFiles.length,
-      total_loaded_chunks: loadedChunkFiles.size,
-      elapsed_ms: Math.round((now - startedAt) * 1000) / 1000
-    });
-  } catch (error) {
-    diagnostics.warn("deferred edge-geometry upgrade failed", {
-      triggered_by: triggeredBy,
-      error: summarizeError(error)
-    });
-  } finally {
-    endLoading?.();
   }
 }
 

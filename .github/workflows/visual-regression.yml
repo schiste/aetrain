@@ -61,7 +61,7 @@ jobs:
         run: bash "${GITHUB_WORKSPACE}/scripts/build-wasm.sh"
 
       - name: Production build
-        run: npm run build
+        run: npm run build:e2e
 
       - name: Cache Playwright browsers
         id: pw-cache

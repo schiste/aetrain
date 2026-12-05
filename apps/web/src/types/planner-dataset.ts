@@ -153,6 +153,8 @@ export interface RawCity {
   population?: number | null;
   interest_score?: number | null;
   station_ids?: string[];
+  /** Boot-artifact projection of `station_ids.length` (ids are not shipped at boot). */
+  station_count?: number;
   aliases?: string[];
 }
 
@@ -193,6 +195,12 @@ export interface RawEdgeGeometry {
   to_city_id: string;
   source: string;
   points: RawEdgeGeometryPoint[];
+  /**
+   * Level of detail the points were simplified to (0 = full detail). Set by the
+   * tile streamer; absent for legacy artifacts (treated as 0). The map uses it
+   * to avoid reading simplified polylines as "low confidence" straight lines.
+   */
+  lod?: number;
 }
 
 export interface RawEdgeGeometries {

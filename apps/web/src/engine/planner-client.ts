@@ -287,6 +287,24 @@ async function attachPlannerClient(
     searchCities({ query, limit }: { query: string; limit: number }): Promise<PlannerCity[]> {
       return request<PlannerCity[]>(PLANNER_WORKER_MESSAGE_TYPES.SEARCH_CITIES, { query, limit });
     },
+    async releaseGeometry(pairs: Array<[string, string]>): Promise<void> {
+      const result = await request<{ edges?: PlannerEdge[] }>(
+        PLANNER_WORKER_MESSAGE_TYPES.RELEASE_GEOMETRY,
+        { pairs }
+      );
+      if (result?.edges) {
+        const byKey = new Map<string, PlannerEdge>(
+          result.edges.map((edge) => [edge.key, edge])
+        );
+        for (const edge of metadata.edges) {
+          const fresh = byKey.get(edge.key);
+          if (fresh && fresh.geometry) {
+            edge.geometry = fresh.geometry;
+            edge.isStubGeometry = fresh.isStubGeometry ?? true;
+          }
+        }
+      }
+    },
     async augmentGeometry(rawEdgeGeometries: RawEdgeGeometries): Promise<void> {
       const result = await request<{ edges?: PlannerEdge[] }>(
         PLANNER_WORKER_MESSAGE_TYPES.AUGMENT_GEOMETRY,
@@ -307,6 +325,7 @@ async function attachPlannerClient(
             // The worker flipped isStubGeometry to false on its side; mirror
             // that on the main-thread edge so the map surface culls correctly.
             edge.isStubGeometry = fresh.isStubGeometry ?? false;
+            edge.geometryLod = fresh.geometryLod;
           }
         }
       }
@@ -357,6 +376,9 @@ function createInlinePlannerClient(
         geometry_count: rawEdgeGeometries.geometries.length
       });
       model.augmentGeometry(rawEdgeGeometries);
+    },
+    async releaseGeometry(pairs: Array<[string, string]>): Promise<void> {
+      model.releaseGeometry(pairs);
     }
   };
 }

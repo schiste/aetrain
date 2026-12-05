@@ -8,6 +8,13 @@ import { expect, test } from "@playwright/test";
 
 const headersFile = readFileSync(new URL("../public/_headers", import.meta.url), "utf8");
 
+function readProductionDataRoot(): string {
+  const env = readFileSync(new URL("../.env.production", import.meta.url), "utf8");
+  const match = /^VITE_DATA_BASE_URL=(\S+)$/m.exec(env);
+  expect(match, ".env.production must define VITE_DATA_BASE_URL").not.toBeNull();
+  return match![1]!;
+}
+
 function readGlobalHeaders(): Record<string, string> {
   const lines = headersFile.split("\n");
   const start = lines.findIndex((line) => line.trim() === "/*");
@@ -35,6 +42,14 @@ test.describe("security headers", () => {
     ]) {
       expect(csp).toContain(directive);
     }
+    // The dataset origin (public R2 bucket) is the only third-party origin the
+    // page may talk to, and it must match the production build's data root.
+    const dataOrigin = new URL(readProductionDataRoot()).origin;
+    const connectSrc = csp
+      .split(";")
+      .map((part) => part.trim())
+      .find((part) => part.startsWith("connect-src"));
+    expect(connectSrc).toBe(`connect-src 'self' ${dataOrigin}`);
     expect(headers["X-Content-Type-Options"]).toBe("nosniff");
     expect(headers["Referrer-Policy"]).toBe("strict-origin-when-cross-origin");
     expect(headers["Strict-Transport-Security"]).toContain("max-age=31536000");
