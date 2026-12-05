@@ -181,6 +181,6 @@ export const DATA_SOURCES: readonly DataSource[] = [
     "licence": "Creative Commons CC0 1.0 Universal",
     "spdx": "CC0-1.0",
     "licenceUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
-    "sourceUrl": "https://creativecommons.org/publicdomain/zero/1.0/"
+    "sourceUrl": "https://query.wikidata.org/sparql"
   }
 ];

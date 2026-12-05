@@ -26,6 +26,7 @@ import {
   fetchRuntimePlaceArtifact,
   type RuntimePlaceChunkResult
 } from "../data/runtime-place-artifacts.ts";
+import { assertCityIdRedirectsArtifact } from "../data/city-id-redirects.ts";
 import { buildProductionPlannerData } from "../data/production-adapter.ts";
 import type { ProductionArtifactBundle } from "../types/planner-dataset.ts";
 
@@ -110,11 +111,12 @@ async function handleLoadDataset(message: IncomingMessage): Promise<void> {
     // arrive later via the load-edge-geometries message and augment the
     // planner model in place.
     const dataset = await diagnostics.timeAsync("load-production-dataset", async () => {
-      const [meta, rawCities, rawEdges, rawStationsResult] = await Promise.all([
+      const [meta, rawCities, rawEdges, rawStationsResult, rawRedirectsResult] = await Promise.all([
         fetchJsonWithFallback(basePaths, "meta.json"),
         fetchJsonWithFallback(basePaths, "cities.json"),
         fetchJsonWithFallback(basePaths, "edges.json"),
-        fetchOptionalJsonWithFallback(basePaths, "stations.json", assertRuntimeStationArtifact)
+        fetchOptionalJsonWithFallback(basePaths, "stations.json", assertRuntimeStationArtifact),
+        fetchOptionalJsonWithFallback(basePaths, "city-id-redirects.json", assertCityIdRedirectsArtifact)
       ]);
       // Single validation pass per artifact (each assert narrows its
       // argument); replaces the former unchecked `as` casts on fetched JSON.
@@ -127,7 +129,8 @@ async function handleLoadDataset(message: IncomingMessage): Promise<void> {
         rawCities,
         rawEdges,
         rawEdgeGeometries: { geometries: [] },
-        rawStations: rawStationsResult?.json ?? null
+        rawStations: rawStationsResult?.json ?? null,
+        rawCityIdRedirects: rawRedirectsResult?.json ?? null
       };
       return buildProductionPlannerData(bundle);
     }, {

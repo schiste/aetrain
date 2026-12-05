@@ -38,10 +38,11 @@ export function buildProductionPlannerData({
   rawCities,
   rawEdges,
   rawEdgeGeometries,
-  rawStations
+  rawStations,
+  rawCityIdRedirects
 }: ProductionArtifactBundle): PlannerDataset {
   assertProductionArtifactBundle(
-    { meta, rawCities, rawEdges, rawEdgeGeometries, rawStations },
+    { meta, rawCities, rawEdges, rawEdgeGeometries, rawStations, rawCityIdRedirects },
     "Production runtime artifact bundle"
   );
   diagnostics.debug("adapting production runtime bundle", {
@@ -202,13 +203,18 @@ export function buildProductionPlannerData({
       const cityNameNormalized = normalizeSearchValue(city.name);
       const countryNormalized = normalizeSearchValue(city.country);
       const rawCity = rawCities[cityIndex];
-      const aliasNormalized = (rawCity?.aliases || [])
-        .map((alias) => normalizeSearchValue(alias))
-        .filter((alias): alias is string => Boolean(alias));
+      const aliasNormalized = Array.from(
+        new Set(
+          (rawCity?.aliases || [])
+            .map((alias) => normalizeSearchValue(alias))
+            .filter((alias): alias is string => Boolean(alias))
+        )
+      );
       return {
         cityIndex,
         cityNameNormalized,
         countryNormalized,
+        aliasesNormalized: aliasNormalized,
         searchText: `${cityNameNormalized} ${countryNormalized} ${aliasNormalized.join(" ")}`
       };
     }
@@ -227,7 +233,10 @@ export function buildProductionPlannerData({
       routePairs,
       searchIndex
     },
-    routeData
+    routeData,
+    ...(rawCityIdRedirects && Object.keys(rawCityIdRedirects.redirects).length > 0
+      ? { cityIdRedirects: rawCityIdRedirects.redirects }
+      : {})
   }, "Production planner dataset");
   diagnostics.info("adapted production planner dataset", {
     dataset_version: dataset.meta?.dataset_version || null,

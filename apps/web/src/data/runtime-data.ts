@@ -25,6 +25,7 @@ import {
   type EdgeGeometryBoundingBox,
   type EdgeGeometryChunkResult
 } from "./edge-geometry-artifacts.ts";
+import { assertCityIdRedirectsArtifact } from "./city-id-redirects.ts";
 import { buildProductionPlannerData } from "./production-adapter.ts";
 import {
   fetchServicePatternArtifact,
@@ -280,11 +281,12 @@ async function loadProductionDataSourceInline(): Promise<PlannerDataset> {
     // geometry artifact and lets buildProductionPlannerData synthesise
     // straight-line fallback geometry per edge. The real curves arrive via
     // loadEdgeGeometries() once the shell is interactive.
-    const [meta, rawCities, rawEdges, rawStationsResult] = await Promise.all([
+    const [meta, rawCities, rawEdges, rawStationsResult, rawRedirectsResult] = await Promise.all([
       fetchJsonWithFallback("meta.json"),
       fetchJsonWithFallback("cities.json"),
       fetchJsonWithFallback("edges.json"),
-      fetchOptionalJsonWithFallback("stations.json", assertRuntimeStationArtifact)
+      fetchOptionalJsonWithFallback("stations.json", assertRuntimeStationArtifact),
+      fetchOptionalJsonWithFallback("city-id-redirects.json", assertCityIdRedirectsArtifact)
     ]);
     // Single validation pass per artifact; each assert narrows its argument,
     // so no casts are needed to build the typed bundle.
@@ -298,7 +300,8 @@ async function loadProductionDataSourceInline(): Promise<PlannerDataset> {
       rawCities,
       rawEdges,
       rawEdgeGeometries: emptyGeometries,
-      rawStations: rawStationsResult?.json ?? null
+      rawStations: rawStationsResult?.json ?? null,
+      rawCityIdRedirects: rawRedirectsResult?.json ?? null
     };
     const dataset = buildProductionPlannerData(bundle);
     diagnostics.info("built production dataset inline (no geometry)", {

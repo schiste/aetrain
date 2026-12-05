@@ -1,3 +1,4 @@
+import { assertCityIdRedirectsArtifact } from "./city-id-redirects.ts";
 import type {
   GeoPoint,
   PlannerArtifacts,
@@ -53,6 +54,12 @@ function assertPlannerDatasetShape(
   if (dataset.meta !== undefined) {
     assertRuntimeArtifactMeta(dataset.meta, `${context}.meta`);
   }
+  if (dataset.cityIdRedirects !== undefined) {
+    assertCityIdRedirectsArtifact(
+      { redirects: dataset.cityIdRedirects },
+      `${context}.cityIdRedirects`
+    );
+  }
 }
 
 export function assertProductionArtifactBundle(
@@ -78,6 +85,12 @@ function assertProductionArtifactBundleShape(
     bundle.rawEdgeGeometries,
     `${context}.rawEdgeGeometries`
   );
+  if (bundle.rawCityIdRedirects !== undefined && bundle.rawCityIdRedirects !== null) {
+    assertCityIdRedirectsArtifact(
+      bundle.rawCityIdRedirects,
+      `${context}.rawCityIdRedirects`
+    );
+  }
 }
 
 export function assertRuntimeArtifactMeta(
@@ -430,6 +443,14 @@ function assertPlannerArtifacts(
       assertString(entryRecord.cityNameNormalized, `${entryContext}.cityNameNormalized`);
       assertString(entryRecord.countryNormalized, `${entryContext}.countryNormalized`);
       assertString(entryRecord.searchText, `${entryContext}.searchText`);
+      if (entryRecord.aliasesNormalized !== undefined) {
+        if (
+          !Array.isArray(entryRecord.aliasesNormalized) ||
+          entryRecord.aliasesNormalized.some((alias) => typeof alias !== "string")
+        ) {
+          throw new Error(`${entryContext}.aliasesNormalized must be an array of strings`);
+        }
+      }
     }
   }
 }

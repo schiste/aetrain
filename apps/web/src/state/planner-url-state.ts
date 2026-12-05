@@ -1,4 +1,5 @@
 import { createDiagnostics } from "../app-shell/diagnostics.ts";
+import { resolveCityIdRedirect } from "../data/city-id-redirects.ts";
 import type { PlannerCity } from "../types/planner-dataset.ts";
 import type { PlannerStore, PlannerStoreSnapshot } from "./planner-store.ts";
 
@@ -179,6 +180,8 @@ export interface ResolvedPlannerUrlTrip {
   dropped: string[];
   /** True when the input was v1 (names) and was migrated to ids. */
   migrated: boolean;
+  /** v2 ids that were rewritten through the redirect map (old id -> new id). */
+  redirected: Record<string, string>;
 }
 
 const LEGACY_ID_SUFFIX = /^(.*) \[([^\]]+)\]$/;
@@ -186,7 +189,11 @@ const LEGACY_ID_SUFFIX = /^(.*) \[([^\]]+)\]$/;
 /**
  * Turns the raw trip tokens of a parsed hash into canonical city ids.
  *
- * v2: tokens are ids; unknown ids are dropped.
+ * v2: tokens are ids; an id missing from the dataset is first looked up in
+ *     `cityIdRedirects` (old id -> current id, from the optional
+ *     `city-id-redirects.json` artifact) and only dropped if that also fails.
+ *     Redirect targets that duplicate an earlier trip stop are kept: a trip may
+ *     legitimately revisit a city.
  * v1: tokens are legacy display names. Resolution order per token:
  *   1. exact match on the (disambiguated) display name, if unique;
  *   2. a `Name [city-id]` form whose id exists;
@@ -195,22 +202,33 @@ const LEGACY_ID_SUFFIX = /^(.*) \[([^\]]+)\]$/;
  */
 export function resolvePlannerUrlTrip(
   parsed: Pick<ParsedPlannerUrlState, "version" | "trip">,
-  cities: readonly PlannerCity[]
+  cities: readonly PlannerCity[],
+  cityIdRedirects?: Readonly<Record<string, string>>
 ): ResolvedPlannerUrlTrip {
   const trip: string[] = [];
   const dropped: string[] = [];
+  const redirected: Record<string, string> = {};
 
   if (parsed.version === URL_STATE_VERSION) {
     const ids = new Set(cities.map((city) => city.id));
     for (const token of parsed.trip) {
       if (ids.has(token)) {
         trip.push(token);
+        continue;
+      }
+      const target = resolveCityIdRedirect(cityIdRedirects, token);
+      if (target !== token && ids.has(target)) {
+        trip.push(target);
+        redirected[token] = target;
       } else {
         dropped.push(token);
       }
     }
     logDropped(parsed.version, dropped);
-    return { trip, dropped, migrated: false };
+    if (Object.keys(redirected).length > 0) {
+      diagnostics.info("redirected planner url city ids", { redirected });
+    }
+    return { trip, dropped, migrated: false, redirected };
   }
 
   const ids = new Set<string>();
@@ -245,7 +263,7 @@ export function resolvePlannerUrlTrip(
     names: parsed.trip,
     ids: trip
   });
-  return { trip, dropped, migrated: true };
+  return { trip, dropped, migrated: true, redirected };
 }
 
 function logDropped(version: PlannerUrlVersion, dropped: string[]): void {
@@ -287,12 +305,15 @@ export interface PlannerUrlBinding {
 export function bindPlannerUrlState({
   plannerStore,
   mapSurface,
-  cities
+  cities,
+  cityIdRedirects
 }: {
   plannerStore: PlannerStore;
   mapSurface: PlannerUrlMapSurface;
   /** Dataset cities, used to resolve ids (v2) / legacy names (v1). */
   cities: readonly PlannerCity[];
+  /** Optional old id -> current id map (dataset.cityIdRedirects). */
+  cityIdRedirects?: Readonly<Record<string, string>>;
 }): PlannerUrlBinding {
   let muted = false;
   let scheduledCommitTimer = 0;
@@ -359,7 +380,7 @@ export function bindPlannerUrlState({
 
     muted = true;
     try {
-      const resolved = resolvePlannerUrlTrip(parsed, cities);
+      const resolved = resolvePlannerUrlTrip(parsed, cities, cityIdRedirects);
       diagnostics.info("hydrating planner state from url", {
         ...parsed,
         reason,

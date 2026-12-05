@@ -64,6 +64,11 @@ export interface SearchIndexEntry {
   cityIndex: number;
   cityNameNormalized: string;
   countryNormalized: string;
+  /**
+   * Diacritic-folded, lowercased alternative names (exonyms, native
+   * spellings). Optional so older search indexes stay valid.
+   */
+  aliasesNormalized?: string[];
   searchText: string;
 }
 
@@ -95,6 +100,18 @@ export interface PlannerDataset {
   routeData: PlannerRouteData;
   plannerArtifacts?: PlannerArtifacts;
   meta?: RuntimeArtifactMeta;
+  /**
+   * Old city id -> current city id, from the optional
+   * `city-id-redirects.json` artifact. Absent for datasets that predate it.
+   */
+  cityIdRedirects?: Record<string, string>;
+}
+
+/** Wire shape of `city-id-redirects.json`. */
+export interface CityIdRedirectsArtifact {
+  schema_version: number;
+  dataset_version?: string;
+  redirects: Record<string, string>;
 }
 
 // Raw artifact shapes (as fetched from data/build/stage1/<target>/runtime/).
@@ -254,4 +271,5 @@ export interface ProductionArtifactBundle {
   rawEdges: RawEdge[];
   rawEdgeGeometries: RawEdgeGeometries;
   rawStations?: RawStationArtifact | null;
+  rawCityIdRedirects?: CityIdRedirectsArtifact | null;
 }
