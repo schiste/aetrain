@@ -2157,7 +2157,7 @@ fn load_service_calendar_summaries_from_gtfs(
         let member = archive
             .by_name(&entry)
             .context("missing calendar.txt in GTFS archive")?;
-        expand_gtfs_calendar(member, &mut days)?;
+        expand_gtfs_calendar(member, &mut days, max_gtfs_calendar_service_days())?;
     }
     if let Some(entry) = calendar_dates_entry {
         let member = archive
@@ -2182,6 +2182,19 @@ fn load_service_calendar_summaries_from_gtfs(
 /// Longest `calendar.txt` range expanded per service (guards hostile feeds).
 const MAX_GTFS_CALENDAR_SPAN_DAYS: i32 = 366 * 20;
 
+/// Default budget of expanded service-days across a whole `calendar.txt`. The
+/// per-row span cap alone still lets millions of rows amplify into billions of
+/// set entries.
+const DEFAULT_MAX_GTFS_CALENDAR_SERVICE_DAYS: u64 = 50_000_000;
+
+/// Budget override: `AETRAIN_MAX_CALENDAR_SERVICE_DAYS`.
+fn max_gtfs_calendar_service_days() -> u64 {
+    std::env::var("AETRAIN_MAX_CALENDAR_SERVICE_DAYS")
+        .ok()
+        .and_then(|value| value.trim().parse().ok())
+        .unwrap_or(DEFAULT_MAX_GTFS_CALENDAR_SERVICE_DAYS)
+}
+
 #[derive(Deserialize)]
 struct GtfsCalendarRow {
     service_id: String,
@@ -2199,8 +2212,10 @@ struct GtfsCalendarRow {
 fn expand_gtfs_calendar(
     reader: impl Read,
     days: &mut HashMap<String, BTreeSet<i32>>,
+    max_total_days: u64,
 ) -> Result<()> {
     let mut reader = ReaderBuilder::new().trim(Trim::All).from_reader(reader);
+    let mut expanded = 0u64;
     for row in reader.deserialize::<GtfsCalendarRow>() {
         let row = row.context("failed to parse GTFS calendar row")?;
         let service_id = row.service_id.trim();
@@ -2227,6 +2242,13 @@ fn expand_gtfs_calendar(
         for day in start..=end {
             // 1970-01-01 (day 0) was a Thursday; Monday is index 0.
             if mask[(day + 3).rem_euclid(7) as usize] {
+                expanded += 1;
+                if expanded > max_total_days {
+                    bail!(
+                        "calendar.txt expands to more than {max_total_days} service-days (service {service_id}); \
+raise AETRAIN_MAX_CALENDAR_SERVICE_DAYS if this feed is legitimate"
+                    );
+                }
                 set.insert(day);
             }
         }
@@ -5608,6 +5630,21 @@ ONLY_ADDS,20260702,1\n",
         assert_eq!(adds.date_count, 2);
         assert_eq!(adds.first_date.as_deref(), Some("20260701"));
         assert!(!summaries.contains_key("GONE"));
+    }
+
+    #[test]
+    fn calendar_txt_expansion_budget_is_enforced() {
+        let csv = "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n\
+A,1,1,1,1,1,1,1,20260101,20260110\n\
+B,1,1,1,1,1,1,1,20260101,20260110\n";
+        let mut days = HashMap::new();
+        expand_gtfs_calendar(csv.as_bytes(), &mut days, 20).expect("exactly on budget");
+        assert_eq!(days["A"].len() + days["B"].len(), 20);
+        let mut days = HashMap::new();
+        let error = expand_gtfs_calendar(csv.as_bytes(), &mut days, 19)
+            .expect_err("one day over budget must fail");
+        let message = format!("{error:#}");
+        assert!(message.contains("service-days") && message.contains("service B"));
     }
 
     #[test]
