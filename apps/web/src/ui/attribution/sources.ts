@@ -64,6 +64,14 @@ export const DATA_SOURCES: readonly DataSource[] = [
     "sourceUrl": "https://www.destatis.de/EN/Themes/Countries-Regions/Regional-Statistics/OnlineListMunicipalities/list-municipalities-information-system.html"
   },
   {
+    "id": "entur-as-norwegian-national-access-point",
+    "provider": "Entur AS (Norwegian National Access Point)",
+    "licence": "Norwegian Licence for Open Government Data (NLOD) 2.0",
+    "spdx": "NLOD-2.0",
+    "licenceUrl": "https://data.norge.no/nlod/en/2.0",
+    "sourceUrl": "https://data.entur.no/"
+  },
+  {
     "id": "eurostat-gisco",
     "provider": "Eurostat / GISCO",
     "licence": "Eurostat reuse notice",

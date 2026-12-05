@@ -30,6 +30,11 @@ const ODBL = {
 // [id pattern, provider name, curated licence override | null, homepage?]
 const PROVIDERS = [
   [/geofabrik|^osm-/, "OpenStreetMap contributors (via Geofabrik)", ODBL, "https://www.openstreetmap.org/copyright"],
+  [/^no-entur-/, "Entur AS (Norwegian National Access Point)", {
+    licence: "Norwegian Licence for Open Government Data (NLOD) 2.0",
+    spdx: "NLOD-2.0",
+    url: "https://data.norge.no/nlod/en/2.0"
+  }, "https://data.entur.no/"],
   [/^wikidata-/, "Wikidata", {
     licence: "Creative Commons CC0 1.0 Universal",
     spdx: "CC0-1.0",
@@ -89,9 +94,14 @@ function collectSources(manifestDir) {
       if (src.active === false) continue;
       const id = src.id ?? src.source_id;
       if (!id) continue;
+      const manifestLicence =
+        typeof src.licence === "string" ? src.licence
+        : typeof src.license === "string" ? src.license
+        : null;
       out.push({
         id,
-        manifestLicence: typeof src.license === "string" ? src.license : null,
+        manifestProvider: typeof src.provider === "string" ? src.provider : null,
+        manifestLicence,
         url: src.source_url ?? src.url ?? null
       });
     }
@@ -102,10 +112,14 @@ function collectSources(manifestDir) {
 export function buildAttribution(manifestDir = MANIFEST_DIR) {
   const byProvider = new Map();
   for (const src of collectSources(manifestDir)) {
-    const rule = PROVIDERS.find(([re]) => re.test(src.id));
+    // A curated rule wins; otherwise the source must name its own provider in
+    // the manifest. A source with neither fails loudly so nothing ships
+    // without credit.
+    const rule = PROVIDERS.find(([re]) => re.test(src.id))
+      ?? (src.manifestProvider ? [null, src.manifestProvider] : null);
     if (!rule) {
       throw new Error(
-        `gen-attribution: no provider rule for manifest source "${src.id}". Add one to PROVIDERS.`
+        `gen-attribution: no provider for manifest source "${src.id}". Add a \`provider\` field to the manifest entry or a rule to PROVIDERS.`
       );
     }
     const [, name, override, homepage] = rule;

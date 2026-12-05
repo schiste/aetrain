@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { buildAttribution, renderSourcesModule } from "./gen-attribution.mjs";
 
@@ -34,4 +36,29 @@ test("core open-data providers are present with their licences", () => {
 test("checked-in sources.ts is up to date with the manifests", () => {
   const onDisk = readFileSync(new URL("../src/ui/attribution/sources.ts", import.meta.url), "utf8");
   assert.equal(onDisk, renderSourcesModule(sources), "run `npm run gen:attribution`");
+});
+
+test("sources without a curated rule fall back to their manifest provider, and fail without one", () => {
+  const dir = mkdtempSync(join(tmpdir(), "aetrain-attribution-"));
+  try {
+    for (const file of ["registry.europe.toml", "stage1.sources.toml", "geometry-authorities.toml"]) {
+      writeFileSync(join(dir, file), "");
+    }
+    const manifest = (extra: string) =>
+      writeFileSync(
+        join(dir, "europe.gtfs.sources.toml"),
+        `[[source]]\nid = "xx-example-gtfs"\nurl = "https://example.org/gtfs.zip"\nactive = true\n${extra}` +
+          `\n[[source]]\nid = "yy-inactive-gtfs"\nurl = "https://example.org/off.zip"\nactive = false\n`
+      );
+
+    manifest(`provider = "Example Rail"\nlicence = "CC BY 4.0"\n`);
+    const built = buildAttribution(dir);
+    assert.deepEqual(built.map((s) => s.provider), ["Example Rail"], "inactive sources are not credited");
+    assert.equal(built[0]?.licence, "CC BY 4.0");
+
+    manifest("");
+    assert.throws(() => buildAttribution(dir), /no provider for manifest source "xx-example-gtfs"/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
