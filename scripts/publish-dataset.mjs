@@ -177,14 +177,25 @@ async function wranglerPut(bucket, key, file, contentType, cacheControl, encodin
 async function fetchIdentity(url) {
   // identity => Cloudflare serves decompressed bytes even when the stored
   // object carries Content-Encoding: br.
-  const response = await fetch(url, { headers: { "accept-encoding": "identity" }, cache: "no-store" });
-  if (!response.ok) return { ok: false, status: response.status };
-  return { ok: true, bytes: Buffer.from(await response.arrayBuffer()), headers: response.headers };
+  // Transient network errors (DNS, resets, a loaded machine) are retried with
+  // backoff; an HTTP error status is a real answer and is returned as-is.
+  let lastError = null;
+  for (let attempt = 1; attempt <= 5; attempt += 1) {
+    try {
+      const response = await fetch(url, { headers: { "accept-encoding": "identity" }, cache: "no-store" });
+      if (!response.ok) return { ok: false, status: response.status };
+      return { ok: true, bytes: Buffer.from(await response.arrayBuffer()), headers: response.headers };
+    } catch (error) {
+      lastError = error;
+      await new Promise((resolveDelay) => setTimeout(resolveDelay, attempt * 1500));
+    }
+  }
+  return { ok: false, status: `network error (${lastError?.cause?.code ?? lastError?.message})` };
 }
 
 async function verifyRemote(publicUrl, key, expected) {
   const result = await fetchIdentity(`${publicUrl}/${key}`);
-  if (!result.ok) return { ok: false, reason: `HTTP ${result.status}` };
+  if (!result.ok) return { ok: false, reason: typeof result.status === "number" ? `HTTP ${result.status}` : result.status };
   if (result.bytes.length !== expected.size) return { ok: false, reason: `size ${result.bytes.length} != ${expected.size}` };
   if (sha256(result.bytes) !== expected.sha256) return { ok: false, reason: "sha256 mismatch" };
   return { ok: true };
@@ -202,18 +213,24 @@ async function main() {
   const staging = mkdtempSync(join(tmpdir(), "aetrain-publish-"));
   try {
     mkdirSync(staging, { recursive: true });
-    const objects = manifest.artifacts.map((artifact) => prepareObject(layout, artifact, staging));
-    const stored = objects.reduce((sum, object) => sum + object.storedBytes, 0);
-    console.log(`prepared ${objects.length} objects: ${mb(stored)} stored (brotli for JSON)`);
+    const objects = manifest.artifacts.map((artifact) => ({
+      key: `${prefix}${artifact.path}`,
+      artifact
+    }));
 
     if (args.dryRun) {
-      const brCount = objects.filter((o) => o.encoding).length;
+      // Compression is the slow step, so it only runs here and for objects that
+      // actually need uploading (never for objects --resume already verified).
+      const prepared = objects.map((object) => prepareObject(layout, object.artifact, staging));
+      const stored = prepared.reduce((sum, object) => sum + object.storedBytes, 0);
+      console.log(`prepared ${prepared.length} objects: ${mb(stored)} stored (brotli for JSON)`);
+      const brCount = prepared.filter((o) => o.encoding).length;
       console.log(`[dry-run] bucket=${args.bucket} public=${args.publicUrl}`);
       console.log(`[dry-run] would upload ${objects.length} objects under ${prefix} (${brCount} brotli) + ${prefix}manifest.json`);
-      for (const object of objects.slice(0, 8)) {
+      for (const object of prepared.slice(0, 8)) {
         console.log(`[dry-run]   ${object.key} ${mb(object.artifact.size)} -> ${mb(object.storedBytes)}${object.encoding ? " (br)" : ""}`);
       }
-      if (objects.length > 8) console.log(`[dry-run]   ... ${objects.length - 8} more`);
+      if (prepared.length > 8) console.log(`[dry-run]   ... ${prepared.length - 8} more`);
       console.log(`[dry-run] ${args.moveCurrent ? "would then" : "would NOT"} upload datasets/current.json (${POINTER_CACHE}) after verification`);
       return;
     }
@@ -227,7 +244,8 @@ async function main() {
     }
 
     let done = 0;
-    await pool(todo, args.concurrency, async (object) => {
+    await pool(todo, args.concurrency, async (entry) => {
+      const object = prepareObject(layout, entry.artifact, staging);
       await wranglerPut(args.bucket, object.key, object.file, object.artifact.content_type, IMMUTABLE_CACHE, object.encoding);
       done += 1;
       if (done % 20 === 0 || done === todo.length) console.log(`uploaded ${done}/${todo.length}`);
