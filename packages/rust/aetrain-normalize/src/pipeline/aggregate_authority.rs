@@ -625,6 +625,27 @@ mod tests {
             source_confidence: 100,
             provenance: vec!["ch-gtfs:test".to_string()],
         }];
+        // Neither NL nor DE has its own feed yet: the CH feed is the only
+        // evidence for this hop and it is kept.
+        let mut uncovered_edges = edges.clone();
+        let rejected = reject_foreign_cross_border_feed_leakage(
+            &mut uncovered_edges,
+            &mut EdgeGeometryArtifact::default(),
+            &[amsterdam.clone(), offenburg.clone()],
+            "europe-validated",
+            &mut Vec::new(),
+        );
+        assert_eq!(rejected, 0);
+        assert_eq!(uncovered_edges.len(), 1);
+        // Once the Dutch feed is in the build, its own border services are
+        // authoritative and the CH feed's hop is leakage.
+        let dutch_edge = TravelEdge {
+            from_city_id: offenburg.city_id.clone(),
+            to_city_id: amsterdam.city_id.clone(),
+            provenance: vec!["nl-ovapi-gtfs:test".to_string()],
+            ..edges[0].clone()
+        };
+        edges.push(dutch_edge.clone());
         let mut edge_geometries = EdgeGeometryArtifact {
             geometries: vec![EdgeGeometryRecord {
                 from_city_id: amsterdam.city_id.clone(),
@@ -648,7 +669,7 @@ mod tests {
         );
 
         assert_eq!(rejected, 1);
-        assert!(edges.is_empty());
+        assert_eq!(edges, vec![dutch_edge]);
         assert!(edge_geometries.geometries.is_empty());
         assert_eq!(issues.len(), 1);
     }
@@ -704,15 +725,17 @@ mod tests {
         };
         let mut issues = Vec::new();
 
-        let rejected = reject_impossible_edge_speeds(
+        let stats = reject_impossible_edge_speeds(
             &mut edges,
             &mut edge_geometries,
             &[madrid, leon],
+            &PlausibleLinkDurations::default(),
             "europe-validated",
             &mut issues,
         );
 
-        assert_eq!(rejected, 1);
+        assert_eq!(stats.rejected_count, 1);
+        assert_eq!(stats.repaired_count, 0);
         assert!(edges.is_empty());
         assert!(edge_geometries.geometries.is_empty());
         assert_eq!(issues.len(), 1);
