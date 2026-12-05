@@ -1,4 +1,5 @@
 mod country;
+mod credentials;
 mod fetch;
 mod geo;
 mod manifest;
@@ -14,6 +15,10 @@ pub use country::{
     BORDER_SLACK_M, CountryDecision, CountryIndex, CountryMatch, CountryMatchKind, CountryOutcome,
     DEFAULT_NEAREST_TOLERANCE_M,
 };
+pub use credentials::{
+    DEFAULT_ENV_FILE, LicenceAcceptance, PipelineEnv, ResolvedAuth, SourceAuth, UnavailableSource,
+    parse_env_file, redact, resolve_source_access, unavailable_sources,
+};
 pub use fetch::{
     DEFAULT_LOCK_FILE, DEFAULT_MAX_DOWNLOAD_BYTES, FetchOptions, FetchStatus, FetchedSource,
     SourceLockEntry, SourceStateRecord, SourceStateRegistry, SourcesLock, fetch_sources,
@@ -25,8 +30,8 @@ pub use manifest::{
     GeometryAuthorityLoader, GeometryAuthorityRegistry, GeometryAuthorityRoutePolicyAction,
     GeometryAuthorityRoutePolicyDefinition, GeometryAuthoritySourceDefinition,
     GeometryAuthorityStatus, IssueSeverity, ManualCityOverride, ManualOverrideRegistry,
-    NormalizationIssue, SourceDefinition, SourceKind, SourceManifest, SourceResolver,
-    TargetDefinition,
+    NormalizationIssue, SourceConverter, SourceDefinition, SourceKind, SourceManifest,
+    SourceResolver, TargetDefinition,
 };
 pub use pipeline::{
     AdapterBuildArtifacts, AdapterBuildRequest, PipelineAdapter, PipelineArtifactManifest,

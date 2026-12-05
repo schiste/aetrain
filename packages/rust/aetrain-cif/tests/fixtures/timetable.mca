@@ -1,0 +1,58 @@
+HDTPS.UDFROC1.PD2601050501260230DFROC1ADFROC1ZFA050126040127                    
+BSNA000012601052604101111100XPXX1A011A01          EMU    125      S            P
+BX         GR                                                                   
+LOKNGX    0800 08001  UML    TB                                                 
+LIPETERBO           0833 00000000         T                                     
+LIHLTHRWK           0840 00000000         T                                     
+LIDONCSTR 0905 0907      09050907         T                                     
+LIYORK    0925H0927      09250927         T                                     
+LTNWCSTLE 1010 10102     TF                                                     
+BSNA000012602022602061111100 PXX1A011A01          EMU    125      S            O
+BX         GR                                                                   
+LOKNGX    0815 08151  UML    TB                                                 
+LIPETERBO           0848 00000000         T                                     
+LIDONCSTR 0920 0922      09200922         T                                     
+LIYORK    0940 0942      09400942         T                                     
+LTNWCSTLE 1025 10252     TF                                                     
+BSNA000012602102602100100000                      EMU    125      S            C
+BSNA000012602042602040010000                      EMU    125      S            C
+BSNB000022601312601310000010 PXX1B021B02          EMU    125      S            N
+BX         XC                                                                   
+LOKNGX    1000 10001  UML    TB                                                 
+LTYORK    1130 11302     TF                                                     
+BSNC000032601052601111111111 PXZ1S991S99          EMU    125      S            P
+BX         CS                                                                   
+LOYORK    2330 23301  UML    TB                                                 
+LINWCSTLE 0010 0012      00100012         T                                     
+LTEDINBUR 0145 01452     TF                                                     
+BSND000042601052601301111100 FZZ1A011A01          EMU    125      S            P
+BX         DB                                                                   
+LOYORK    0100 00001  UML    TB                                                 
+LTNWCSTLE 0200 00002     TF                                                     
+BSNE000052601052601301111100 PEE1A011A01          EMU    125      S            P
+BX         GR                                                                   
+LOKNGX    0500 05001  UML    TB                                                 
+LTPETERBO 0600 06002     TF                                                     
+BSNF000062601052601301111100 BBR1A011A01          EMU    125      S            P
+BX         GR                                                                   
+LOPETERBO 0700 07001  UML    TB                                                 
+LTDONCSTR 0800 08002     TF                                                     
+BSNG000072601052601091111100 PXX1G071G07          EMU    125      S            P
+BX         GR                                                                   
+LOKNGX    1200 12001  UML    TB                                                 
+LINOCOORD 1230 1231      12301231         T                                     
+LTYORK    1330 13302     TF                                                     
+BSNH000082601052601091111100 PXX1H081H08          EMU    125      S            P
+BX         GR                                                                   
+LOKNGX    1400 14001  UML    TB                                                 
+LIPETERBO 1440 1442      00000000         OP                                    
+LTYORK    1540 15402     TF                                                     
+BSNI000092601052601181111111 PXX1I091I09          EMU    125      S            P
+BX         GR                                                                   
+LOKNGX    1800 18001  UML    TB                                                 
+LTYORK    1930 19302     TF                                                     
+BSNI000092601052601180000011 PXX1I091I09          EMU    125      S            O
+BX         GR                                                                   
+LOKNGX    1830 18301  UML    TB                                                 
+LTYORK    2000 20002     TF                                                     
+ZZ                                                                              

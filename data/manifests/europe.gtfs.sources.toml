@@ -26,6 +26,9 @@ input_target_ids = [
   "ch-national",
   "es-renfe-mainline",
   "es-renfe-cercanias",
+  "se-national",
+  "ie-national",
+  "fi-national",
 ]
 active = true
 canonical_export = true
@@ -203,6 +206,42 @@ web_debug_export = false
 geometry_authority_registry_path = "geometry-authorities.toml"
 notes = "Spain official Renfe GTFS for Cercanías and Rodalies services. Validated on 2026-05-09 after adding CSV trimming for padded official headers/values. The authority path uses a hotspot-driven composite of regional Geofabrik GeoPackages because Geofabrik does not publish a single country GeoPackage for Spain."
 
+[[target]]
+id = "se-national"
+adapter = "gtfs_basic"
+source_ids = ["se-trafiklab-gtfs"]
+active = true
+canonical_export = true
+web_debug_export = false
+notes = "Sweden national GTFS (GTFS Sweden 3, Trafiklab/Samtrafiken, CC0). Requires a free Trafiklab key in TRAFIKLAB_API_KEY; skipped (with a warning) while the key is absent. Bronze keys allow only 50 static downloads per month."
+
+[[target]]
+id = "ie-national"
+adapter = "gtfs_basic"
+source_ids = ["ie-nta-irish-rail-gtfs"]
+active = true
+canonical_export = true
+web_debug_export = false
+notes = "Ireland: Irish Rail (Iarnrod Eireann) GTFS published by the National Transport Authority on transportforireland.ie under CC BY 4.0. No key is needed for static GTFS (verified 2026-12-05); only the GTFS-Realtime API needs a developer.nationaltransport.ie key."
+
+[[target]]
+id = "fi-national"
+adapter = "gtfs_basic"
+source_ids = ["fi-digitraffic-gtfs"]
+active = true
+canonical_export = true
+web_debug_export = false
+notes = "Finland: official Fintraffic/Digitraffic passenger-train GTFS (VR), CC BY 4.0, no key. No adapter crate is needed because the official static feed exists."
+
+[[target]]
+id = "gb-national"
+adapter = "gtfs_basic"
+source_ids = ["gb-rdm-timetable-cif"]
+active = true
+canonical_export = true
+web_debug_export = false
+notes = "Great Britain: RDG timetable CIF from the Rail Data Marketplace converted to GTFS by aetrain-cif during fetch. Skipped until RDM_TIMETABLE_URL is set. Deliberately not part of europe-validated until a first real conversion has been reviewed."
+
 [[source]]
 id = "sncf-fr-gtfs"
 kind = "gtfs"
@@ -313,7 +352,8 @@ file_name = "be-sncb-gtfs.zip"
 active = true
 role = "schedule"
 include_service_classes = ["intercity", "regional"]
-notes = "Public NMBS/SNCB static GTFS endpoint indexed by Transitland and linked from Belgian public-data listings. Rail-only route filtering is applied by the pipeline."
+licence_acceptance = { terms_url = "https://www.belgiantrain.be/en/3rd-party-services/mobility-service-providers/public-data", accepted_by_env = "AETRAIN_ACCEPT_BE_SNCB" }
+notes = "NMBS/SNCB static GTFS via the iRail mirror. SNCB publishes this data under a standard licence agreement that every re-user must accept (checked 2026-12-05), so the source is skipped until AETRAIN_ACCEPT_BE_SNCB=1 records that acceptance. Rail-only route filtering is applied by the pipeline."
 
 [[source]]
 id = "nl-ovapi-gtfs"
@@ -627,7 +667,7 @@ role = "schedule"
 include_service_classes = ["intercity", "regional", "ferry"]
 provider = "Entur AS (Norwegian National Access Point)"
 licence = "NLOD (Norwegian Licence for Open Government Data)"
-auth = "none"
+access_note = "none"
 notes = "Official Entur aggregated national NeTEx (Nordic profile), ~319 MB zip / ~5.8 GB XML, re-exported nightly. Page: https://developer.entur.org/stops-and-timetable-data. Rail is filtered by TransportMode in aetrain-netex."
 
 [[source]]
@@ -667,7 +707,7 @@ active = false
 role = "schedule"
 provider = "CIS JR (Czech national timetable information system)"
 licence = "not stated on the portal (check CIS JR terms before activation)"
-auth = "none"
+access_note = "none"
 notes = "Inactive: 63.8 MB zip of 13,252 per-train EPIP NeTEx files. Validated 2026-12-05 that every StopPlace is published WITHOUT coordinates (<Location /> / no Centroid), so no stop resolves and aetrain-netex finds zero trips. Needs an external SR70 station gazetteer (Spravni zeleznic open data / OSM) to supply coordinates. Ids such as ServiceJourneyPattern:1 and DayType:1 are also reused per file, so a per-document scope mode is required as well. UPDATE 2026-12-05 follow-up: aetrain-netex now auto-detects reused ids (per-document scoping) and accepts an optional gazetteer CSV (--gazetteer, code|id,name,lat,lon; StopPlace ids CZ<5-digit SR70 code without check digit>). Candidate coordinate source: OpenStreetMap railway=station|halt nodes carry ref = 6-digit SR70 code (source:ref=SR70); drop the last (check) digit to match the CIS JR id. OSM is ODbL (attribution + share-alike on the derived database). Spravni zeleznic publishes the SR70 list only as an XLS without a stable URL or licence, so it is NOT used. The Overpass endpoints were at capacity during the follow-up, so no gazetteer was built or verified; the source stays inactive until a gazetteer is generated, its coverage checked and the ODbL obligations accepted."
 
 [[target]]
@@ -691,7 +731,7 @@ role = "schedule"
 include_service_classes = ["intercity", "regional"]
 provider = "Trenord via Open Data Regione Lombardia"
 licence = "not stated in the page or catalog; confirm (Regione Lombardia open data is usually IODL 2.0 / CC-BY) before activation"
-auth = "none"
+access_note = "none"
 notes = "Regional (Lombardy) Trenord rail only, not national. Validated 2026-12-05: 1.66 MB, 302 redirect to the download; gtfs_basic ingest gave 494 stations, 6,745 trips, service dates 2026-07-26..2026-12-12. Italy has no open national rail feed: the Italian NAP serves NeTEx (Italian profile) only through authenticated RAP APIs; Trenitalia/RFI/Italo are not published openly."
 
 [[target]]
@@ -715,7 +755,7 @@ role = "schedule"
 include_service_classes = ["intercity", "regional"]
 provider = "CP - Comboios de Portugal"
 licence = "not stated; no licence found on publico.cp.pt or the Mobility Database entry (mdb-2057)"
-auth = "none"
+access_note = "none"
 notes = "Official CP GTFS, 0.5 MB, refreshed daily. Validated 2026-12-05: 457 stations, 3,174 trips, service dates 2025-12-14..2027-12-11."
 
 [[target]]
@@ -739,7 +779,7 @@ role = "schedule"
 include_service_classes = ["intercity", "regional"]
 provider = "HZ Putnicki prijevoz (HZPP)"
 licence = "not stated"
-auth = "none"
+access_note = "none"
 notes = "Official HZPP GTFS, 2.8 MB. Validated 2026-12-05: 453 stations, 43,259 trips. Ingestion reports no service dates because the feed uses calendar.txt only and normalize reads calendar_dates.txt only; fix before activation."
 
 [[target]]
@@ -763,7 +803,7 @@ role = "schedule"
 include_service_classes = ["intercity", "regional"]
 provider = "Pasazieru vilciens (ViVi)"
 licence = "published via data.gov.lv; licence page not opened"
-auth = "none"
+access_note = "none"
 notes = "Official ViVi GTFS, 1.6 MB, updated nightly. Validated 2026-12-05: 138 stations, 350 trips, service dates 2026-12-05..2026-12-12 (short horizon)."
 
 [[target]]
@@ -787,7 +827,7 @@ role = "schedule"
 include_service_classes = ["intercity", "regional"]
 provider = "Elron (hosted by Remix)"
 licence = "not stated"
-auth = "none"
+access_note = "none"
 notes = "Elron GTFS on Remix, 1.3 MB; replaces the dead peatus.ee URL. Validated 2026-12-05: 243 stations, 1,955 trips, but ingestion sees only 3 service dates because the feed relies on calendar.txt; fix before activation."
 
 [[target]]
@@ -811,7 +851,7 @@ role = "schedule"
 include_service_classes = ["intercity", "regional"]
 provider = "Mikolaj Kuranowski GTFS built from PKP PLK and Koleje Mazowieckie data"
 licence = "PKP PLK / Koleje Mazowieckie public-sector data terms (Polish), per https://mkuran.pl/gtfs"
-auth = "none"
+access_note = "none"
 notes = "Unofficial (community-built) national aggregate of Polish operators, 35.7 MB, daily. Validated 2026-12-05: 3,110 stations, 26,709 trips, service dates 2026-12-02..2027-01-03. Not an official source; inactive until licence terms are reviewed."
 
 [[target]]
@@ -835,7 +875,7 @@ role = "schedule"
 include_service_classes = ["intercity", "regional"]
 provider = "Rejseplanen A/S (Labs)"
 licence = "conflicting (CC BY 4.0 per Transitland, CC BY-ND in older Labs terms); confirm"
-auth = "registration on Rejseplanen Labs is the documented route; URL answered without credentials on 2026-12-05"
+access_note = "registration on Rejseplanen Labs is the documented route; URL answered without credentials on 2026-12-05"
 notes = "Denmark-wide GTFS, 53.4 MB, Last-Modified 2026-11-30."
 
 [[target]]
@@ -859,7 +899,7 @@ role = "schedule"
 include_service_classes = ["intercity", "regional"]
 provider = "Community conversion of Informatica Feroviara open data (data.gov.ro)"
 licence = "OGL-Romania (data.gov.ro) for the source data"
-auth = "none"
+access_note = "none"
 notes = "Unofficial third-party conversion, 28 MB, nightly. No official Romanian GTFS or NeTEx found."
 
 
@@ -887,3 +927,56 @@ sparql_country_codes = [
   "MK", "MT", "NL", "NO", "PL", "PT", "RO", "RS", "SE", "SI", "SK", "SM", "TR", "UA", "XK",
 ]
 notes = "Wikidata (CC0) snapshot of European settlements that contain a railway station: QID, labels/aliases in 15 languages plus native names, latest population (P1082), coordinates, sitelink count. Fetched from the SPARQL endpoint per country (paged, rate limited) and cached like any other source; refresh only with --force. Pin its sha256 after refreshing so --locked builds are reproducible (see data/manifests/README.md)."
+[[source]]
+id = "se-trafiklab-gtfs"
+kind = "gtfs"
+country_code = "SE"
+adapter = "gtfs_basic"
+role = "schedule"
+url = "https://opendata.samtrafiken.se/gtfs-sweden/sweden.zip"
+file_name = "se-trafiklab-gtfs.zip"
+active = true
+auth = { kind = "query", param = "key", env = "TRAFIKLAB_API_KEY" }
+probe = false
+refresh_after_hours = 168
+include_service_classes = ["intercity", "regional"]
+notes = "Trafiklab GTFS Sweden 3 static feed (CC0). Key is a query parameter named key; it is attached to requests only and never stored in the lock file or source state. No HEAD probe is sent (Bronze keys allow only 50 static downloads a month); the cached copy is refreshed after 7 days or with --force."
+
+[[source]]
+id = "ie-nta-irish-rail-gtfs"
+kind = "gtfs"
+country_code = "IE"
+adapter = "gtfs_basic"
+role = "schedule"
+url = "https://www.transportforireland.ie/transitData/Data/GTFS_Irish_Rail.zip"
+file_name = "ie-nta-irish-rail-gtfs.zip"
+active = true
+include_service_classes = ["intercity", "regional"]
+notes = "NTA per-operator GTFS for Irish Rail (CC BY 4.0, attribution: National Transport Authority). Rail-only; agency timezone is declared Europe/London in the feed but is the same offset as Europe/Dublin."
+
+[[source]]
+id = "fi-digitraffic-gtfs"
+kind = "gtfs"
+country_code = "FI"
+adapter = "gtfs_basic"
+role = "schedule"
+url = "https://rata.digitraffic.fi/api/v1/trains/gtfs-passenger-stops.zip"
+file_name = "fi-digitraffic-gtfs.zip"
+active = true
+include_service_classes = ["intercity", "regional"]
+request_headers = { "Accept-Encoding" = "gzip", "Digitraffic-User" = "aetrain-pipeline" }
+notes = "Fintraffic Digitraffic passenger-train GTFS without pass-by stops (CC BY 4.0, attribution: Traffic data source Fintraffic / digitraffic.fi). The CloudFront front end answers 406 to GET requests that lack Accept-Encoding: gzip, hence the static header; the ZIP itself is not content-encoded."
+
+[[source]]
+id = "gb-rdm-timetable-cif"
+kind = "gtfs"
+country_code = "GB"
+adapter = "gtfs_basic"
+role = "schedule"
+url = "https://raildata.org.uk/"
+url_env = "RDM_TIMETABLE_URL"
+file_name = "gb-rdm-timetable-cif.zip"
+active = true
+include_service_classes = ["intercity", "regional"]
+converter = { kind = "cif_gtfs", stations_url = "https://naptan.api.dft.gov.uk/v1/access-nodes?dataFormat=csv&atcoAreaCodes=910" }
+notes = "RDG 'Timetable - Full Refresh - Weekly' CIF zip (MCA + MSN) from the Rail Data Marketplace. RDM file products have no stable pull API: download the zip from the product Data files tab (or let RDM push it to your own bucket/SFTP) and point RDM_TIMETABLE_URL at it (file:///abs/path.zip, or an HTTPS/presigned URL). The url field is a placeholder. Station coordinates come from NaPTAN rail access areas (OGL v3.0)."

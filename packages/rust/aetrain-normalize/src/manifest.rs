@@ -1,8 +1,14 @@
-use std::{collections::HashSet, fs, path::Path};
+use std::{
+    collections::{BTreeMap, HashSet},
+    fs,
+    path::Path,
+};
 
 use aetrain_domain::{CityId, ServiceClass, SourceRef};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
+
+use crate::credentials::{LicenceAcceptance, SourceAuth};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -80,6 +86,43 @@ pub struct SourceDefinition {
     /// snapshot sources (one bounded, paged query series per country).
     #[serde(default)]
     pub sparql_country_codes: Vec<String>,
+    /// Credentials supplied only via environment variables; see
+    /// `credentials.rs`. Missing variables skip the source.
+    #[serde(default)]
+    pub auth: Option<SourceAuth>,
+    /// Terms the operator must accept (via an environment variable) before the
+    /// source is fetched.
+    #[serde(default)]
+    pub licence_acceptance: Option<LicenceAcceptance>,
+    /// Environment variable holding the real download URL or `file://` path
+    /// (for products with no stable public URL). `url` stays a documentation
+    /// placeholder and `file_name` becomes mandatory.
+    #[serde(default)]
+    pub url_env: Option<String>,
+    /// Extra static, non-secret request headers (e.g. `Accept-Encoding`).
+    #[serde(default)]
+    pub request_headers: BTreeMap<String, String>,
+    /// Post-download conversion to GTFS for non-GTFS payloads.
+    #[serde(default)]
+    pub converter: Option<SourceConverter>,
+    /// Whether to send a HEAD request to detect upstream changes. Set to
+    /// `false` for quota-limited APIs: a cached copy is then reused until it is
+    /// older than `refresh_after_hours` (never, when unset) or `--force`.
+    #[serde(default = "default_true")]
+    pub probe: bool,
+    /// Maximum age of a cached copy of a `probe = false` source, in hours.
+    #[serde(default)]
+    pub refresh_after_hours: Option<u64>,
+}
+
+/// Converts a downloaded non-GTFS payload into a GTFS archive that the normal
+/// `gtfs_basic` adapter ingests.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SourceConverter {
+    /// Great Britain timetable CIF (RSPS5046) to GTFS, with station
+    /// coordinates from a NaPTAN access-node CSV at `stations_url`.
+    CifGtfs { stations_url: String },
 }
 
 impl SourceDefinition {
@@ -496,6 +539,13 @@ mod tests {
             notes: Some("Fastest-travel-time only".to_string()),
             sha256: None,
             sparql_country_codes: Vec::new(),
+            auth: None,
+            licence_acceptance: None,
+            url_env: None,
+            request_headers: Default::default(),
+            converter: None,
+            probe: true,
+            refresh_after_hours: None,
         };
 
         assert!(source.is_stage_one_compatible());
@@ -523,6 +573,13 @@ mod tests {
             notes: None,
             sha256: None,
             sparql_country_codes: Vec::new(),
+            auth: None,
+            licence_acceptance: None,
+            url_env: None,
+            request_headers: Default::default(),
+            converter: None,
+            probe: true,
+            refresh_after_hours: None,
         };
 
         assert_eq!(source.resolved_file_name(), "from-manifest.zip");
@@ -551,6 +608,13 @@ mod tests {
             notes: None,
             sha256: None,
             sparql_country_codes: Vec::new(),
+            auth: None,
+            licence_acceptance: None,
+            url_env: None,
+            request_headers: Default::default(),
+            converter: None,
+            probe: true,
+            refresh_after_hours: None,
         };
 
         assert!(source.is_stage_one_compatible());
@@ -578,6 +642,13 @@ mod tests {
             notes: None,
             sha256: None,
             sparql_country_codes: Vec::new(),
+            auth: None,
+            licence_acceptance: None,
+            url_env: None,
+            request_headers: Default::default(),
+            converter: None,
+            probe: true,
+            refresh_after_hours: None,
         };
 
         assert_eq!(

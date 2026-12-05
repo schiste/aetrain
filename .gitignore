@@ -48,5 +48,10 @@ data/build/
 .playwright-mcp/
 output/playwright/
 
+# --- Pipeline credentials (see data/manifests/README.md) --------------------------
+.env.pipeline
+.env.pipeline.*
+!.env.pipeline.example
+
 # --- Local tool state -----------------------------------------------------------
 .aethyme/

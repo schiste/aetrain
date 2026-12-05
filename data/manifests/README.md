@@ -230,3 +230,90 @@ of the quality report): `gtfs_invalid_coordinate_row_count`,
 (first occurrence wins; includes ordinary child stops that share a parent
 station). Coordinates must be finite with latitude in [-90, 90] and longitude
 in [-180, 180].
+
+## Authenticated, gated and converted sources
+
+Some national feeds are not anonymous downloads. A `[[source]]` can declare how
+it is reached, but secrets never live in a manifest: the manifest only names
+environment variables.
+
+### Credentials (`auth`)
+
+```toml
+auth = { kind = "query",  param = "key", env = "TRAFIKLAB_API_KEY" }
+auth = { kind = "header", header = "Ocp-Apim-Subscription-Key", env = "NTA_API_KEY" }
+auth = { kind = "basic",  user_env = "SOME_USER", password_env = "SOME_PASSWORD" }
+auth = { kind = "bearer", env = "SOME_TOKEN" }
+```
+
+- Values are read from the process environment, falling back to an optional
+  `.env.pipeline` file in the working directory (override the path with
+  `AETRAIN_ENV_FILE`). The file is gitignored; copy `.env.pipeline.example`.
+  Format: `KEY=VALUE` lines, optional `export `, `#` comments, single or
+  double quoted values, no interpolation. Process variables win over the file.
+- Credentials are attached to the download and probe requests only. The URL
+  stored in `sources.lock.toml` and `data/cache/source-state.json` never
+  contains them (query keys are not part of the stored URL), and every error
+  message is scrubbed of the secret values (raw and percent-encoded).
+- Missing or empty variable: the source is **skipped with a warning** on
+  stderr, the targets that depend on its schedule are dropped from the run
+  (and from aggregates such as `europe-validated`), and the rest builds. With
+  `--locked` an active source that cannot be fetched is an **error** instead,
+  so release builds never silently lose a country.
+- Token-exchange flows are not implemented; no current source needs one (the
+  UK Rail Data Marketplace has no pull API, see below).
+
+### Licence gating (`licence_acceptance`)
+
+```toml
+licence_acceptance = { terms_url = "https://...", accepted_by_env = "AETRAIN_ACCEPT_BE_SNCB" }
+```
+
+The source is skipped (same rules as missing credentials) until the variable
+is set to `1`, `true`, `yes` or `accepted`. Set it only after reading
+`terms_url`. Currently applied to Belgium (SNCB/NMBS). The Netherlands (OVapi)
+needs no gate, see `docs/europe-rail-data-onboarding.md`.
+
+### Location from the environment (`url_env`) and local files
+
+For products without a stable public URL (UK Rail Data Marketplace), set
+`url_env = "NAME"` and `file_name`. The URL is read from `NAME`, may be an
+HTTPS (presigned) URL or `file:///absolute/path.zip`, is treated as a secret
+(redacted from errors) and is stored as `env:NAME` in the lock file. `url`
+remains a documentation placeholder.
+
+### Static request headers (`request_headers`)
+
+Non-secret headers sent with every request to a source, for example
+`request_headers = { "Accept-Encoding" = "gzip" }` for Digitraffic, whose
+CloudFront front end rejects GETs without it.
+
+### Converters (`converter`)
+
+```toml
+converter = { kind = "cif_gtfs", stations_url = "https://naptan.api.dft.gov.uk/v1/access-nodes?dataFormat=csv&atcoAreaCodes=910" }
+```
+
+After the raw download the `aetrain-cif` crate converts the GB timetable CIF to
+a deterministic GTFS zip stored under `raw/<source id>/converted/`. That zip is
+what the `gtfs_basic` adapter ingests, and it is what `sha256` pins and
+`sources.lock.toml` record. The same crate ships a CLI:
+`cargo run -p aetrain-cif -- convert --cif timetable.zip --stations naptan.csv --out gb.gtfs.zip`.
+
+### Source status in this manifest
+
+| Source | Access | Variables |
+|---|---|---|
+| `se-trafiklab-gtfs` | query key | `TRAFIKLAB_API_KEY` |
+| `ie-nta-irish-rail-gtfs` | anonymous | none |
+| `fi-digitraffic-gtfs` | anonymous, gzip header | none |
+| `be-sncb-gtfs` | licence gate | `AETRAIN_ACCEPT_BE_SNCB=1` |
+| `gb-rdm-timetable-cif` | location from env, CIF converter | `RDM_TIMETABLE_URL` |
+
+`access_note` (free text) documents how a source is reached when no structured
+`auth` applies; it is informational only. Authenticated sources use a client that
+refuses cross-origin redirects and refuse to send credentials over non-https URLs
+(loopback excepted). `probe = false` (with optional `refresh_after_hours`) disables
+the HEAD change-detection request for quota-limited APIs such as Trafiklab. Every
+download path, including `file://` copies and converter reference files, streams
+to a temporary file, hashes incrementally and enforces `max_download_bytes`.
