@@ -128,8 +128,28 @@ pub struct TargetDefinition {
     pub complete_registry_country_codes: Vec<String>,
     #[serde(default)]
     pub geometry_authority_registry_path: Option<String>,
+    /// How the expected-cross-border-corridor quality gate reacts when both
+    /// countries of an expected corridor are present but no edge crosses it.
+    #[serde(default)]
+    pub cross_border_corridor_gate: CrossBorderGateMode,
+    /// Corridors (`"FR-ES"`) added to the built-in expected corridor list.
+    #[serde(default)]
+    pub expected_cross_border_corridors: Vec<String>,
     #[serde(default)]
     pub notes: Option<String>,
+}
+
+/// Severity of the expected-cross-border-corridor gate.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CrossBorderGateMode {
+    /// Do not emit the gate.
+    Off,
+    /// Emit a `warn` result; the build is not blocked (default).
+    #[default]
+    Warn,
+    /// Emit a `fail` result.
+    Fail,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -610,6 +630,8 @@ mod tests {
                     registry_source_manifest_path: None,
                     complete_registry_country_codes: Vec::new(),
                     geometry_authority_registry_path: None,
+                    cross_border_corridor_gate: Default::default(),
+                    expected_cross_border_corridors: Vec::new(),
                     notes: None,
                 },
                 TargetDefinition {
@@ -625,6 +647,8 @@ mod tests {
                     registry_source_manifest_path: None,
                     complete_registry_country_codes: Vec::new(),
                     geometry_authority_registry_path: None,
+                    cross_border_corridor_gate: Default::default(),
+                    expected_cross_border_corridors: Vec::new(),
                     notes: None,
                 },
             ],
@@ -659,6 +683,8 @@ mod tests {
                     registry_source_manifest_path: None,
                     complete_registry_country_codes: Vec::new(),
                     geometry_authority_registry_path: None,
+                    cross_border_corridor_gate: Default::default(),
+                    expected_cross_border_corridors: Vec::new(),
                     notes: None,
                 },
                 TargetDefinition {
@@ -674,6 +700,8 @@ mod tests {
                     registry_source_manifest_path: None,
                     complete_registry_country_codes: Vec::new(),
                     geometry_authority_registry_path: None,
+                    cross_border_corridor_gate: Default::default(),
+                    expected_cross_border_corridors: Vec::new(),
                     notes: None,
                 },
                 TargetDefinition {
@@ -689,6 +717,8 @@ mod tests {
                     registry_source_manifest_path: None,
                     complete_registry_country_codes: Vec::new(),
                     geometry_authority_registry_path: None,
+                    cross_border_corridor_gate: Default::default(),
+                    expected_cross_border_corridors: Vec::new(),
                     notes: None,
                 },
             ],

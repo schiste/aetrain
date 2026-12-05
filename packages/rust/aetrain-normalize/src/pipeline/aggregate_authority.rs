@@ -461,6 +461,8 @@ mod tests {
             complete_registry_country_codes: &[],
             source_artifacts: &[],
             target_root: Path::new("."),
+            cross_border_gate_mode: crate::CrossBorderGateMode::Off,
+            expected_cross_border_corridors: &[],
         });
 
         assert_eq!(report.country_geometry_authorities.len(), 1);

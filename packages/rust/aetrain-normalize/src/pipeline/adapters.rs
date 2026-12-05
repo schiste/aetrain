@@ -170,6 +170,7 @@ impl PipelineAdapter for SncfAdapter {
             ],
             source_artifacts: Vec::new(),
             city_id_redirects: None,
+            station_identity: None,
         })
     }
 }
@@ -341,6 +342,7 @@ impl PipelineAdapter for GtfsBasicAdapter {
             ],
             source_artifacts: Vec::new(),
             city_id_redirects: None,
+            station_identity: None,
         })
     }
 }

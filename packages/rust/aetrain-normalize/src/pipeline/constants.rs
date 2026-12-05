@@ -21,6 +21,7 @@ pub(super) const CUSTOMER_FACING_HARD_GATE_METRICS: &[&str] = &[
     "promoted_rejected_topology_no_route_gap_count",
     "promoted_rejected_implausible_authority_detour_count",
     "station_identity_error_count",
+    "cross_border_expected_corridor_zero_edge_count",
 ];
 
 pub(super) const CLOSE_NODE_WITHOUT_EDGE_MAX_DISTANCE_METERS: u32 = 5_000;

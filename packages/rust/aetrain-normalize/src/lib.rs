@@ -21,18 +21,18 @@ pub use fetch::{
     verify_against_lock, verify_cached_sources,
 };
 pub use manifest::{
-    CorridorGeometryAuthorityDefinition, CountryGeometryAuthorityDefinition, DirectoryListingStep,
-    GeometryAuthorityLoader, GeometryAuthorityRegistry, GeometryAuthorityRoutePolicyAction,
-    GeometryAuthorityRoutePolicyDefinition, GeometryAuthoritySourceDefinition,
-    GeometryAuthorityStatus, IssueSeverity, ManualCityOverride, ManualOverrideRegistry,
-    NormalizationIssue, SourceDefinition, SourceKind, SourceManifest, SourceResolver,
-    TargetDefinition,
+    CorridorGeometryAuthorityDefinition, CountryGeometryAuthorityDefinition, CrossBorderGateMode,
+    DirectoryListingStep, GeometryAuthorityLoader, GeometryAuthorityRegistry,
+    GeometryAuthorityRoutePolicyAction, GeometryAuthorityRoutePolicyDefinition,
+    GeometryAuthoritySourceDefinition, GeometryAuthorityStatus, IssueSeverity, ManualCityOverride,
+    ManualOverrideRegistry, NormalizationIssue, SourceDefinition, SourceKind, SourceManifest,
+    SourceResolver, TargetDefinition,
 };
 pub use pipeline::{
     AdapterBuildArtifacts, AdapterBuildRequest, PipelineAdapter, PipelineArtifactManifest,
     PipelineAttributionFile, PipelineBuildOptions, PipelineBuildSummary, PipelineOutputPaths,
-    PipelineSourceArtifact, build_pipeline_target, build_pipeline_target_with_options,
-    sync_web_debug_artifacts,
+    PipelineSourceArtifact, StationIdentityReport, build_pipeline_target,
+    build_pipeline_target_with_options, sync_web_debug_artifacts,
 };
 pub use sncf::{
     BasicGtfsBuildOutput, BasicGtfsBuildSummary, DEFAULT_DUPLICATE_DISTANCE_METERS,

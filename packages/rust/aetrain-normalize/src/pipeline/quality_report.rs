@@ -32,6 +32,8 @@ pub(super) struct QualityReportInputs<'a> {
     pub(super) complete_registry_country_codes: &'a [String],
     pub(super) source_artifacts: &'a [PipelineSourceArtifact],
     pub(super) target_root: &'a Path,
+    pub(super) cross_border_gate_mode: crate::CrossBorderGateMode,
+    pub(super) expected_cross_border_corridors: &'a [String],
 }
 
 pub(super) fn build_quality_report(inputs: QualityReportInputs<'_>) -> PipelineQualityReport {
@@ -53,7 +55,11 @@ pub(super) fn build_quality_report(inputs: QualityReportInputs<'_>) -> PipelineQ
         complete_registry_country_codes,
         source_artifacts,
         target_root,
+        cross_border_gate_mode,
+        expected_cross_border_corridors,
     } = inputs;
+    let cross_border_connectivity =
+        build_cross_border_report(cities, edges, expected_cross_border_corridors);
     let cities_by_id = cities
         .iter()
         .map(|city| (city.city_id.clone(), city))
@@ -518,6 +524,10 @@ pub(super) fn build_quality_report(inputs: QualityReportInputs<'_>) -> PipelineQ
         ),
     ];
     let mut gate_results = gate_results;
+    gate_results.extend(cross_border_gate_result(
+        &cross_border_connectivity,
+        cross_border_gate_mode,
+    ));
     let station_identity_error_count = station_identity_quality
         .records
         .iter()
@@ -620,6 +630,7 @@ pub(super) fn build_quality_report(inputs: QualityReportInputs<'_>) -> PipelineQ
             ),
         },
         city_data_report: build_city_data_report(counters),
+        cross_border_connectivity,
         country_quality,
         station_like_cities,
         zz_cities,
@@ -959,6 +970,8 @@ mod tests {
             registry_source_manifest_path: None,
             complete_registry_country_codes: Vec::new(),
             geometry_authority_registry_path: None,
+            cross_border_corridor_gate: Default::default(),
+            expected_cross_border_corridors: Vec::new(),
             notes: None,
         };
         let counters = BTreeMap::from([("customer_facing_scope_edge_count".to_string(), 10)]);
@@ -994,6 +1007,8 @@ mod tests {
             registry_source_manifest_path: None,
             complete_registry_country_codes: Vec::new(),
             geometry_authority_registry_path: None,
+            cross_border_corridor_gate: Default::default(),
+            expected_cross_border_corridors: Vec::new(),
             notes: None,
         };
         let counters = BTreeMap::from([("customer_facing_scope_edge_count".to_string(), 0)]);
@@ -1060,6 +1075,8 @@ mod tests {
             complete_registry_country_codes: &[],
             source_artifacts: &[],
             target_root: Path::new("."),
+            cross_border_gate_mode: crate::CrossBorderGateMode::Off,
+            expected_cross_border_corridors: &[],
         });
 
         assert_eq!(report.registry_match_report.authoritative_city_count, 0);
@@ -1256,6 +1273,8 @@ mod tests {
             complete_registry_country_codes: &[],
             source_artifacts: &[],
             target_root: Path::new("."),
+            cross_border_gate_mode: crate::CrossBorderGateMode::Off,
+            expected_cross_border_corridors: &[],
         });
 
         assert_eq!(report.non_railway_route_geometries.len(), 1);
@@ -1365,6 +1384,8 @@ mod tests {
             complete_registry_country_codes: &[],
             source_artifacts: &[],
             target_root: Path::new("."),
+            cross_border_gate_mode: crate::CrossBorderGateMode::Off,
+            expected_cross_border_corridors: &[],
         });
 
         assert_eq!(report.route_geometry_anomalies.len(), 1);
@@ -1431,6 +1452,8 @@ mod tests {
             complete_registry_country_codes: &[],
             source_artifacts: &[],
             target_root: Path::new("."),
+            cross_border_gate_mode: crate::CrossBorderGateMode::Off,
+            expected_cross_border_corridors: &[],
         });
 
         assert_eq!(report.route_like_candidates.len(), 1);

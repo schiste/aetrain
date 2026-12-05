@@ -62,6 +62,9 @@ pub(super) fn load_previous_runtime_cities(dir: &Path) -> Result<Vec<PreviousCit
 /// * `city_id_remap` — every id this run folded or renamed (input id -> final).
 /// * `own_id_changes` — ids this run renamed through geometric country
 ///   correction.
+/// * `cross_feed_merges` — cities this run folded away through cross-feed
+///   station/QID identity (ghost collapse). Emitted even without a previous
+///   release, because the feed-level id may already be in a shared link.
 /// * `previous` — previous production cities, when supplied. Without it only
 ///   `own_id_changes` is emitted.
 ///
@@ -71,6 +74,7 @@ pub(super) fn build_city_id_redirects(
     current: &[aetrain_domain::City],
     city_id_remap: &BTreeMap<aetrain_domain::CityId, aetrain_domain::CityId>,
     own_id_changes: &BTreeMap<aetrain_domain::CityId, aetrain_domain::CityId>,
+    cross_feed_merges: &BTreeMap<aetrain_domain::CityId, aetrain_domain::CityId>,
     previous: Option<&[PreviousCity]>,
 ) -> (BTreeMap<String, String>, CityIdRedirectStats) {
     let current_ids = current
@@ -92,13 +96,14 @@ pub(super) fn build_city_id_redirects(
             }
             current_id = city_id_remap
                 .get(&current_id)
-                .or_else(|| own_id_changes.get(&current_id))?
+                .or_else(|| own_id_changes.get(&current_id))
+                .or_else(|| cross_feed_merges.get(&current_id))?
                 .clone();
         }
     };
 
     let Some(previous) = previous else {
-        for old_id in own_id_changes.keys() {
+        for old_id in own_id_changes.keys().chain(cross_feed_merges.keys()) {
             if current_ids.contains(old_id.as_str()) {
                 continue;
             }
@@ -261,7 +266,7 @@ mod tests {
         let current = vec![city("praha-cz-979d6318", "Praha", None, 50.1, 14.45)];
         let changes = BTreeMap::from([(id("praha-de-979d6318"), id("praha-cz-979d6318"))]);
         let (redirects, stats) =
-            build_city_id_redirects(&current, &BTreeMap::new(), &changes, None);
+            build_city_id_redirects(&current, &BTreeMap::new(), &changes, &BTreeMap::new(), None);
         assert_eq!(
             redirects,
             BTreeMap::from([(
@@ -286,7 +291,8 @@ mod tests {
             previous("praha-hl-n-de-1", "Praha hl.n.", None, 50.08, 14.43),
             previous("brno-cz-1", "Brno", None, 49.19, 16.61),
         ];
-        let (redirects, stats) = build_city_id_redirects(&current, &remap, &changes, Some(&prev));
+        let (redirects, stats) =
+            build_city_id_redirects(&current, &remap, &changes, &BTreeMap::new(), Some(&prev));
         assert_eq!(redirects.len(), 2);
         assert_eq!(redirects["praha-de-979d6318"], "praha-cz-979d6318");
         assert_eq!(redirects["praha-hl-n-de-1"], "praha-cz-979d6318");
@@ -311,8 +317,13 @@ mod tests {
             // Vanished entirely.
             previous("atlantis-de-old", "Atlantis", None, 40.0, 10.0),
         ];
-        let (redirects, stats) =
-            build_city_id_redirects(&current, &BTreeMap::new(), &BTreeMap::new(), Some(&prev));
+        let (redirects, stats) = build_city_id_redirects(
+            &current,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            Some(&prev),
+        );
         assert_eq!(redirects["vienna-at-old"], "wien-at-new");
         assert_eq!(redirects["graz-at-old"], "graz-at-new");
         assert!(!redirects.contains_key("graz-de-old"));
@@ -324,7 +335,8 @@ mod tests {
     fn live_ids_are_never_redirected() {
         let current = vec![city("praha-de-1", "Praha", None, 50.1, 14.45)];
         let changes = BTreeMap::from([(id("praha-de-1"), id("praha-cz-1"))]);
-        let (redirects, _) = build_city_id_redirects(&current, &BTreeMap::new(), &changes, None);
+        let (redirects, _) =
+            build_city_id_redirects(&current, &BTreeMap::new(), &changes, &BTreeMap::new(), None);
         assert!(redirects.is_empty());
     }
 
