@@ -100,6 +100,8 @@ export function buildProductionPlannerData({
 
   const cities: PlannerCity[] = rawCities.map((city): PlannerCity => {
     const degree = neighborMap.get(city.city_id)?.size || 0;
+    const popDerived = city.population == null;
+    const interestDerived = city.interest_score == null;
     const population = city.population ?? derivePopulation(degree, city.station_ids?.length || 1);
     const interest = city.interest_score ?? deriveInterest(degree);
     const mapLocation = city.map_location ?? city.location;
@@ -111,7 +113,9 @@ export function buildProductionPlannerData({
       lon: mapLocation.lon,
       country: countryLabel(city.country_code),
       pop: population,
-      interest
+      popDerived,
+      interest,
+      interestDerived
     };
   });
 

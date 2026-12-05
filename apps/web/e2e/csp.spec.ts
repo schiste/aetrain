@@ -73,7 +73,7 @@ test.describe("security headers", () => {
     });
 
     await page.goto("/");
-    await expect(page.locator("#fi-txt")).toContainText(/Showing/i, { timeout: 30_000 });
+    await expect(page.locator("#fi-txt")).toContainText(/cities shown/i, { timeout: 30_000 });
 
     // Exercise the planner worker + wasm path and the map tooltip markup.
     for (const [index, city] of ["Lyon", "Paris"].entries()) {

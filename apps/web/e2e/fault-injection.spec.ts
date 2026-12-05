@@ -157,9 +157,16 @@ test.describe("aetrain fault injection", () => {
   }) => {
     await page.goto("/#bogus-not-a-version");
 
-    await expect(page.locator("#fi-txt")).toContainText(/Showing/i, {
+    await expect(page.locator("#fi-txt")).toContainText(/cities shown/i, {
       timeout: 30_000
     });
+
+    // On phones the sheet starts in "peek" (search + actions only); open it to
+    // reach the header and the trip list.
+    const sheetHandle = page.locator(".sheet-handle");
+    if (await sheetHandle.isVisible().catch(() => false)) {
+      await sheetHandle.click();
+    }
 
     // Empty trip is the recovery state — an unparseable hash is treated
     // exactly like a fresh load.
