@@ -86,12 +86,52 @@ test("loadPlannerDatasetFromArtifacts prefers boot.json and skips cities/edges",
     }) as BootLoaderDeps["fetchOptionalJson"]
   });
   assert.equal(source, "boot");
-  assert.deepEqual(fetched.sort(), ["boot.json", "meta.json", "stations.json"]);
+  assert.deepEqual(fetched.sort(), ["boot.json", "city-id-redirects.json", "meta.json", "stations.json"]);
   assert.equal(dataset.cities.length, 3);
   assert.equal(dataset.plannerArtifacts?.routePairs?.length, 2);
   // Population/interest fall back to derived heuristics when null.
   const lyon = dataset.cities.find((city) => city.id === "lyon-fr")!;
   assert.ok(lyon.pop > 0 && lyon.interest > 0);
+});
+
+test("loadPlannerDatasetFromArtifacts loads optional redirects for boot and legacy paths", async () => {
+  const redirects = {
+    schema_version: 1,
+    dataset_version: "20260101-000000",
+    generated_at: "2026-01-01T00:00:00Z",
+    redirects: { "old-fr": "lyon-fr" }
+  };
+  const optional = (async (name: string, assertShape: (json: unknown, context: string) => void) => {
+    if (name === "boot.json") {
+      const boot = sampleBoot();
+      assertShape(boot, name);
+      return { json: boot };
+    }
+    if (name === "city-id-redirects.json") {
+      assertShape(redirects, name);
+      return { json: redirects };
+    }
+    return null;
+  }) as BootLoaderDeps["fetchOptionalJson"];
+  const { dataset } = await loadPlannerDatasetFromArtifacts({
+    fetchJson: async () => ({ schema_version: 1, dataset_version: "20260101-000000" }),
+    fetchOptionalJson: optional
+  });
+  assert.ok(dataset.cityIdRedirects, "redirects must reach the dataset");
+  // A malformed redirects artifact is rejected by its validator.
+  await assert.rejects(
+    loadPlannerDatasetFromArtifacts({
+      fetchJson: async () => ({ schema_version: 1, dataset_version: "v" }),
+      fetchOptionalJson: (async (name: string, assertShape: (json: unknown, context: string) => void) => {
+        if (name === "city-id-redirects.json") {
+          const bad = { schema_version: 1, redirects: 5 };
+          assertShape(bad, name);
+          return { json: bad };
+        }
+        return null;
+      }) as BootLoaderDeps["fetchOptionalJson"]
+    })
+  );
 });
 
 test("loadPlannerDatasetFromArtifacts falls back to cities.json + edges.json", async () => {

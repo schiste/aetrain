@@ -11,6 +11,7 @@ import {
   assertRuntimeEdges,
   assertRuntimeStationArtifact
 } from "./planner-dataset-contracts.ts";
+import { assertCityIdRedirectsArtifact } from "./city-id-redirects.ts";
 import { buildProductionPlannerData } from "./production-adapter.ts";
 
 export interface BootLoaderDeps {
@@ -29,10 +30,13 @@ export interface BootLoadResult {
 }
 
 export async function loadPlannerDatasetFromArtifacts(deps: BootLoaderDeps): Promise<BootLoadResult> {
-  const [meta, bootResult, stationsResult] = await Promise.all([
+  const [meta, bootResult, stationsResult, redirectsResult] = await Promise.all([
     deps.fetchJson("meta.json"),
     deps.fetchOptionalJson("boot.json", assertBootArtifact),
-    deps.fetchOptionalJson("stations.json", assertRuntimeStationArtifact)
+    deps.fetchOptionalJson("stations.json", assertRuntimeStationArtifact),
+    // Optional; published by aggregate builds, listed in the dataset manifest
+    // when present and fetched through the same versioned/R2 base path.
+    deps.fetchOptionalJson("city-id-redirects.json", assertCityIdRedirectsArtifact)
   ]);
   assertRuntimeArtifactMeta(meta, "meta.json");
 
@@ -40,7 +44,11 @@ export async function loadPlannerDatasetFromArtifacts(deps: BootLoaderDeps): Pro
   let rawEdges;
   let source: BootLoadResult["source"];
   if (bootResult) {
-    ({ rawCities, rawEdges } = bootArtifactToRecords(bootResult.json));
+    const expanded = bootArtifactToRecords(bootResult.json);
+    // Same validators as the legacy path, applied to the expanded records.
+    assertRuntimeCities(expanded.rawCities, "boot.json cities");
+    assertRuntimeEdges(expanded.rawEdges, "boot.json edges");
+    ({ rawCities, rawEdges } = expanded);
     source = "boot";
   } else {
     const [cities, edges] = await Promise.all([deps.fetchJson("cities.json"), deps.fetchJson("edges.json")]);
@@ -59,7 +67,8 @@ export async function loadPlannerDatasetFromArtifacts(deps: BootLoaderDeps): Pro
     rawCities,
     rawEdges,
     rawEdgeGeometries: emptyGeometries,
-    rawStations: stationsResult?.json ?? null
+    rawStations: stationsResult?.json ?? null,
+    rawCityIdRedirects: redirectsResult?.json ?? null
   };
   return { dataset: buildProductionPlannerData(bundle), source };
 }
