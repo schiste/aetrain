@@ -30,7 +30,11 @@ pub(super) fn export_web_debug_bundle(
         &WebDebugDatasetMeta::from_dataset_meta(meta),
     )?;
     write_json(&output_dir.join("cities.json"), &web_cities)?;
-    write_json(&output_dir.join("edges.json"), &canonical.edges)?;
+    // Boot-time edges stay compact; frequency/operators live in edge-details.json.
+    write_json(
+        &output_dir.join("edges.json"),
+        &crate::edge_enrichment::compact_edges_for_boot(&canonical.edges),
+    )?;
     write_json(&output_dir.join("stations.json"), &station_artifact)?;
     write_json(
         &output_dir.join("station-complexes.json"),
@@ -434,9 +438,16 @@ pub(super) fn encode_mode_flags(edge: &aetrain_domain::TravelEdge) -> u8 {
         ServiceKind::Rail => flags |= 0b0000_0001,
         ServiceKind::Ferry => flags |= 0b0000_0010,
     }
+    // Bits 2..=4 are the original coarse classes and keep their meaning for
+    // old readers; the finer classes add bits 5..=7 on top of their coarse
+    // parent (high speed / inter-regional / sleeper are intercity products,
+    // suburban is regional).
     match edge.service_class {
-        ServiceClass::Intercity => flags |= 0b0000_0100,
+        ServiceClass::Intercity | ServiceClass::InterRegional => flags |= 0b0000_0100,
+        ServiceClass::HighSpeed => flags |= 0b0000_0100 | 0b0010_0000,
+        ServiceClass::Sleeper => flags |= 0b0000_0100 | 0b0100_0000,
         ServiceClass::Regional => flags |= 0b0000_1000,
+        ServiceClass::Suburban => flags |= 0b0000_1000 | 0b1000_0000,
         ServiceClass::Ferry => flags |= 0b0001_0000,
     }
     flags
@@ -532,6 +543,7 @@ mod tests {
                 service_kind: ServiceKind::Rail,
                 service_class: ServiceClass::Intercity,
                 change_count_estimate: Some(0),
+                itinerary: Default::default(),
                 source_confidence: 100,
                 provenance: vec!["test:R1".to_string()],
             }],

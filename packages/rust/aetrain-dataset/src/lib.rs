@@ -130,6 +130,62 @@ pub struct ServicePatternRecord {
     pub mapped_city_count: u16,
     pub direct_journey_pair_count: u32,
     pub stops: Vec<ServicePatternStopRecord>,
+    /// GTFS agency name for the route (via `routes.txt` -> `agency.txt`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agency_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route_short_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route_long_name: Option<String>,
+    /// Representative weekday (`YYYYMMDD`, a Wednesday near the middle of the
+    /// feed's service window) used for `weekday_departure_minutes`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub representative_weekday: Option<String>,
+    /// First-stop departure of every trip of this pattern that runs on
+    /// `representative_weekday`, in minutes since that service day's midnight
+    /// (may exceed 1440 for after-midnight departures). Sorted ascending.
+    /// Stop times of the other trips are the representative trip's stop
+    /// offsets added to these.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub weekday_departure_minutes: Vec<u16>,
+}
+
+/// An operator on an edge plus the booking provider it resolves to in
+/// `data/manifests/booking-providers.toml` (None when no provider matched).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EdgeOperatorRecord {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub booking_provider: Option<String>,
+}
+
+/// Verbose per-edge itinerary data, loaded lazily by the web app when a leg
+/// card is shown. Keyed by the directed `(from_city_id, to_city_id)` pair of
+/// the matching `TravelEdge`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EdgeDetailRecord {
+    pub from_city_id: CityId,
+    pub to_city_id: CityId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frequency_per_weekday: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_departure: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_departure: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub operators: Vec<EdgeOperatorRecord>,
+    /// Indices into `EdgeDetailArtifact::lines` of the lines (GTFS routes)
+    /// serving this edge; used to count changes along a multi-edge leg.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lines: Vec<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EdgeDetailArtifact {
+    pub schema_version: u16,
+    /// Line table: `"<source_id>:<route_id>"` strings referenced by index.
+    pub lines: Vec<String>,
+    pub edges: Vec<EdgeDetailRecord>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

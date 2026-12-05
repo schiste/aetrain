@@ -1,13 +1,24 @@
+mod booking;
+mod edge_enrichment;
 mod fetch;
 mod geo;
+mod gtfs_calendar;
 mod manifest;
 mod pipeline;
 mod rail_geometry;
+mod service_rules;
 mod sncf;
 mod stable_id;
 #[cfg(test)]
 mod test_util;
 
+pub use booking::{
+    BookingProvider, BookingProviderExport, BookingProvidersArtifact, BookingQuery, BookingTable,
+    render_booking_url,
+};
+pub use edge_enrichment::{
+    EnrichmentOutput, EnrichmentStats, compact_edges_for_boot, enrich_edges, min_changes_between,
+};
 pub use fetch::{
     DEFAULT_LOCK_FILE, DEFAULT_MAX_DOWNLOAD_BYTES, FetchOptions, FetchStatus, FetchedSource,
     SourceLockEntry, SourceStateRecord, SourceStateRegistry, SourcesLock, fetch_sources,
@@ -25,8 +36,9 @@ pub use manifest::{
 pub use pipeline::{
     AdapterBuildArtifacts, AdapterBuildRequest, PipelineAdapter, PipelineArtifactManifest,
     PipelineAttributionFile, PipelineBuildSummary, PipelineOutputPaths, PipelineSourceArtifact,
-    build_pipeline_target, sync_web_debug_artifacts,
+    build_pipeline_target, enrich_web_artifact_dir, sync_web_debug_artifacts,
 };
+pub use service_rules::{ClassifyInput, ServiceRules, TransferConfig};
 pub use sncf::{
     BasicGtfsBuildOutput, BasicGtfsBuildSummary, DEFAULT_DUPLICATE_DISTANCE_METERS,
     DuplicateCityCandidate, DuplicateCityReport, GtfsBasicBuildInputs, RejectedCityCandidateRecord,

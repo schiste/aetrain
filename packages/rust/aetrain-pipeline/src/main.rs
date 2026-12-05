@@ -7,8 +7,8 @@ use std::{
 use aetrain_normalize::{
     DEFAULT_LOCK_FILE, FetchOptions, FetchStatus, FetchedSource, ManualOverrideRegistry,
     PipelineArtifactManifest, SourceManifest, TargetDefinition, build_pipeline_target,
-    fetch_sources_with_options, resolve_cached_sources, sync_web_debug_artifacts,
-    verify_cached_sources,
+    enrich_web_artifact_dir, fetch_sources_with_options, resolve_cached_sources,
+    sync_web_debug_artifacts, verify_cached_sources,
 };
 use anyhow::{Context, Result, bail};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -28,6 +28,8 @@ enum Command {
     Run,
     Fetch,
     Build,
+    /// Re-derive itinerary edge attributes on an exported web artifact dir.
+    EnrichEdges,
 }
 
 /// Result of argument parsing. `parse` never exits the process; `main`
@@ -47,6 +49,7 @@ struct Args {
     output_root: PathBuf,
     target_ids: Vec<String>,
     sync_web_debug: Option<PathBuf>,
+    data_dir: PathBuf,
     force: bool,
     locked: bool,
 }
@@ -69,6 +72,7 @@ impl Args {
             output_root: PathBuf::from("data/build/stage1"),
             target_ids: Vec::new(),
             sync_web_debug: None,
+            data_dir: PathBuf::from("apps/web/public/data/production"),
             force: false,
             locked: false,
         };
@@ -80,6 +84,10 @@ impl Args {
                 "run" => parsed.command = Command::Run,
                 "fetch" => parsed.command = Command::Fetch,
                 "build" => parsed.command = Command::Build,
+                "enrich-edges" => parsed.command = Command::EnrichEdges,
+                "--data-dir" => {
+                    parsed.data_dir = PathBuf::from(Self::value(&args, &mut index, flag)?)
+                }
                 "--manifest" => {
                     parsed.manifest_path = PathBuf::from(Self::value(&args, &mut index, flag)?)
                 }
@@ -112,6 +120,12 @@ impl Args {
 }
 
 fn run(args: Args) -> Result<()> {
+    if matches!(args.command, Command::EnrichEdges) {
+        let manifest_dir = args.manifest_path.parent().unwrap_or(Path::new("."));
+        let stats = enrich_web_artifact_dir(&args.data_dir, manifest_dir)?;
+        println!("enriched {}: {stats:#?}", args.data_dir.display());
+        return Ok(());
+    }
     let manifest = SourceManifest::load(&args.manifest_path)?;
 
     match args.command {
@@ -136,6 +150,7 @@ fn run(args: Args) -> Result<()> {
             print_build_summary(&artifacts);
             Ok(())
         }
+        Command::EnrichEdges => unreachable!("handled before the manifest is loaded"),
         Command::Run => {
             // Fetch must walk the full target closure (an aggregate
             // target like europe-validated has source_ids=[] but
@@ -354,7 +369,7 @@ fn print_build_summary(artifacts: &[PipelineArtifactManifest]) {
 fn help_text() -> String {
     [
         "Usage:",
-        "  cargo run -p aetrain-pipeline -- [run|fetch|build] [options]",
+        "  cargo run -p aetrain-pipeline -- [run|fetch|build|enrich-edges] [options]",
         "",
         "Options:",
         "  --manifest PATH         Manifest file (default: data/manifests/stage1.sources.toml)",
@@ -363,6 +378,7 @@ fn help_text() -> String {
         "  --output-root DIR       Build artifact root (default: data/build/stage1)",
         "  --target TARGET_ID      Target to build (repeatable)",
         "  --sync-web-debug DIR    Copy runtime/web-debug artifacts into DIR after build",
+        "  --data-dir DIR          enrich-edges: exported web artifact dir (default: apps/web/public/data/production)",
         "  --force                 Force source re-download during fetch/run",
         "  --locked                Require sha256 pins on every source and verify them (and",
         "                          data/manifests/sources.lock.toml) during fetch/run/build;",

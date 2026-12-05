@@ -1,0 +1,99 @@
+# Rules used by the edge enrichment stage (packages/rust/aetrain-normalize,
+# `service_rules.rs` + `edge_enrichment.rs`) to turn raw GTFS service patterns
+# into itinerary-grade edge attributes.
+#
+# Precedence, most to least trusted:
+#   1. GTFS route_type when it is specific (101..=109, 114, 116). Data wins.
+#   2. [night] brands and [[class_rules]] regexes over route name/agency text,
+#      only when route_type is generic (2, 100, 110..=113, 115, 117, other).
+#   3. [[source_class_defaults]] per feed.
+#   4. `regional` (the value every edge had before classification existed).
+#
+# Text matched by the regexes is the lowercase concatenation of
+# "<route_short_name> <route_long_name> <agency_name>". Regexes use the Rust
+# `regex` syntax; word boundaries (\b) avoid matching inside longer words.
+
+[transfer]
+# Minimum time to change trains at a city when no per-city override applies.
+# 5-10 minutes is the usual planning range for a single-station change; 8 keeps
+# the search conservative without discarding realistic same-platform changes.
+default_min_change_minutes = 8
+# Bounded search: at most this many changes (so max_changes + 1 trips).
+max_changes = 2
+
+# Optional per-city overrides keyed by canonical city_id, e.g. for big
+# multi-terminal cities where a change takes longer:
+# [transfer.city_overrides]
+# "paris-fr" = 25
+
+[night]
+# Curated night-train brands (matched case-insensitively as whole words in the
+# route/agency text). A match marks the service as a night service and class
+# `sleeper` even when the feed only says route_type=2. Keep this list small and
+# specific; a generic word like "night" is deliberately NOT here (it would
+# catch night buses and "Nachtzug" replacement services).
+brands = [
+  "nightjet",                 # OeBB, pan-European
+  "euronight",                # EN trains
+  "intercités de nuit",       # SNCF night Intercites (accented)
+  "intercites de nuit",       # same, unaccented feeds
+  "european sleeper",         # Brussels - Berlin - Prague
+  "snälltåget",               # Swedish night/leisure operator (accented)
+  "snalltaget",
+  "caledonian sleeper",
+  "paris-nice night",
+  "midnight trains",
+]
+# Time rule (applied to a whole service pattern, not a single hop): first
+# departure within [night_depart_from_hour, 24) or [0, night_depart_until_hour],
+# arrival on a later service day, and total duration above this many minutes.
+night_depart_from_hour = 20
+night_depart_until_hour = 2
+night_min_duration_minutes = 300
+
+# Ordered rules for generic route types. First match wins; order is
+# high speed -> sleeper -> intercity -> suburban so that, for instance,
+# "ICE Sprinter" is high speed and not "intercity".
+[[class_rules]]
+class = "high_speed"
+pattern = '\b(tgv|inoui|ouigo|ice|ave|avlo|frecciarossa|frecciargento|italo|eurostar|thalys|tgv lyria|lyria|railjet xpress|rjx)\b'
+
+[[class_rules]]
+class = "intercity"
+pattern = '\b(ic|ec|intercity|intercités|intercites|eurocity|railjet|rj|euromed|alvia|altaria|ic\d+)\b'
+
+[[class_rules]]
+class = "inter_regional"
+pattern = '\b(ir|interregio|interregional)\b'
+
+[[class_rules]]
+class = "suburban"
+pattern = '\b(s-bahn|sbahn|rer|transilien|cercan[ií]as|rodalies|s\d{1,2}|suburban)\b'
+
+# Feed-level defaults when neither route_type nor the text decides.
+[[source_class_defaults]]
+source_id = "es-renfe-cercanias-gtfs"
+class = "suburban"   # Cercanias feed is commuter rail only
+
+# Operator fallback when a GTFS feed has no agency.txt names (older service
+# artifacts): the feed publisher is used and flagged as such by the caller.
+[[source_operators]]
+source_id = "sncf-fr-gtfs"
+operator = "SNCF"
+[[source_operators]]
+source_id = "be-sncb-gtfs"
+operator = "SNCB"
+[[source_operators]]
+source_id = "at-oebb-gtfs"
+operator = "ÖBB"
+[[source_operators]]
+source_id = "lu-atp-gtfs"
+operator = "CFL"
+[[source_operators]]
+source_id = "es-renfe-mainline-gtfs"
+operator = "Renfe"
+[[source_operators]]
+source_id = "es-renfe-cercanias-gtfs"
+operator = "Renfe Cercanías"
+# ch-gtfs, de-delfi-gtfs and nl-ovapi-gtfs are multi-operator aggregates, so no
+# single-operator fallback is correct for them.

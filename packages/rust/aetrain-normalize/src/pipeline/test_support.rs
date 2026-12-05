@@ -20,6 +20,11 @@ pub(super) fn test_service_pattern(index: usize, mode: ServicePatternMode) -> Se
         stop_count: 2,
         mapped_city_count: 2,
         direct_journey_pair_count: 1,
+        agency_name: None,
+        route_short_name: None,
+        route_long_name: None,
+        representative_weekday: None,
+        weekday_departure_minutes: Vec::new(),
         stops: vec![
             ServicePatternStopRecord {
                 stop_index: 0,

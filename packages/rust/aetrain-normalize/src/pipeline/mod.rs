@@ -51,6 +51,7 @@ mod city_rail;
 mod cleanup;
 mod close_nodes;
 mod constants;
+mod edge_stage;
 mod export;
 mod merge_records;
 mod name_matching;
@@ -81,6 +82,8 @@ use self::city_rail::*;
 use self::cleanup::*;
 use self::close_nodes::*;
 use self::constants::*;
+pub use self::edge_stage::enrich_web_artifact_dir;
+use self::edge_stage::*;
 use self::export::*;
 use self::merge_records::*;
 use self::name_matching::*;
@@ -230,13 +233,18 @@ pub fn build_pipeline_target(
 
     let adapter = adapter_for(&target.adapter)
         .with_context(|| format!("unsupported adapter {}", target.adapter))?;
-    let artifacts = adapter.build(request)?;
+    let mut artifacts = adapter.build(request)?;
+    // Itinerary-grade edge attributes (class, night, direct, frequency,
+    // operators) are derived after merging so they see every feed's patterns.
+    let (edge_enrichment, _enrichment_stats) =
+        enrich_build_artifacts(manifest_dir, &mut artifacts)?;
     let source_snapshots = artifacts.canonical.meta.source_snapshots.clone();
     export_pipeline_target(ExportPipelineTargetRequest {
         manifest,
         manifest_dir,
         target,
         artifacts: &artifacts,
+        edge_enrichment: &edge_enrichment,
         sources: &sources,
         output_root,
         dataset_version,

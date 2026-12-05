@@ -1111,6 +1111,7 @@ mod tests {
             service_kind: ServiceKind::Rail,
             service_class: ServiceClass::Intercity,
             change_count_estimate: Some(0),
+            itinerary: Default::default(),
             source_confidence: 70,
             provenance: vec!["test:ch-feed".to_string()],
         };
