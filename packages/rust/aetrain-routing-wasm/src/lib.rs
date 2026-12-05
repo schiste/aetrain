@@ -39,12 +39,20 @@ pub struct PlannerEdgeJs {
     pub from: String,
     pub to: String,
     pub minutes: u32,
+    /// Embedded changes (`change_count_estimate`, unknown as 0). Optional so
+    /// older callers that only send `{from, to, minutes}` keep working.
+    #[serde(default)]
+    pub changes: u8,
 }
 
 #[derive(Debug, Serialize)]
 pub struct PlannerRouteResultJs {
     pub time: u32,
     pub path: Vec<String>,
+    pub cost: u32,
+    pub changes: u32,
+    #[serde(rename = "legChanges")]
+    pub leg_changes: Vec<u8>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -94,6 +102,7 @@ impl PlannerGraph {
                 from: e.from,
                 to: e.to,
                 minutes: e.minutes,
+                changes: e.changes,
             })
             .collect();
 
@@ -118,12 +127,22 @@ impl PlannerGraph {
         serde_wasm_bindgen::to_value(self.inner.invalid_edges()).map_err(into_js_error)
     }
 
+    /// Sets the transfer penalty (minutes per change). 0, the default, keeps
+    /// the pure fastest-minutes behaviour.
+    #[wasm_bindgen(js_name = setTransferPenalty)]
+    pub fn set_transfer_penalty(&mut self, penalty_min: u32) {
+        self.inner = self.inner.clone().with_transfer_penalty(penalty_min);
+    }
+
     #[wasm_bindgen(js_name = shortestPath)]
     pub fn shortest_path(&self, from: &str, to: &str) -> Result<JsValue, JsValue> {
         let result = self.inner.shortest_path(from, to);
         let mapped = result.map(|r| PlannerRouteResultJs {
             time: r.time,
             path: r.path,
+            cost: r.cost,
+            changes: r.changes,
+            leg_changes: r.leg_changes,
         });
         serde_wasm_bindgen::to_value(&mapped).map_err(into_js_error)
     }
@@ -148,10 +167,7 @@ impl PlannerGraph {
             serde_wasm_bindgen::from_value(segments_js).map_err(into_js_error)?;
         let inner_segments: Vec<PlannerRouteResult> = segments
             .into_iter()
-            .map(|s| PlannerRouteResult {
-                time: s.time,
-                path: s.path,
-            })
+            .map(|s| PlannerRouteResult::from_minutes(s.time, s.path))
             .collect();
         let suggestions = self.inner.find_interesting_stops(&trip, &inner_segments);
         let js_suggestions: Vec<PlannerSuggestionJs> = suggestions

@@ -49,13 +49,51 @@ pub struct PlannerEdgeInput {
     /// Canonical city id of the other endpoint.
     pub to: String,
     pub minutes: u32,
+    /// Changes embedded in riding this edge (`change_count_estimate`; unknown
+    /// is passed as 0). Only matters when a transfer penalty is configured.
+    pub changes: u8,
+}
+
+impl PlannerEdgeInput {
+    /// An edge with no embedded changes (the pre-penalty shape).
+    pub fn new(from: impl Into<String>, to: impl Into<String>, minutes: u32) -> Self {
+        Self {
+            from: from.into(),
+            to: to.into(),
+            minutes,
+            changes: 0,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlannerRouteResult {
+    /// Travel minutes along the path (the sum of edge minutes, without any
+    /// transfer penalty).
     pub time: u32,
     /// Canonical city ids from origin to destination, inclusive.
     pub path: Vec<String>,
+    /// Optimised cost: `time + transfer_penalty * changes`. Equals `time`
+    /// when the penalty is 0 (the default).
+    pub cost: u32,
+    /// Total changes along the path (sum of `leg_changes`).
+    pub changes: u32,
+    /// Changes embedded in each edge of the path, `path.len() - 1` entries.
+    pub leg_changes: Vec<u8>,
+}
+
+impl PlannerRouteResult {
+    /// A result carrying only minutes and path (no change information).
+    pub fn from_minutes(time: u32, path: Vec<String>) -> Self {
+        let legs = path.len().saturating_sub(1);
+        Self {
+            time,
+            path,
+            cost: time,
+            changes: 0,
+            leg_changes: vec![0; legs],
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -73,6 +111,9 @@ struct PlannerSearchEntry {
     country_normalized: String,
     search_text: String,
 }
+
+/// Predecessor node index, minutes and changes of the edge used to reach a node.
+type Predecessor = (usize, u32, u8);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct HeapItem {
@@ -100,7 +141,10 @@ impl PartialOrd for HeapItem {
 pub struct PlannerGraph {
     cities: Vec<PlannerNode>,
     index_by_id: HashMap<String, usize>,
-    adjacency: Vec<Vec<(usize, u32)>>,
+    /// `(neighbour, minutes, embedded changes)`.
+    adjacency: Vec<Vec<(usize, u32, u8)>>,
+    /// Minutes added to the route cost per change (0 = off).
+    transfer_penalty_min: u32,
     /// Edges dropped at build time (unknown endpoint or self-loop), as
     /// structured `(from, to)` pairs of the ids supplied by the caller.
     invalid_edges: Vec<(String, String)>,
@@ -135,7 +179,7 @@ impl PlannerGraph {
             }
         }
 
-        let mut adjacency: Vec<Vec<(usize, u32)>> = vec![Vec::new(); cities.len()];
+        let mut adjacency: Vec<Vec<(usize, u32, u8)>> = vec![Vec::new(); cities.len()];
         let mut invalid_edges: Vec<(String, String)> = Vec::new();
 
         for edge in edges {
@@ -143,8 +187,8 @@ impl PlannerGraph {
             let to_index = index_by_id.get(&edge.to).copied();
             match (from_index, to_index) {
                 (Some(from_idx), Some(to_idx)) if from_idx != to_idx => {
-                    adjacency[from_idx].push((to_idx, edge.minutes));
-                    adjacency[to_idx].push((from_idx, edge.minutes));
+                    adjacency[from_idx].push((to_idx, edge.minutes, edge.changes));
+                    adjacency[to_idx].push((from_idx, edge.minutes, edge.changes));
                 }
                 _ => invalid_edges.push((edge.from.clone(), edge.to.clone())),
             }
@@ -156,9 +200,22 @@ impl PlannerGraph {
             cities,
             index_by_id,
             adjacency,
+            transfer_penalty_min: 0,
             invalid_edges,
             sorted_search,
         })
+    }
+
+    /// Sets the transfer penalty in minutes per change (default 0 keeps the
+    /// pure fastest-minutes behaviour). Edges carry their change counts, so
+    /// the cost of a route is `minutes + penalty * changes`.
+    pub fn with_transfer_penalty(mut self, penalty_min: u32) -> Self {
+        self.transfer_penalty_min = penalty_min;
+        self
+    }
+
+    pub fn transfer_penalty(&self) -> u32 {
+        self.transfer_penalty_min
     }
 
     pub fn cities(&self) -> &[PlannerNode] {
@@ -178,32 +235,41 @@ impl PlannerGraph {
         let start_index = *self.index_by_id.get(from)?;
         let end_index = *self.index_by_id.get(to)?;
         if start_index == end_index {
-            return Some(PlannerRouteResult {
-                time: 0,
-                path: vec![from.to_string()],
-            });
+            return Some(PlannerRouteResult::from_minutes(0, vec![from.to_string()]));
         }
 
         let (distances, previous) = self.dijkstra(start_index, Some(end_index));
-        let total = distances[end_index]?;
+        let cost = distances[end_index]?;
 
         let mut path_indexes = Vec::<usize>::new();
+        let mut leg_changes = Vec::<u8>::new();
         let mut cursor = end_index;
         loop {
             path_indexes.push(cursor);
             if cursor == start_index {
                 break;
             }
-            cursor = previous[cursor]?;
+            let (prior, _, changes) = previous[cursor]?;
+            leg_changes.push(changes);
+            cursor = prior;
         }
         path_indexes.reverse();
+        leg_changes.reverse();
 
         let path = path_indexes
             .into_iter()
             .map(|index| self.cities[index].id.clone())
             .collect();
+        let changes: u32 = leg_changes.iter().map(|c| u32::from(*c)).sum();
+        let time = cost.saturating_sub(self.transfer_penalty_min.saturating_mul(changes));
 
-        Some(PlannerRouteResult { time: total, path })
+        Some(PlannerRouteResult {
+            time,
+            path,
+            cost,
+            changes,
+            leg_changes,
+        })
     }
 
     pub fn shortest_path_all(&self, from: &str) -> HashMap<String, u32> {
@@ -377,10 +443,11 @@ impl PlannerGraph {
         &self,
         start_index: usize,
         end_index: Option<usize>,
-    ) -> (Vec<Option<u32>>, Vec<Option<usize>>) {
+    ) -> (Vec<Option<u32>>, Vec<Option<Predecessor>>) {
         let n = self.cities.len();
         let mut distances: Vec<Option<u32>> = vec![None; n];
-        let mut previous: Vec<Option<usize>> = vec![None; n];
+        // Predecessor, minutes and changes of the edge used to reach each node.
+        let mut previous: Vec<Option<Predecessor>> = vec![None; n];
         let mut visited = vec![false; n];
         let mut heap = BinaryHeap::<HeapItem>::new();
 
@@ -399,8 +466,12 @@ impl PlannerGraph {
                 break;
             }
 
-            for (next_node, weight) in &self.adjacency[node] {
-                let alt = cost.saturating_add(*weight);
+            for (next_node, minutes, changes) in &self.adjacency[node] {
+                let weight = minutes.saturating_add(
+                    self.transfer_penalty_min
+                        .saturating_mul(u32::from(*changes)),
+                );
+                let alt = cost.saturating_add(weight);
                 let neighbor_distance = distances[*next_node];
                 let should_update = match neighbor_distance {
                     None => true,
@@ -410,7 +481,7 @@ impl PlannerGraph {
                     continue;
                 }
                 distances[*next_node] = Some(alt);
-                previous[*next_node] = Some(node);
+                previous[*next_node] = Some((node, *minutes, *changes));
                 heap.push(HeapItem {
                     cost: alt,
                     node: *next_node,
@@ -497,10 +568,13 @@ mod tests {
     }
 
     fn edge(from: &str, to: &str, minutes: u32) -> PlannerEdgeInput {
+        PlannerEdgeInput::new(from, to, minutes)
+    }
+
+    fn edge_with_changes(from: &str, to: &str, minutes: u32, changes: u8) -> PlannerEdgeInput {
         PlannerEdgeInput {
-            from: from.to_string(),
-            to: to.to_string(),
-            minutes,
+            changes,
+            ..PlannerEdgeInput::new(from, to, minutes)
         }
     }
 
@@ -550,6 +624,79 @@ mod tests {
             .expect("route exists");
         assert_eq!(route.time, 360);
         assert_eq!(route.path, vec!["paris-fr-1", "lyon-fr-1", "milano-it-1"]);
+    }
+
+    /// Paris -> Milano: two fast legs with a change each (100 + 100 min, 2
+    /// changes) versus one slower direct edge (260 min, no change).
+    fn change_trade_off_graph(penalty: u32) -> PlannerGraph {
+        PlannerGraph::new(
+            vec![paris(), lyon(), milano()],
+            &[
+                edge_with_changes("paris-fr-1", "lyon-fr-1", 100, 1),
+                edge_with_changes("lyon-fr-1", "milano-it-1", 100, 1),
+                edge_with_changes("paris-fr-1", "milano-it-1", 260, 0),
+            ],
+        )
+        .expect("valid graph")
+        .with_transfer_penalty(penalty)
+    }
+
+    #[test]
+    fn zero_penalty_ignores_changes_and_matches_minutes_only_behaviour() {
+        let route = change_trade_off_graph(0)
+            .shortest_path("paris-fr-1", "milano-it-1")
+            .expect("route");
+        assert_eq!(route.path, vec!["paris-fr-1", "lyon-fr-1", "milano-it-1"]);
+        assert_eq!(route.time, 200);
+        assert_eq!(route.cost, 200);
+        assert_eq!(route.changes, 2);
+        assert_eq!(route.leg_changes, vec![1, 1]);
+        // Same answer as a graph built without any change information.
+        let legacy = PlannerGraph::new(
+            vec![paris(), lyon(), milano()],
+            &[
+                edge("paris-fr-1", "lyon-fr-1", 100),
+                edge("lyon-fr-1", "milano-it-1", 100),
+                edge("paris-fr-1", "milano-it-1", 260),
+            ],
+        )
+        .unwrap()
+        .shortest_path("paris-fr-1", "milano-it-1")
+        .unwrap();
+        assert_eq!(legacy.path, route.path);
+        assert_eq!(legacy.time, route.time);
+        assert_eq!(legacy.changes, 0);
+    }
+
+    #[test]
+    fn transfer_penalty_trades_minutes_for_fewer_changes() {
+        // 200 + 2*20 = 240 still beats the direct 260.
+        let graph = change_trade_off_graph(20);
+        let route = graph.shortest_path("paris-fr-1", "milano-it-1").unwrap();
+        assert_eq!(route.path.len(), 3);
+        assert_eq!(route.cost, 240);
+        assert_eq!(route.time, 200);
+        // At penalty 40 the direct edge (260) beats 200 + 80 = 280.
+        let graph = change_trade_off_graph(40);
+        let route = graph.shortest_path("paris-fr-1", "milano-it-1").unwrap();
+        assert_eq!(route.path, vec!["paris-fr-1", "milano-it-1"]);
+        assert_eq!(route.time, 260);
+        assert_eq!(route.cost, 260);
+        assert_eq!(route.changes, 0);
+        assert_eq!(route.leg_changes, vec![0]);
+    }
+
+    #[test]
+    fn route_time_stays_pure_minutes_when_penalty_is_active() {
+        let graph = change_trade_off_graph(10);
+        let route = graph.shortest_path("paris-fr-1", "milano-it-1").unwrap();
+        assert_eq!(route.time, 200);
+        assert_eq!(route.cost, 220);
+        assert_eq!(graph.transfer_penalty(), 10);
+        // shortest_path_all reports the optimised cost.
+        let all = graph.shortest_path_all("paris-fr-1");
+        assert_eq!(all["milano-it-1"], 220);
+        assert_eq!(all["lyon-fr-1"], 110);
     }
 
     #[test]
