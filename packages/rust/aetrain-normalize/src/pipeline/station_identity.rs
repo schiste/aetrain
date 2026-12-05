@@ -1,0 +1,1190 @@
+//! Cross-feed station identity.
+//!
+//! Every national feed is clustered into stations on its own, so the same
+//! physical station (Zürich HB in the SBB and DB feeds, Basel SBB in SBB, DB
+//! and SNCF, ...) shows up once per feed under different ids. This module
+//! decides which feed stations are one canonical station, using explicit,
+//! ranked evidence, and emits an id remap table that the aggregate stage
+//! applies centrally (stations, station mappings, city membership, service
+//! pattern stops).
+//!
+//! Evidence ranking (strongest first; a pair is merged on the first rule that
+//! accepts it):
+//!
+//! 1. `uic`: same normalized 7-digit UIC code (see [`extract_uic_candidates`]).
+//! 2. `wikidata_qid`: same Wikidata station QID.
+//! 3. `name_and_distance`: strongly matching names AND distance <= 300 m.
+//! 4. `close_compatible_name`: distance <= 80 m AND compatible names.
+//!
+//! Distance alone never merges. Guards shared by every rule:
+//!
+//! * the two stations must come from disjoint feed sets, so a feed's own
+//!   clustering is never undone and a cluster never holds two distinct
+//!   stations of one feed (this is what keeps "Basel SBB" and "Basel Bad Bf"
+//!   apart even when a chain of weak matches connects them);
+//! * stations with different UIC codes or different QIDs are different
+//!   stations, whatever their names and distance say;
+//! * UIC/QID agreement across more than 3 km is a data error, not a match;
+//! * distance-based matches must be unique in each direction (one candidate
+//!   per other feed); otherwise the pair is recorded as an ambiguity and
+//!   nothing is merged.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use aetrain_domain::{GeoPoint, SourceRef, Station, StationId};
+use serde::{Deserialize, Serialize};
+
+use super::{geo_distance_meters, infer_country_code_from_uic_code, normalize_name};
+
+/// Same-UIC / same-QID pairs further apart than this are data errors.
+pub(super) const STATION_IDENTITY_ID_EVIDENCE_MAX_DISTANCE_METERS: f64 = 3_000.0;
+/// Strongly matching names merge within this distance.
+pub(super) const STATION_IDENTITY_NAME_MAX_DISTANCE_METERS: f64 = 300.0;
+/// Compatible (weaker) names merge only within this distance.
+pub(super) const STATION_IDENTITY_CLOSE_MAX_DISTANCE_METERS: f64 = 80.0;
+
+/// Old station id -> canonical station id. Only non-identity entries are kept.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct StationIdRemap(BTreeMap<StationId, StationId>);
+
+impl StationIdRemap {
+    pub(super) fn resolve(&self, station_id: &StationId) -> StationId {
+        self.0
+            .get(station_id)
+            .cloned()
+            .unwrap_or_else(|| station_id.clone())
+    }
+
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StationIdentityEvidence {
+    /// `same_station_id`, `uic`, `wikidata_qid`, `name_and_distance` or
+    /// `close_compatible_name`.
+    pub kind: String,
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StationIdentityMember {
+    pub station_id: String,
+    pub feeds: Vec<String>,
+    pub display_name: String,
+    pub lat_e5: i32,
+    pub lon_e5: i32,
+    pub source_refs: Vec<SourceRef>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CanonicalStationProvenance {
+    pub canonical_station_id: String,
+    pub display_name: String,
+    pub members: Vec<StationIdentityMember>,
+    pub evidence: Vec<StationIdentityEvidence>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StationIdentityAmbiguity {
+    /// `ambiguous_candidates`, `would_merge_same_feed_stations`,
+    /// `conflicting_uic`, `conflicting_qid`, `uic_check_digit_mismatch`,
+    /// `uic_far_apart` or `qid_far_apart`.
+    pub kind: String,
+    pub station_ids: Vec<String>,
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StationIdentityStats {
+    pub input_station_count: u64,
+    pub unique_station_id_count: u64,
+    pub canonical_station_count: u64,
+    pub merged_cluster_count: u64,
+    pub remapped_station_id_count: u64,
+    pub merged_same_station_id_count: u64,
+    pub merged_by_uic_count: u64,
+    pub merged_by_wikidata_qid_count: u64,
+    pub merged_by_name_and_distance_count: u64,
+    pub merged_by_close_compatible_name_count: u64,
+    pub ambiguity_count: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StationIdentityReport {
+    pub schema_version: u16,
+    pub stats: StationIdentityStats,
+    /// Only clusters that unify more than one distinct feed station.
+    pub canonical_stations: Vec<CanonicalStationProvenance>,
+    pub ambiguities: Vec<StationIdentityAmbiguity>,
+}
+
+pub(super) struct StationIdentityOutcome {
+    pub(super) remap: StationIdRemap,
+    pub(super) report: StationIdentityReport,
+}
+
+/// Normalized UIC reference found in a GTFS id.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct UicKey {
+    /// Country prefix + 5 digit station number.
+    pub(super) body: String,
+    /// The 8-digit form when the source carried the check digit.
+    pub(super) with_check_digit: Option<String>,
+}
+
+/// Extracts UIC references from a raw feed id (`stop_id`, `parent_station`,
+/// `stop_code`, station key).
+///
+/// Handled shapes (all seen as UIC carriers in public feeds):
+///
+/// * bare `8503000` (7 digits, SBB/ÖBB style) and `85030007` (8 digits with
+///   check digit, SNCF/Eurostar style);
+/// * wrapped: `StopArea:OCE87686006`, `StopPoint:OCETGV INOUI-87686006`,
+///   `Parent8503000`, `uic:8503000`;
+/// * platform-qualified: `8503000:0:7`, `8503000P`, `8503000_1` (the platform
+///   part is ignored: only digit runs are inspected);
+/// * zero-padded: `008503000`, `0085030007`.
+///
+/// A digit run counts only when, after stripping zero padding, it has 7 or 8
+/// digits and starts with a UIC country prefix we know. IFOPT ids such as
+/// `de:08111:6115` or `at:49:1234:0:1` carry no UIC and yield nothing.
+pub(super) fn extract_uic_candidates(raw: &str) -> Vec<UicKey> {
+    let mut keys = BTreeSet::new();
+    let mut run = String::new();
+    let mut flush = |run: &mut String| {
+        if run.is_empty() {
+            return;
+        }
+        let mut digits = run.as_str();
+        while digits.starts_with('0') {
+            digits = &digits[1..];
+        }
+        let key = match digits.len() {
+            7 => Some(UicKey {
+                body: digits.to_string(),
+                with_check_digit: None,
+            }),
+            8 => Some(UicKey {
+                body: digits[..7].to_string(),
+                with_check_digit: Some(digits.to_string()),
+            }),
+            _ => None,
+        };
+        if let Some(key) = key
+            && infer_country_code_from_uic_code(&key.body).is_some()
+        {
+            keys.insert(key);
+        }
+        run.clear();
+    };
+    for ch in raw.chars() {
+        if ch.is_ascii_digit() {
+            run.push(ch);
+        } else {
+            flush(&mut run);
+        }
+    }
+    flush(&mut run);
+    keys.into_iter().collect()
+}
+
+fn station_uic_keys(station: &Station) -> Vec<UicKey> {
+    let mut keys = BTreeSet::new();
+    if let Some(uic) = station.uic_code.as_deref() {
+        keys.extend(extract_uic_candidates(uic));
+    }
+    if let Some(suffix) = station.station_id.as_str().strip_prefix("station-uic-") {
+        keys.extend(extract_uic_candidates(suffix));
+    }
+    for source_ref in &station.source_refs {
+        keys.extend(extract_uic_candidates(&source_ref.raw_id));
+    }
+    keys.into_iter().collect()
+}
+
+// --- name matching -------------------------------------------------------
+
+const GENERIC_TOKENS: &[&str] = &[
+    "bahnhof",
+    "bahnhst",
+    "bhf",
+    "bf",
+    "gare",
+    "stazione",
+    "estacion",
+    "estacio",
+    "station",
+    "stn",
+    "stop",
+    "halt",
+    "haltestelle",
+    "railway",
+    "rail",
+    "train",
+    "bahn",
+    "de",
+    "du",
+    "des",
+    "la",
+    "le",
+    "les",
+    "l",
+    "d",
+    "di",
+    "am",
+    "im",
+    "an",
+    "der",
+    "die",
+    "das",
+    "von",
+    "van",
+    "den",
+    "het",
+    "gleis",
+    "platform",
+    "quai",
+    "voie",
+    "track",
+    "perron",
+    "binario",
+    "nr",
+];
+
+const OPERATOR_TOKENS: &[&str] = &[
+    "sbb", "cff", "ffs", "db", "obb", "oebb", "sncf", "sncb", "nmbs", "ns", "fs", "renfe", "sj",
+    "dsb", "vy", "cd", "pkp", "mav", "zssk",
+];
+
+/// Tokens that mark the main station of a place; kept in the core so that
+/// "Zürich HB" and "Zürich Flughafen" stay different.
+const MAIN_STATION_TOKENS: &[&str] = &[
+    "hbf",
+    "hb",
+    "hauptbahnhof",
+    "hauptbf",
+    "centraal",
+    "central",
+    "centrale",
+    "zentral",
+    "zentralbahnhof",
+];
+
+/// Extra tokens allowed on one side of a "strong" name match.
+const DESCRIPTOR_TOKENS: &[&str] = &["main", "city", "ville", "centre", "center"];
+
+fn canonical_token(token: &str) -> Option<String> {
+    let mut token = token.to_string();
+    for (digraph, replacement) in [("ue", "u"), ("ae", "a"), ("oe", "o")] {
+        if token.len() > 3 {
+            token = token.replace(digraph, replacement);
+        }
+    }
+    let token = token.as_str();
+    if OPERATOR_TOKENS.contains(&token) || GENERIC_TOKENS.contains(&token) {
+        return None;
+    }
+    if token.chars().all(|ch| ch.is_ascii_digit()) {
+        return None;
+    }
+    if MAIN_STATION_TOKENS.contains(&token) {
+        return Some("main".to_string());
+    }
+    let mapped = match token {
+        "st" | "sankt" | "sint" | "sainte" | "ste" => "saint",
+        "bruxelles" | "brussel" | "brussels" => "brussels",
+        "midi" | "zuid" | "sud" | "su" | "south" => "south",
+        "nord" | "noord" | "north" => "north",
+        "est" | "ost" | "oost" | "east" => "east",
+        "ouest" | "west" => "west",
+        "antwerpen" | "anvers" | "antwerp" => "antwerp",
+        "geneve" | "geneva" | "genf" | "ginevra" => "geneva",
+        "bale" | "basilea" => "basel",
+        "koln" | "cologne" | "colonia" => "cologne",
+        "wien" | "vienna" | "vienne" => "vienna",
+        "munchen" | "munich" | "monaco" => "munich",
+        "luzern" | "lucerne" | "lucerna" => "lucerne",
+        "liege" | "luik" => "liege",
+        "roma" | "rome" => "rome",
+        "milano" | "milan" => "milan",
+        "torino" | "turin" => "turin",
+        "venezia" | "venice" | "venise" => "venice",
+        "praha" | "prague" | "prag" => "prague",
+        "zurich" | "zuerich" | "zurigo" => "zurich",
+        "lyon" | "lione" => "lyon",
+        "strasbourg" | "strassburg" | "strasburgo" => "strasbourg",
+        "gand" | "gent" | "ghent" => "ghent",
+        "bruges" | "brugge" => "bruges",
+        other => other,
+    };
+    Some(mapped.to_string())
+}
+
+/// Comparable token set of a station name: transliterated, lowercase,
+/// abbreviation-expanded, with operator and generic words removed.
+pub(super) fn station_name_core(name: &str) -> BTreeSet<String> {
+    normalize_name(name)
+        .split_whitespace()
+        .filter_map(canonical_token)
+        .collect()
+}
+
+fn names_strongly_match(left: &BTreeSet<String>, right: &BTreeSet<String>) -> bool {
+    if left.is_empty() || right.is_empty() {
+        return false;
+    }
+    if left == right {
+        return true;
+    }
+    let (small, large) = if left.len() <= right.len() {
+        (left, right)
+    } else {
+        (right, left)
+    };
+    if small.is_subset(large)
+        && large
+            .difference(small)
+            .all(|token| DESCRIPTOR_TOKENS.contains(&token.as_str()) || token == "main")
+    {
+        return true;
+    }
+    let shared = left.intersection(right).count() as f64;
+    let union = left.union(right).count() as f64;
+    shared / union >= 0.67
+}
+
+fn names_compatible(left: &BTreeSet<String>, right: &BTreeSet<String>) -> bool {
+    if left.is_empty() || right.is_empty() {
+        // One side is only a generic word ("Bahnhof", "Gare"): no evidence
+        // against, and the distance bound does the rest.
+        return true;
+    }
+    let (small, large) = if left.len() <= right.len() {
+        (left, right)
+    } else {
+        (right, left)
+    };
+    if small.is_subset(large) {
+        return true;
+    }
+    let shared = left.intersection(right).count() as f64;
+    let union = left.union(right).count() as f64;
+    shared / union >= 0.5
+}
+
+// --- clustering ----------------------------------------------------------
+
+struct Node {
+    station_id: StationId,
+    feeds: BTreeSet<String>,
+    display_name: String,
+    name_cores: Vec<BTreeSet<String>>,
+    location: GeoPoint,
+    uic_keys: Vec<UicKey>,
+    qid: Option<String>,
+    members: Vec<StationIdentityMember>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Rule {
+    Uic,
+    Qid,
+    NameAndDistance,
+    CloseCompatibleName,
+}
+
+impl Rule {
+    fn kind(self) -> &'static str {
+        match self {
+            Rule::Uic => "uic",
+            Rule::Qid => "wikidata_qid",
+            Rule::NameAndDistance => "name_and_distance",
+            Rule::CloseCompatibleName => "close_compatible_name",
+        }
+    }
+}
+
+struct Union {
+    parent: Vec<usize>,
+    feeds: Vec<BTreeSet<String>>,
+}
+
+impl Union {
+    fn find(&mut self, node: usize) -> usize {
+        let mut root = node;
+        while self.parent[root] != root {
+            root = self.parent[root];
+        }
+        let mut current = node;
+        while self.parent[current] != root {
+            let next = self.parent[current];
+            self.parent[current] = root;
+            current = next;
+        }
+        root
+    }
+}
+
+/// Decides cross-feed station identity.
+///
+/// `feed_stations` lists `(feed id, station)` for every station of every
+/// input feed; `external_qids` carries registry-sourced station QIDs by
+/// station id (a QID on the station itself wins).
+pub(super) fn unify_stations(
+    feed_stations: &[(&str, &Station)],
+    external_qids: &BTreeMap<StationId, String>,
+) -> StationIdentityOutcome {
+    let mut stats = StationIdentityStats {
+        input_station_count: feed_stations.len() as u64,
+        ..StationIdentityStats::default()
+    };
+    let mut ambiguities = Vec::<StationIdentityAmbiguity>::new();
+
+    // 1. One node per station id (the aggregate already merges by id).
+    let mut order = BTreeMap::<StationId, usize>::new();
+    let mut nodes = Vec::<Node>::new();
+    for (feed, station) in feed_stations {
+        let index = *order.entry(station.station_id.clone()).or_insert_with(|| {
+            nodes.push(Node {
+                station_id: station.station_id.clone(),
+                feeds: BTreeSet::new(),
+                display_name: station.display_name.clone(),
+                name_cores: Vec::new(),
+                location: station.location,
+                uic_keys: Vec::new(),
+                qid: None,
+                members: Vec::new(),
+            });
+            nodes.len() - 1
+        });
+        let node = &mut nodes[index];
+        node.feeds.insert((*feed).to_string());
+        if station.display_name.len() > node.display_name.len() {
+            node.display_name = station.display_name.clone();
+        }
+        for name in std::iter::once(&station.display_name).chain(station.aliases.iter()) {
+            let core = station_name_core(name);
+            if !core.is_empty() && !node.name_cores.contains(&core) {
+                node.name_cores.push(core);
+            }
+        }
+        for key in station_uic_keys(station) {
+            if !node.uic_keys.contains(&key) {
+                node.uic_keys.push(key);
+            }
+        }
+        if node.qid.is_none() {
+            node.qid = station
+                .wikidata_qid
+                .clone()
+                .or_else(|| external_qids.get(&station.station_id).cloned());
+        }
+        node.members.push(StationIdentityMember {
+            station_id: station.station_id.to_string(),
+            feeds: vec![(*feed).to_string()],
+            display_name: station.display_name.clone(),
+            lat_e5: (station.location.lat() * 1e5).round() as i32,
+            lon_e5: (station.location.lon() * 1e5).round() as i32,
+            source_refs: station.source_refs.clone(),
+        });
+    }
+    stats.unique_station_id_count = nodes.len() as u64;
+    let mut cluster_evidence = BTreeMap::<usize, Vec<StationIdentityEvidence>>::new();
+    let mut union = Union {
+        parent: (0..nodes.len()).collect(),
+        feeds: nodes.iter().map(|node| node.feeds.clone()).collect(),
+    };
+
+    // Same station id from several feeds is exact-id evidence already.
+    for (index, node) in nodes.iter().enumerate() {
+        if node.feeds.len() > 1 {
+            stats.merged_same_station_id_count += 1;
+            cluster_evidence
+                .entry(index)
+                .or_default()
+                .push(StationIdentityEvidence {
+                    kind: "same_station_id".to_string(),
+                    detail: format!(
+                        "{} present in feeds {}",
+                        node.station_id,
+                        node.feeds.iter().cloned().collect::<Vec<_>>().join(", ")
+                    ),
+                });
+        }
+    }
+
+    // 2. Candidate pairs per rule.
+    let mut candidates = Vec::<(Rule, usize, usize, String)>::new();
+
+    let mut by_uic = BTreeMap::<&str, Vec<usize>>::new();
+    let mut by_qid = BTreeMap::<&str, Vec<usize>>::new();
+    for (index, node) in nodes.iter().enumerate() {
+        for key in &node.uic_keys {
+            by_uic.entry(key.body.as_str()).or_default().push(index);
+        }
+        if let Some(qid) = node.qid.as_deref() {
+            by_qid.entry(qid).or_default().push(index);
+        }
+    }
+    for (body, group) in &by_uic {
+        for (offset, &left) in group.iter().enumerate() {
+            for &right in &group[offset + 1..] {
+                candidates.push((Rule::Uic, left, right, format!("uic {body}")));
+            }
+        }
+    }
+    for (qid, group) in &by_qid {
+        for (offset, &left) in group.iter().enumerate() {
+            for &right in &group[offset + 1..] {
+                candidates.push((Rule::Qid, left, right, format!("qid {qid}")));
+            }
+        }
+    }
+
+    // Spatial candidates for the name rules: coarse grid, 3x3 neighbourhood.
+    let cell = |point: GeoPoint| {
+        (
+            (point.lat() / 0.004).floor() as i64,
+            (point.lon() / 0.006).floor() as i64,
+        )
+    };
+    let mut grid = BTreeMap::<(i64, i64), Vec<usize>>::new();
+    for (index, node) in nodes.iter().enumerate() {
+        grid.entry(cell(node.location)).or_default().push(index);
+    }
+    let mut spatial = Vec::<(Rule, usize, usize, String)>::new();
+    for (index, node) in nodes.iter().enumerate() {
+        let (cell_lat, cell_lon) = cell(node.location);
+        for d_lat in -1..=1 {
+            for d_lon in -1..=1 {
+                let Some(neighbours) = grid.get(&(cell_lat + d_lat, cell_lon + d_lon)) else {
+                    continue;
+                };
+                for &other in neighbours {
+                    if other <= index || !nodes[other].feeds.is_disjoint(&node.feeds) {
+                        continue;
+                    }
+                    let distance = geo_distance_meters(node.location, nodes[other].location);
+                    if distance > STATION_IDENTITY_NAME_MAX_DISTANCE_METERS {
+                        continue;
+                    }
+                    let rule = best_name_rule(node, &nodes[other], distance);
+                    if let Some(rule) = rule {
+                        spatial.push((
+                            rule,
+                            index,
+                            other,
+                            format!(
+                                "{:?} ~ {:?} at {} m",
+                                node.display_name,
+                                nodes[other].display_name,
+                                distance.round() as u32
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    // Distance-based matches must be unique per (node, other feed) both ways.
+    let mut partner_count = BTreeMap::<(usize, String), BTreeSet<usize>>::new();
+    for (_, left, right, _) in &spatial {
+        for feed in &nodes[*right].feeds {
+            partner_count
+                .entry((*left, feed.clone()))
+                .or_default()
+                .insert(*right);
+        }
+        for feed in &nodes[*left].feeds {
+            partner_count
+                .entry((*right, feed.clone()))
+                .or_default()
+                .insert(*left);
+        }
+    }
+    let mut ambiguous_nodes = BTreeSet::<usize>::new();
+    for ((node, _), partners) in &partner_count {
+        if partners.len() > 1 {
+            ambiguous_nodes.insert(*node);
+        }
+    }
+    for node in &ambiguous_nodes {
+        let mut involved = BTreeSet::from([*node]);
+        for (_, left, right, _) in &spatial {
+            if left == node {
+                involved.insert(*right);
+            } else if right == node {
+                involved.insert(*left);
+            }
+        }
+        ambiguities.push(StationIdentityAmbiguity {
+            kind: "ambiguous_candidates".to_string(),
+            station_ids: involved
+                .iter()
+                .map(|index| nodes[*index].station_id.to_string())
+                .collect(),
+            detail: format!(
+                "{} has several name+distance candidates in one other feed; not merged",
+                nodes[*node].station_id
+            ),
+        });
+    }
+    for pair in spatial {
+        if ambiguous_nodes.contains(&pair.1) || ambiguous_nodes.contains(&pair.2) {
+            continue;
+        }
+        candidates.push(pair);
+    }
+
+    // 3. Apply in evidence order (stable within a rule).
+    candidates.sort_by(|left, right| {
+        left.0
+            .cmp(&right.0)
+            .then_with(|| left.1.cmp(&right.1))
+            .then_with(|| left.2.cmp(&right.2))
+    });
+    let mut recorded_conflicts = BTreeSet::<(String, usize, usize)>::new();
+    for (rule, left, right, detail) in candidates {
+        let (left_root, right_root) = (union.find(left), union.find(right));
+        if left_root == right_root {
+            continue;
+        }
+        let pair_ids = vec![
+            nodes[left].station_id.to_string(),
+            nodes[right].station_id.to_string(),
+        ];
+        let mut record = |kind: &str, detail: String| {
+            if recorded_conflicts.insert((kind.to_string(), left, right)) {
+                ambiguities.push(StationIdentityAmbiguity {
+                    kind: kind.to_string(),
+                    station_ids: pair_ids.clone(),
+                    detail,
+                });
+            }
+        };
+        let distance = geo_distance_meters(nodes[left].location, nodes[right].location);
+        if matches!(rule, Rule::Uic | Rule::Qid)
+            && distance > STATION_IDENTITY_ID_EVIDENCE_MAX_DISTANCE_METERS
+        {
+            record(
+                if rule == Rule::Uic {
+                    "uic_far_apart"
+                } else {
+                    "qid_far_apart"
+                },
+                format!("{detail}: stations are {} m apart", distance.round() as u32),
+            );
+            continue;
+        }
+        if rule != Rule::Uic && conflicting_uic(&nodes[left], &nodes[right]) {
+            record(
+                "conflicting_uic",
+                format!("{detail}: stations carry different UIC codes"),
+            );
+            continue;
+        }
+        if rule == Rule::Uic && uic_check_digit_mismatch(&nodes[left], &nodes[right]) {
+            record(
+                "uic_check_digit_mismatch",
+                format!("{detail}: 8-digit forms disagree on the check digit"),
+            );
+            continue;
+        }
+        if rule != Rule::Qid && conflicting_qid(&nodes[left], &nodes[right]) {
+            record(
+                "conflicting_qid",
+                format!("{detail}: stations carry different Wikidata QIDs"),
+            );
+            continue;
+        }
+        if !union.feeds[left_root].is_disjoint(&union.feeds[right_root]) {
+            record(
+                "would_merge_same_feed_stations",
+                format!("{detail}: merge would put two stations of one feed together"),
+            );
+            continue;
+        }
+        let (keep, drop) = if left_root < right_root {
+            (left_root, right_root)
+        } else {
+            (right_root, left_root)
+        };
+        union.parent[drop] = keep;
+        let dropped_feeds = std::mem::take(&mut union.feeds[drop]);
+        union.feeds[keep].extend(dropped_feeds);
+        let mut moved = cluster_evidence.remove(&drop).unwrap_or_default();
+        let entry = cluster_evidence.entry(keep).or_default();
+        entry.append(&mut moved);
+        entry.push(StationIdentityEvidence {
+            kind: rule.kind().to_string(),
+            detail,
+        });
+        match rule {
+            Rule::Uic => stats.merged_by_uic_count += 1,
+            Rule::Qid => stats.merged_by_wikidata_qid_count += 1,
+            Rule::NameAndDistance => stats.merged_by_name_and_distance_count += 1,
+            Rule::CloseCompatibleName => stats.merged_by_close_compatible_name_count += 1,
+        }
+    }
+
+    // 4. Canonical ids and the report.
+    let mut clusters = BTreeMap::<usize, Vec<usize>>::new();
+    for index in 0..nodes.len() {
+        let root = union.find(index);
+        clusters.entry(root).or_default().push(index);
+    }
+    let mut remap = BTreeMap::<StationId, StationId>::new();
+    let mut canonical_stations = Vec::new();
+    for (root, members) in &clusters {
+        let canonical = members
+            .iter()
+            .copied()
+            .max_by(|left, right| {
+                canonical_rank(&nodes[*left]).cmp(&canonical_rank(&nodes[*right]))
+            })
+            // Every cluster has at least one node.
+            .expect("cluster is not empty");
+        let canonical_id = nodes[canonical].station_id.clone();
+        for member in members {
+            if *member != canonical {
+                remap.insert(nodes[*member].station_id.clone(), canonical_id.clone());
+            }
+        }
+        let evidence = cluster_evidence.remove(root).unwrap_or_default();
+        if members.len() > 1 || !evidence.is_empty() {
+            let mut provenance_members = members
+                .iter()
+                .flat_map(|index| {
+                    let node = &nodes[*index];
+                    let feeds = node.feeds.iter().cloned().collect::<Vec<_>>();
+                    node.members.iter().map(move |member| {
+                        let mut member = member.clone();
+                        member.feeds = feeds.clone();
+                        member
+                    })
+                })
+                .collect::<Vec<_>>();
+            provenance_members.sort_by(|left, right| left.station_id.cmp(&right.station_id));
+            provenance_members.dedup_by(|left, right| left.station_id == right.station_id);
+            canonical_stations.push(CanonicalStationProvenance {
+                canonical_station_id: canonical_id.to_string(),
+                display_name: nodes[canonical].display_name.clone(),
+                members: provenance_members,
+                evidence,
+            });
+        }
+    }
+    stats.canonical_station_count = clusters.len() as u64;
+    stats.merged_cluster_count = clusters.values().filter(|c| c.len() > 1).count() as u64;
+    stats.remapped_station_id_count = remap.len() as u64;
+    stats.ambiguity_count = ambiguities.len() as u64;
+    ambiguities.sort_by(|left, right| {
+        left.kind
+            .cmp(&right.kind)
+            .then_with(|| left.station_ids.cmp(&right.station_ids))
+    });
+    canonical_stations
+        .sort_by(|left, right| left.canonical_station_id.cmp(&right.canonical_station_id));
+
+    StationIdentityOutcome {
+        remap: StationIdRemap(remap),
+        report: StationIdentityReport {
+            schema_version: 1,
+            stats,
+            canonical_stations,
+            ambiguities,
+        },
+    }
+}
+
+fn best_name_rule(left: &Node, right: &Node, distance: f64) -> Option<Rule> {
+    let mut best = None::<Rule>;
+    for left_core in &left.name_cores {
+        for right_core in &right.name_cores {
+            if names_strongly_match(left_core, right_core)
+                && distance <= STATION_IDENTITY_NAME_MAX_DISTANCE_METERS
+            {
+                return Some(Rule::NameAndDistance);
+            }
+            if distance <= STATION_IDENTITY_CLOSE_MAX_DISTANCE_METERS
+                && names_compatible(left_core, right_core)
+            {
+                best = Some(Rule::CloseCompatibleName);
+            }
+        }
+    }
+    if best.is_none()
+        && distance <= STATION_IDENTITY_CLOSE_MAX_DISTANCE_METERS
+        && (left.name_cores.is_empty() || right.name_cores.is_empty())
+    {
+        best = Some(Rule::CloseCompatibleName);
+    }
+    best
+}
+
+fn conflicting_uic(left: &Node, right: &Node) -> bool {
+    !left.uic_keys.is_empty()
+        && !right.uic_keys.is_empty()
+        && !left
+            .uic_keys
+            .iter()
+            .any(|key| right.uic_keys.iter().any(|other| other.body == key.body))
+}
+
+fn uic_check_digit_mismatch(left: &Node, right: &Node) -> bool {
+    left.uic_keys.iter().any(|key| {
+        right.uic_keys.iter().any(|other| {
+            key.body == other.body
+                && matches!(
+                    (&key.with_check_digit, &other.with_check_digit),
+                    (Some(a), Some(b)) if a != b
+                )
+        })
+    })
+}
+
+fn conflicting_qid(left: &Node, right: &Node) -> bool {
+    matches!((&left.qid, &right.qid), (Some(a), Some(b)) if a != b)
+}
+
+fn canonical_rank(node: &Node) -> (bool, bool, usize, std::cmp::Reverse<String>) {
+    (
+        node.station_id.as_str().starts_with("station-uic-"),
+        node.qid.is_some(),
+        node.members.len(),
+        std::cmp::Reverse(node.station_id.to_string()),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aetrain_domain::{StationKind, StationScope};
+
+    fn station(id: &str, name: &str, lat: f64, lon: f64, raw: &str) -> Station {
+        Station {
+            station_id: StationId::new(id).expect("station id"),
+            city_id: aetrain_domain::CityId::new("x-ch").expect("city id"),
+            display_name: name.to_string(),
+            location: GeoPoint::new(lat, lon).expect("point"),
+            rail_anchor_location: None,
+            station_kind: StationKind::MainlineRail,
+            station_scope: StationScope::CustomerStation,
+            station_complex_id: None,
+            wikidata_qid: None,
+            uic_code: None,
+            aliases: Vec::new(),
+            operators: Vec::new(),
+            networks: Vec::new(),
+            prominence: None,
+            source_refs: vec![SourceRef {
+                source_id: "feed".to_string(),
+                raw_id: raw.to_string(),
+            }],
+        }
+    }
+
+    fn run(stations: &[(&str, Station)]) -> StationIdentityOutcome {
+        let refs = stations
+            .iter()
+            .map(|(feed, station)| (*feed, station))
+            .collect::<Vec<_>>();
+        unify_stations(&refs, &BTreeMap::new())
+    }
+
+    fn sid(id: &str) -> StationId {
+        StationId::new(id).expect("station id")
+    }
+
+    #[test]
+    fn uic_extraction_handles_feed_conventions() {
+        let body = |raw: &str| {
+            extract_uic_candidates(raw)
+                .into_iter()
+                .map(|key| key.body)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(body("8503000"), ["8503000"]);
+        assert_eq!(body("8503000:0:7"), ["8503000"]);
+        assert_eq!(body("Parent8503000"), ["8503000"]);
+        assert_eq!(body("StopArea:OCE87686006"), ["8768600"]);
+        assert_eq!(body("StopPoint:OCETGV INOUI-87686006"), ["8768600"]);
+        assert_eq!(body("008503000"), ["8503000"]);
+        assert_eq!(body("de:08111:6115"), Vec::<String>::new());
+        assert_eq!(body("at:49:1234:0:1"), Vec::<String>::new());
+        // Unknown country prefix is not a UIC.
+        assert_eq!(body("2354791"), Vec::<String>::new());
+        let with_check = extract_uic_candidates("85030007");
+        assert_eq!(with_check[0].with_check_digit.as_deref(), Some("85030007"));
+    }
+
+    #[test]
+    fn name_core_applies_abbreviation_and_transliteration_rules() {
+        assert_eq!(
+            station_name_core("Zürich HB"),
+            station_name_core("Zuerich Hauptbahnhof")
+        );
+        assert_eq!(
+            station_name_core("St. Gallen"),
+            station_name_core("Sankt Gallen Bahnhof")
+        );
+        assert_eq!(
+            station_name_core("Gare de Saint-Louis"),
+            station_name_core("St Louis")
+        );
+        assert_eq!(
+            station_name_core("Basel SBB"),
+            station_name_core("Bâle CFF")
+        );
+        assert_ne!(
+            station_name_core("Zürich HB"),
+            station_name_core("Zürich Flughafen")
+        );
+    }
+
+    #[test]
+    fn same_station_merges_through_uic_across_id_shapes() {
+        let outcome = run(&[
+            (
+                "sbb",
+                station("station-sbb-1", "Zürich HB", 47.3779, 8.5403, "8503000:0:7"),
+            ),
+            (
+                "db",
+                station(
+                    "station-db-9",
+                    "Zuerich Hauptbahnhof",
+                    47.3781,
+                    8.5400,
+                    "StopArea:85030007",
+                ),
+            ),
+        ]);
+        assert_eq!(outcome.report.stats.merged_by_uic_count, 1);
+        assert_eq!(outcome.remap.len(), 1);
+        let provenance = &outcome.report.canonical_stations[0];
+        assert_eq!(provenance.members.len(), 2);
+        assert_eq!(provenance.evidence[0].kind, "uic");
+    }
+
+    #[test]
+    fn same_station_merges_through_wikidata_qid() {
+        let mut left = station("station-a-1", "Innsbruck Hbf", 47.2632, 11.4009, "a:1");
+        left.wikidata_qid = Some("Q690316".to_string());
+        let mut right = station("station-b-1", "Innsbruck Central", 47.2634, 11.4012, "b:1");
+        right.wikidata_qid = Some("Q690316".to_string());
+        let outcome = run(&[("oebb", left), ("db", right)]);
+        assert_eq!(outcome.report.stats.merged_by_wikidata_qid_count, 1);
+        assert_eq!(outcome.remap.len(), 1);
+    }
+
+    #[test]
+    fn registry_qids_by_station_id_count_as_evidence() {
+        let left = station("station-a-1", "Strasbourg", 48.5851, 7.7340, "a:1");
+        let right = station("station-b-1", "Strassburg Hbf", 48.5853, 7.7343, "b:1");
+        let qids = BTreeMap::from([
+            (sid("station-a-1"), "Q1234".to_string()),
+            (sid("station-b-1"), "Q1234".to_string()),
+        ]);
+        let outcome = unify_stations(&[("sncf", &left), ("db", &right)], &qids);
+        assert_eq!(outcome.report.stats.merged_by_wikidata_qid_count, 1);
+    }
+
+    #[test]
+    fn name_and_distance_with_abbreviations_merges_within_300_m() {
+        let outcome = run(&[
+            (
+                "sbb",
+                station("station-sbb-1", "Basel SBB", 47.5476, 7.5896, "sbb:1"),
+            ),
+            (
+                "db",
+                // ~180 m away, differently abbreviated.
+                station("station-db-1", "Basel Hbf", 47.5487, 7.5885, "db:1"),
+            ),
+        ]);
+        assert_eq!(outcome.report.stats.merged_by_name_and_distance_count, 1);
+    }
+
+    #[test]
+    fn near_but_different_station_two_km_away_is_not_merged() {
+        let outcome = run(&[
+            (
+                "sbb",
+                station("station-sbb-1", "Basel SBB", 47.5476, 7.5896, "sbb:1"),
+            ),
+            (
+                "db",
+                station("station-db-1", "Basel Bad Bf", 47.5675, 7.6064, "db:1"),
+            ),
+        ]);
+        assert!(outcome.remap.is_empty());
+        assert_eq!(outcome.report.stats.merged_cluster_count, 0);
+    }
+
+    #[test]
+    fn close_stations_with_incompatible_names_are_not_merged() {
+        // ~60 m apart, unrelated names.
+        let outcome = run(&[
+            (
+                "a",
+                station("station-a-1", "Luzern", 47.0502, 8.3093, "a:1"),
+            ),
+            (
+                "b",
+                station("station-b-1", "Seeburg Kirche", 47.0507, 8.3098, "b:1"),
+            ),
+        ]);
+        assert!(outcome.remap.is_empty());
+    }
+
+    #[test]
+    fn close_stations_with_compatible_names_merge_within_80_m() {
+        // ~60 m apart; "Luzern Bahnhofplatz" only partially matches.
+        let outcome = run(&[
+            (
+                "a",
+                station("station-a-1", "Luzern", 47.0502, 8.3093, "a:1"),
+            ),
+            (
+                "b",
+                station("station-b-1", "Luzern Bahnhofplatz", 47.0507, 8.3098, "b:1"),
+            ),
+        ]);
+        assert_eq!(
+            outcome.report.stats.merged_by_close_compatible_name_count,
+            1
+        );
+    }
+
+    #[test]
+    fn conflicting_uic_codes_block_name_and_distance_merges() {
+        let outcome = run(&[
+            (
+                "a",
+                station(
+                    "station-uic-8500010",
+                    "Basel SBB",
+                    47.5476,
+                    7.5896,
+                    "8500010",
+                ),
+            ),
+            (
+                "b",
+                station(
+                    "station-uic-8500090",
+                    "Basel SBB",
+                    47.5477,
+                    7.5897,
+                    "8500090",
+                ),
+            ),
+        ]);
+        assert!(outcome.remap.is_empty());
+        assert!(
+            outcome
+                .report
+                .ambiguities
+                .iter()
+                .any(|ambiguity| ambiguity.kind == "conflicting_uic")
+        );
+    }
+
+    #[test]
+    fn ambiguous_distance_candidates_are_recorded_not_guessed() {
+        let outcome = run(&[
+            ("a", station("station-a-1", "Bern", 46.9489, 7.4391, "a:1")),
+            ("b", station("station-b-1", "Bern", 46.9490, 7.4392, "b:1")),
+            ("b", station("station-b-2", "Bern", 46.9491, 7.4390, "b:2")),
+        ]);
+        assert!(outcome.remap.is_empty());
+        assert!(
+            outcome
+                .report
+                .ambiguities
+                .iter()
+                .any(|ambiguity| ambiguity.kind == "ambiguous_candidates")
+        );
+    }
+
+    #[test]
+    fn feed_distinct_stations_are_never_chained_together() {
+        // Feed b has two distinct stations that both share a UIC family with
+        // feed a's station through different keys; merging both would put two
+        // stations of feed b in one cluster.
+        let mut a = station("station-a-1", "Genève", 46.2102, 6.1424, "a:1");
+        a.uic_code = Some("8501008".to_string());
+        let mut b1 = station("station-b-1", "Genève", 46.2103, 6.1425, "8501008");
+        b1.uic_code = Some("8501008".to_string());
+        let mut b2 = station(
+            "station-b-2",
+            "Genève Cornavin",
+            46.2104,
+            6.1426,
+            "8501008:0:1",
+        );
+        b2.uic_code = Some("8501008".to_string());
+        let outcome = run(&[("a", a), ("b", b1), ("b", b2)]);
+        assert!(
+            outcome
+                .report
+                .ambiguities
+                .iter()
+                .any(|ambiguity| ambiguity.kind == "would_merge_same_feed_stations")
+        );
+        assert_eq!(outcome.remap.len(), 1);
+    }
+
+    #[test]
+    fn same_uic_far_apart_is_a_data_error() {
+        let mut a = station("station-a-1", "Foo", 47.0, 8.0, "a:1");
+        a.uic_code = Some("8503000".to_string());
+        let mut b = station("station-b-1", "Foo", 47.5, 8.0, "b:1");
+        b.uic_code = Some("8503000".to_string());
+        let outcome = run(&[("a", a), ("b", b)]);
+        assert!(outcome.remap.is_empty());
+        assert!(
+            outcome
+                .report
+                .ambiguities
+                .iter()
+                .any(|ambiguity| ambiguity.kind == "uic_far_apart")
+        );
+    }
+
+    #[test]
+    fn identical_station_ids_across_feeds_count_as_exact_id_evidence() {
+        let a = station(
+            "station-uic-8503000",
+            "Zürich HB",
+            47.3779,
+            8.5403,
+            "8503000",
+        );
+        let b = station(
+            "station-uic-8503000",
+            "Zürich HB",
+            47.3779,
+            8.5403,
+            "8503000",
+        );
+        let outcome = run(&[("sbb", a), ("db", b)]);
+        assert!(outcome.remap.is_empty());
+        assert_eq!(outcome.report.stats.merged_same_station_id_count, 1);
+        assert_eq!(outcome.report.canonical_stations.len(), 1);
+        assert_eq!(
+            outcome.report.canonical_stations[0].evidence[0].kind,
+            "same_station_id"
+        );
+    }
+}

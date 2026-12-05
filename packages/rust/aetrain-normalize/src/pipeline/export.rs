@@ -139,6 +139,8 @@ pub(super) fn export_pipeline_target(
         quarantined_promoted_attachment_gap_cities: &artifacts
             .quarantined_promoted_attachment_gap_cities,
         counters: &artifacts.counters,
+        cross_border_gate_mode: target.cross_border_corridor_gate,
+        expected_cross_border_corridors: &target.expected_cross_border_corridors,
         duplicate_count: artifacts.duplicates.candidates.len(),
         authority_registry: authority_registry.as_ref(),
         registry_source_coverage,
@@ -217,6 +219,13 @@ pub(super) fn export_pipeline_target(
         &quality_dir.join("city-data-report.json"),
         &quality_report.city_data_report,
     )?;
+    write_json(
+        &quality_dir.join("cross-border-connectivity.json"),
+        &quality_report.cross_border_connectivity,
+    )?;
+    if let Some(station_identity) = &artifacts.station_identity {
+        write_json(&quality_dir.join("station-identity.json"), station_identity)?;
+    }
     write_json(
         &quality_dir.join("registry-match-report.json"),
         &quality_report.registry_match_report,

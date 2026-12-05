@@ -614,6 +614,8 @@ mod tests {
             registry_source_manifest_path: None,
             complete_registry_country_codes: Vec::new(),
             geometry_authority_registry_path: None,
+            cross_border_corridor_gate: Default::default(),
+            expected_cross_border_corridors: Vec::new(),
             notes: None,
         };
         let mut aggregate = target("all", "unused");

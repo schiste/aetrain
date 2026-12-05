@@ -85,12 +85,14 @@ pub(super) fn merge_rejected_city_candidates(
 pub(super) fn merge_service_patterns(
     inputs: &[AggregateTargetInput],
     city_id_remap: &BTreeMap<aetrain_domain::CityId, aetrain_domain::CityId>,
+    station_id_remap: &StationIdRemap,
 ) -> ServicePatternArtifact {
     let mut patterns = Vec::new();
     for input in inputs {
         for pattern in &input.services.patterns {
             let mut pattern = pattern.clone();
             remap_service_pattern_city_ids(&mut pattern, city_id_remap);
+            remap_service_pattern_station_ids(&mut pattern, station_id_remap);
             patterns.push(pattern);
         }
     }
@@ -113,6 +115,18 @@ pub(super) fn remap_service_pattern_city_ids(
     for stop in &mut pattern.stops {
         if let Some(city_id) = stop.city_id.clone() {
             stop.city_id = Some(resolve_remapped_city_id(&city_id, city_id_remap));
+        }
+    }
+}
+
+/// Rewrites every stop's station reference to its canonical station.
+pub(super) fn remap_service_pattern_station_ids(
+    pattern: &mut ServicePatternRecord,
+    station_id_remap: &StationIdRemap,
+) {
+    for stop in &mut pattern.stops {
+        if let Some(station_id) = stop.station_id.clone() {
+            stop.station_id = Some(station_id_remap.resolve(&station_id));
         }
     }
 }
@@ -510,6 +524,16 @@ pub(super) fn infer_country_code_from_uic_code(uic_code: &str) -> Option<&'stati
         "73" => Some("GR"),
         "74" => Some("SE"),
         "76" => Some("NO"),
+        "10" => Some("FI"),
+        "51" => Some("PL"),
+        "52" => Some("BG"),
+        "53" => Some("RO"),
+        "54" => Some("CZ"),
+        "55" => Some("HU"),
+        "56" => Some("SK"),
+        "70" => Some("GB"),
+        "78" => Some("HR"),
+        "94" => Some("PT"),
         "79" => Some("SI"),
         "80" => Some("DE"),
         "81" => Some("AT"),
@@ -544,6 +568,7 @@ pub(super) fn rebuild_alias_records(
 pub(super) fn merge_stations(
     inputs: &[AggregateTargetInput],
     city_id_remap: &BTreeMap<aetrain_domain::CityId, aetrain_domain::CityId>,
+    station_id_remap: &StationIdRemap,
     aggregate_source_id: &str,
 ) -> Result<Vec<aetrain_domain::Station>> {
     let mut merged = BTreeMap::<aetrain_domain::StationId, aetrain_domain::Station>::new();
@@ -555,6 +580,7 @@ pub(super) fn merge_stations(
                 .get(&station.city_id)
                 .cloned()
                 .unwrap_or_else(|| station.city_id.clone());
+            station.station_id = station_id_remap.resolve(&station.station_id);
             merged
                 .entry(station.station_id.clone())
                 .and_modify(|existing| {
@@ -569,6 +595,9 @@ pub(super) fn merge_stations(
                         return;
                     }
 
+                    if station.display_name != existing.display_name {
+                        merge_strings(&mut existing.aliases, &[station.display_name.clone()]);
+                    }
                     if station.display_name.len() > existing.display_name.len() {
                         existing.display_name = station.display_name.clone();
                     }
@@ -769,6 +798,7 @@ pub(super) fn merge_edge_geometries(
 pub(super) fn merge_station_mappings(
     inputs: &[AggregateTargetInput],
     city_id_remap: &BTreeMap<aetrain_domain::CityId, aetrain_domain::CityId>,
+    station_id_remap: &StationIdRemap,
 ) -> StationMappingReport {
     let mut records = BTreeMap::<String, crate::StationMappingRecord>::new();
     for input in inputs {
@@ -779,6 +809,7 @@ pub(super) fn merge_station_mappings(
                     .get(&record.city_id)
                     .cloned()
                     .unwrap_or_else(|| record.city_id.clone());
+                record.station_id = station_id_remap.resolve(&record.station_id);
                 records
                     .entry(record.station_id.as_str().to_string())
                     .or_insert(record);
@@ -878,15 +909,39 @@ pub(super) fn should_merge_city_records(
         <= AGGREGATE_CITY_MERGE_DISTANCE_METERS as f64
 }
 
+/// Picks the surviving city of a duplicate group. A city whose country agrees
+/// with the country polygon at its own coordinate always beats one that does
+/// not (the foreign feed's "ghost" view of the same place); ties fall back to
+/// [`canonical_city_rank`].
 pub(super) fn choose_canonical_city<'a>(
     cities: impl Iterator<Item = &'a aetrain_domain::City>,
 ) -> &'a aetrain_domain::City {
+    let index = crate::CountryIndex::embedded();
     cities
-        .max_by(|left, right| canonical_city_rank(left).cmp(&canonical_city_rank(right)))
+        .map(|city| (city_country_matches_geometry(index, city), city))
+        .max_by(|left, right| {
+            left.0
+                .cmp(&right.0)
+                .then_with(|| canonical_city_rank(left.1).cmp(&canonical_city_rank(right.1)))
+        })
+        .map(|(_, city)| city)
         // Callers only pass connected components with at least two members
         // (`component.len() < 2` is skipped before this call), so the iterator
         // is never empty.
         .expect("city merge component should not be empty")
+}
+
+pub(super) fn city_country_matches_geometry(
+    index: &crate::CountryIndex,
+    city: &aetrain_domain::City,
+) -> bool {
+    index
+        .resolve(
+            city.location.lat(),
+            city.location.lon(),
+            crate::DEFAULT_NEAREST_TOLERANCE_M,
+        )
+        .is_some_and(|found| found.country_code == city.country_code)
 }
 
 pub(super) fn canonical_city_rank(

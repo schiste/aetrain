@@ -206,6 +206,29 @@ pub(super) fn build_aggregate_bundle(
         merged_cities.route_like_demotion_stats.ambiguous_count,
     );
     let registry_overlay = load_registry_overlay_bundle(request.manifest_dir, request.target)?;
+    let external_station_qids = registry_overlay
+        .as_ref()
+        .map(|overlay| {
+            overlay
+                .stations
+                .iter()
+                .filter_map(|station| {
+                    station
+                        .wikidata_qid
+                        .clone()
+                        .map(|qid| (station.station_id.clone(), qid))
+                })
+                .collect::<BTreeMap<_, _>>()
+        })
+        .unwrap_or_default();
+    let cross_feed_identity = apply_cross_feed_identity(
+        &dependency_inputs,
+        &mut merged_cities,
+        &external_station_qids,
+        request.target.id.as_str(),
+    );
+    insert_cross_feed_identity_counters(&mut counters, &cross_feed_identity);
+    let station_id_remap = &cross_feed_identity.station_remap;
     if let Some(overlay) = registry_overlay.as_ref() {
         let overlay_stats = apply_registry_city_authority(
             &mut merged_cities.cities,
@@ -245,8 +268,11 @@ pub(super) fn build_aggregate_bundle(
     );
     insert_country_authority_counters(&mut counters, &country_authority_stats);
     merged_cities.aliases = rebuild_alias_records(&merged_cities.cities);
-    let pre_cleanup_station_mappings =
-        merge_station_mappings(&dependency_inputs, &merged_cities.city_id_remap);
+    let pre_cleanup_station_mappings = merge_station_mappings(
+        &dependency_inputs,
+        &merged_cities.city_id_remap,
+        station_id_remap,
+    );
     cleanup_station_like_and_zz_residual_cities(
         &mut merged_cities.cities,
         &mut merged_cities.city_id_remap,
@@ -276,8 +302,11 @@ pub(super) fn build_aggregate_bundle(
             .filter(|city| route_like_candidate_record(city).is_some())
             .count() as u64,
     );
-    let pre_merge_station_mappings =
-        merge_station_mappings(&dependency_inputs, &merged_cities.city_id_remap);
+    let pre_merge_station_mappings = merge_station_mappings(
+        &dependency_inputs,
+        &merged_cities.city_id_remap,
+        station_id_remap,
+    );
     let plain_name_fallback_gap_registry_candidates =
         promote_plain_name_fallback_gap_registry_cities(
             &mut merged_cities.cities,
@@ -304,6 +333,7 @@ pub(super) fn build_aggregate_bundle(
     let mut stations = merge_stations(
         &dependency_inputs,
         &merged_cities.city_id_remap,
+        station_id_remap,
         request.target.id.as_str(),
     )?;
     if let Some(overlay) = registry_overlay.as_ref() {
@@ -419,8 +449,11 @@ pub(super) fn build_aggregate_bundle(
         invalid_gtfs_shape_geometry_rejected_count,
     );
     insert_route_geometry_coverage_counters(&mut counters, &edge_geometries);
-    let mut station_mappings =
-        merge_station_mappings(&dependency_inputs, &merged_cities.city_id_remap);
+    let mut station_mappings = merge_station_mappings(
+        &dependency_inputs,
+        &merged_cities.city_id_remap,
+        station_id_remap,
+    );
     let quarantined_fallback_gap_cities = quarantine_unresolved_fallback_gap_pseudo_cities(
         AggregateDatasetMut {
             cities: &mut merged_cities.cities,
@@ -500,7 +533,11 @@ pub(super) fn build_aggregate_bundle(
             customer_facing_scope_stats.kept_edge_count
         ));
     }
-    let mut services = merge_service_patterns(&dependency_inputs, &merged_cities.city_id_remap);
+    let mut services = merge_service_patterns(
+        &dependency_inputs,
+        &merged_cities.city_id_remap,
+        station_id_remap,
+    );
     filter_service_patterns_to_cities(&mut services, &merged_cities.cities);
     counters.insert(
         "service_pattern_count".to_string(),
@@ -536,6 +573,7 @@ pub(super) fn build_aggregate_bundle(
         &merged_cities.cities,
         &merged_cities.city_id_remap,
         &country_authority_stats.id_changes,
+        &cross_feed_identity.city_merges,
         previous_cities.as_deref(),
     );
     insert_city_redirect_counters(
@@ -597,6 +635,7 @@ pub(super) fn build_aggregate_bundle(
         notes,
         source_artifacts,
         city_id_redirects: Some(city_id_redirects),
+        station_identity: Some(cross_feed_identity.station_report),
     })
 }
 

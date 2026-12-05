@@ -48,12 +48,16 @@ mod authority_gaps;
 mod candidates;
 mod chunked_export;
 mod city_enrichment;
+mod city_identity;
 mod city_rail;
 mod city_redirects;
 mod cleanup;
 mod close_nodes;
 mod constants;
 mod country_authority;
+mod cross_border;
+#[cfg(test)]
+mod cross_feed_tests;
 mod export;
 mod layout_export;
 mod merge_records;
@@ -65,6 +69,7 @@ mod report_types;
 mod route_geometry;
 mod runtime_places;
 mod service_graph;
+mod station_identity;
 #[cfg(test)]
 mod test_support;
 mod util;
@@ -82,12 +87,14 @@ use self::authority_gaps::*;
 use self::candidates::*;
 use self::chunked_export::*;
 use self::city_enrichment::*;
+use self::city_identity::*;
 use self::city_rail::*;
 use self::city_redirects::*;
 use self::cleanup::*;
 use self::close_nodes::*;
 use self::constants::*;
 use self::country_authority::*;
+use self::cross_border::*;
 use self::export::*;
 pub use self::layout_export::{
     DatasetLayoutSummary, LayoutOptions, build_dataset_layout, build_dataset_layout_with,
@@ -101,6 +108,8 @@ pub use self::report_types::*;
 use self::route_geometry::*;
 use self::runtime_places::*;
 use self::service_graph::*;
+pub use self::station_identity::StationIdentityReport;
+use self::station_identity::{StationIdRemap, StationIdentityOutcome, unify_stations};
 use self::util::*;
 use self::web_export::*;
 
@@ -200,6 +209,9 @@ pub struct AdapterBuildArtifacts {
     /// compute redirects (only aggregate targets do).
     #[serde(default)]
     pub city_id_redirects: Option<BTreeMap<String, String>>,
+    /// Cross-feed station identity decisions (aggregate targets only).
+    #[serde(default)]
+    pub station_identity: Option<StationIdentityReport>,
 }
 
 #[allow(clippy::too_many_arguments)] // Public API consumed by aetrain-pipeline.

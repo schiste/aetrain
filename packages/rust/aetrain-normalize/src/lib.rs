@@ -26,19 +26,19 @@ pub use fetch::{
     verify_against_lock, verify_cached_sources,
 };
 pub use manifest::{
-    CorridorGeometryAuthorityDefinition, CountryGeometryAuthorityDefinition, DirectoryListingStep,
-    GeometryAuthorityLoader, GeometryAuthorityRegistry, GeometryAuthorityRoutePolicyAction,
-    GeometryAuthorityRoutePolicyDefinition, GeometryAuthoritySourceDefinition,
-    GeometryAuthorityStatus, IssueSeverity, ManualCityOverride, ManualOverrideRegistry,
-    NormalizationIssue, SourceConverter, SourceDefinition, SourceKind, SourceManifest,
-    SourceResolver, TargetDefinition,
+    CorridorGeometryAuthorityDefinition, CountryGeometryAuthorityDefinition, CrossBorderGateMode,
+    DirectoryListingStep, GeometryAuthorityLoader, GeometryAuthorityRegistry,
+    GeometryAuthorityRoutePolicyAction, GeometryAuthorityRoutePolicyDefinition,
+    GeometryAuthoritySourceDefinition, GeometryAuthorityStatus, IssueSeverity, ManualCityOverride,
+    ManualOverrideRegistry, NormalizationIssue, SourceConverter, SourceDefinition, SourceKind,
+    SourceManifest, SourceResolver, TargetDefinition,
 };
 pub use pipeline::{
     AdapterBuildArtifacts, AdapterBuildRequest, DatasetLayoutSummary, LayoutOptions,
     PipelineAdapter, PipelineArtifactManifest, PipelineAttributionFile, PipelineBuildOptions,
-    PipelineBuildSummary, PipelineOutputPaths, PipelineSourceArtifact, build_dataset_layout,
-    build_dataset_layout_with, build_pipeline_target, build_pipeline_target_with_options,
-    sync_web_debug_artifacts,
+    PipelineBuildSummary, PipelineOutputPaths, PipelineSourceArtifact, StationIdentityReport,
+    build_dataset_layout, build_dataset_layout_with, build_pipeline_target,
+    build_pipeline_target_with_options, sync_web_debug_artifacts,
 };
 pub use sncf::{
     BasicGtfsBuildOutput, BasicGtfsBuildSummary, DEFAULT_DUPLICATE_DISTANCE_METERS,

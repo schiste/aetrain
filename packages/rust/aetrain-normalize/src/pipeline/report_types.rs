@@ -617,6 +617,39 @@ pub struct PipelineServiceGraphAuditRecord {
     pub suggested_action: String,
 }
 
+/// One country pair of the cross-border connectivity report.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PipelineCrossBorderCorridorRecord {
+    /// Alphabetically first country code of the pair.
+    pub country_a: String,
+    pub country_b: String,
+    /// Directed edges whose endpoints lie in the two countries.
+    pub edge_count: u64,
+    /// Distinct unordered city pairs behind those edges.
+    pub city_pair_count: u64,
+    pub expected: bool,
+    pub both_countries_present: bool,
+    pub connected_directly: bool,
+    /// The two countries share a connected component of the edge graph
+    /// (possibly through a third country).
+    pub connected_via_graph: bool,
+    /// `connected`, `missing` (both present, zero edges) or
+    /// `skipped_country_absent`.
+    pub status: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PipelineCrossBorderReport {
+    pub total_edge_count: u64,
+    pub cross_border_edge_count: u64,
+    pub cross_border_edge_share_permille: u32,
+    pub present_country_count: u64,
+    pub expected_corridor_checked_count: u64,
+    pub expected_corridor_missing_count: u64,
+    pub ignored_expected_corridors: Vec<String>,
+    pub corridors: Vec<PipelineCrossBorderCorridorRecord>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PipelineQualityReport {
     pub gate_results: Vec<PipelineQualityGateResult>,
@@ -627,6 +660,8 @@ pub struct PipelineQualityReport {
     pub ingest_drop_report: PipelineIngestDropReport,
     #[serde(default)]
     pub city_data_report: PipelineCityDataReport,
+    #[serde(default)]
+    pub cross_border_connectivity: PipelineCrossBorderReport,
     pub country_quality: Vec<PipelineCountryQualityRecord>,
     pub station_like_cities: Vec<PipelineCityQualityRecord>,
     pub zz_cities: Vec<PipelineCityQualityRecord>,
@@ -684,6 +719,8 @@ pub struct PipelineQualityReportSummary {
     pub ingest_drop_report: PipelineIngestDropReport,
     #[serde(default)]
     pub city_data_report: PipelineCityDataReport,
+    #[serde(default)]
+    pub cross_border_connectivity: PipelineCrossBorderReport,
     pub country_quality: Vec<PipelineCountryQualityRecord>,
     pub customer_facing_release_backlog_summary: PipelineCustomerFacingReleaseBacklogSummary,
     pub detail_artifacts: Vec<PipelineQualityDetailArtifactSummary>,
@@ -704,6 +741,7 @@ impl PipelineQualityReportSummary {
             identity_safety_report: report.identity_safety_report.clone(),
             ingest_drop_report: report.ingest_drop_report.clone(),
             city_data_report: report.city_data_report.clone(),
+            cross_border_connectivity: report.cross_border_connectivity.clone(),
             country_quality: report.country_quality.clone(),
             customer_facing_release_backlog_summary: report
                 .customer_facing_release_backlog_summary

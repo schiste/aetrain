@@ -54,3 +54,84 @@ pub(super) fn test_service_pattern(index: usize, mode: ServicePatternMode) -> Se
         ],
     }
 }
+
+/// A minimal edge built through serde so tests do not hard-code the full
+/// `TravelEdge` field list (the edge model is still growing; new fields are
+/// expected to carry serde defaults).
+pub(super) fn test_edge(from: &str, to: &str) -> aetrain_domain::TravelEdge {
+    serde_json::from_value(serde_json::json!({
+        "from_city_id": from,
+        "to_city_id": to,
+        "duration_min": 60,
+        "service_kind": "rail",
+        "service_class": "intercity",
+        "change_count_estimate": null,
+        "source_confidence": 80,
+        "provenance": ["test"],
+    }))
+    .expect("test edge should deserialize")
+}
+
+/// A dependency input for aggregate-stage unit tests.
+pub(super) fn test_aggregate_input(
+    target_id: &str,
+    cities: Vec<aetrain_domain::City>,
+    stations: Vec<aetrain_domain::Station>,
+) -> super::AggregateTargetInput {
+    test_aggregate_input_with_edges(target_id, cities, stations, Vec::new())
+}
+
+pub(super) fn test_aggregate_input_with_edges(
+    target_id: &str,
+    cities: Vec<aetrain_domain::City>,
+    stations: Vec<aetrain_domain::Station>,
+    edges: Vec<aetrain_domain::TravelEdge>,
+) -> super::AggregateTargetInput {
+    super::AggregateTargetInput {
+        target_id: target_id.to_string(),
+        manifest: super::PipelineArtifactManifest {
+            dataset_id: "test".to_string(),
+            target_id: target_id.to_string(),
+            adapter: "gtfs_basic".to_string(),
+            dataset_version: "test".to_string(),
+            generated_at: "2026-01-01T00:00:00Z".to_string(),
+            source_snapshots: Vec::new(),
+            source_artifacts: Vec::new(),
+            outputs: super::PipelineOutputPaths {
+                target_root: String::new(),
+                canonical_dir: None,
+                web_dir: None,
+                web_debug_dir: None,
+                rail_network_dir: None,
+            },
+            summary: super::PipelineBuildSummary {
+                city_count: cities.len(),
+                station_count: stations.len(),
+                edge_count: edges.len(),
+                alias_count: 0,
+                duplicate_count: 0,
+                issue_count: 0,
+                counters: std::collections::BTreeMap::new(),
+            },
+            notes: Vec::new(),
+        },
+        canonical: aetrain_dataset::DatasetBundle {
+            meta: aetrain_dataset::DatasetMeta {
+                schema_version: aetrain_domain::DATASET_SCHEMA_VERSION,
+                dataset_version: "test".to_string(),
+                generated_at: "2026-01-01T00:00:00Z".to_string(),
+                source_snapshots: Vec::new(),
+                attribution_path: "attribution.json".to_string(),
+            },
+            cities,
+            stations,
+            edges,
+            aliases: Vec::new(),
+        },
+        edge_geometries: aetrain_dataset::EdgeGeometryArtifact::default(),
+        services: aetrain_dataset::ServicePatternArtifact::default(),
+        station_mappings: None,
+        rejected_city_candidates: None,
+        issues: Vec::new(),
+    }
+}
