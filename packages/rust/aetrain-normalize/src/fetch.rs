@@ -1432,7 +1432,12 @@ fn select_latest_href(base_url: &Url, html: &str, href_pattern: &str) -> Result<
     // href: CKAN-style links start with random dataset/resource UUIDs, which
     // made a full-string sort pick an arbitrary (often months-old) file.
     matches.sort_by(|a, b| {
-        let name = |href: &str| href.trim_end_matches('/').rsplit('/').next().map(str::to_string);
+        let name = |href: &str| {
+            href.trim_end_matches('/')
+                .rsplit('/')
+                .next()
+                .map(str::to_string)
+        };
         name(a).cmp(&name(b)).then_with(|| a.cmp(b))
     });
 
@@ -2151,11 +2156,8 @@ mod auth_tests {
             .sources
             .push(gtfs_source("second", &format!("{bad_base}/feed.zip")));
         let cache = crate::test_util::unique_temp_path("aetrain-partial-cache");
-        let result = fetch_sources_with_options(
-            &manifest,
-            &cache,
-            &options(PipelineEnv::from_pairs(&[])),
-        );
+        let result =
+            fetch_sources_with_options(&manifest, &cache, &options(PipelineEnv::from_pairs(&[])));
         assert!(result.is_err());
         let text = fs::read_to_string(cache.join(SOURCE_STATE_FILE)).unwrap();
         assert!(text.contains("\"first\""), "{text}");
