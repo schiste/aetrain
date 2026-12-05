@@ -7,11 +7,13 @@ import { test } from "node:test";
 import {
   DEFAULT_POLICY,
   evaluate,
+  CROSS_BORDER_GATE_ID,
   evaluateCrossBorder,
   evaluateFreshness,
   evaluatePipelineGates,
   evaluateRegression,
   formatDay,
+  loadPreviousCities,
   parseDay,
   renderSummary,
   scanServiceFreshness
@@ -107,14 +109,83 @@ test("cross-border: promoted corridor must be ready and fully resolved", () => {
     { corridor_id: "NL-DE", promoted: false, customer_facing: false, cross_border_unresolved_count: 9 }
   ];
   const policy = { ...DEFAULT_POLICY, required_corridors: ["FR-BE", "BE-NL"] };
-  const checks = evaluateCrossBorder(authorities, { corridors: [{ corridor_id: "X-Y", status: "failed" }, { id: "A-B", passed: true }] }, policy);
+  const checks = evaluateCrossBorder(authorities, null, policy);
   assert.equal(status(checks, "corridor:FR-BE"), "pass");
   assert.equal(status(checks, "corridor:FR-DE"), "fail");
   assert.equal(status(checks, "corridor:FR-LU"), "fail");
   assert.equal(status(checks, "corridor:NL-DE"), undefined);
   assert.equal(status(checks, "corridor:BE-NL"), "fail");
-  assert.equal(status(checks, "cross-border-report:X-Y"), "fail");
-  assert.equal(status(checks, "cross-border-report:A-B"), "pass");
+});
+
+// Mirrors PipelineCrossBorderReport (cross_border.rs) as written to
+// quality/cross-border-connectivity.json.
+const corridorRow = (a, b, edge_count, expected, both_countries_present, status) => ({
+  country_a: a, country_b: b, edge_count, city_pair_count: edge_count, expected,
+  both_countries_present, connected_directly: edge_count > 0, connected_via_graph: false, status
+});
+const connectivity = () => ({
+  total_edge_count: 100,
+  cross_border_edge_count: 5,
+  cross_border_edge_share_permille: 50,
+  present_country_count: 3,
+  expected_corridor_checked_count: 2,
+  expected_corridor_missing_count: 1,
+  ignored_expected_corridors: ["bogus"],
+  corridors: [
+    corridorRow("DE", "FR", 4, true, true, "connected"),
+    corridorRow("AT", "DE", 0, true, true, "missing"),
+    corridorRow("NO", "SE", 0, true, false, "skipped_country_absent"),
+    corridorRow("BE", "FR", 1, false, true, "connected")
+  ]
+});
+
+test("cross-border connectivity: missing expected corridor follows the gate mode", () => {
+  const failing = evaluateCrossBorder([], connectivity(), DEFAULT_POLICY, { status: "fail" });
+  assert.equal(status(failing, "cross-border:AT-DE"), "fail");
+  assert.equal(status(failing, "cross-border:DE-FR"), "pass");
+  assert.equal(status(failing, "cross-border:NO-SE"), undefined, "absent country is not checked");
+  assert.equal(status(failing, "cross-border:BE-FR"), undefined, "unexpected corridors are not checked");
+  assert.equal(status(failing, "cross-border:ignored:bogus"), "warn");
+
+  assert.equal(status(evaluateCrossBorder([], connectivity(), DEFAULT_POLICY, { status: "warn" }), "cross-border:AT-DE"), "warn");
+  assert.equal(status(evaluateCrossBorder([], connectivity(), DEFAULT_POLICY, undefined), "cross-border:AT-DE"), "warn");
+});
+
+test("evaluate reads quality/cross-border-connectivity.json and the pipeline gate", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "gates-xb-"));
+  const run = () => evaluate({ targetRoot: dir, policy: DEFAULT_POLICY, today: "2026-12-05", previousRuntime: null });
+  try {
+    const xbGate = (st) => gate(CROSS_BORDER_GATE_ID, 1, "== 0", st);
+    fixture(dir, { gates: [xbGate("fail")], lastDate: "20270301" });
+    writeFileSync(join(dir, "quality", "cross-border-connectivity.json"), JSON.stringify(connectivity()));
+    const bad = await run();
+    assert.equal(bad.ok, false);
+    assert.equal(status(bad.checks, "cross-border:AT-DE"), "fail");
+
+    fixture(dir, { gates: [xbGate("warn")], lastDate: "20270301" });
+    writeFileSync(join(dir, "quality", "cross-border-connectivity.json"), JSON.stringify(connectivity()));
+    const warned = await run();
+    assert.equal(warned.ok, true);
+    assert.equal(status(warned.checks, "cross-border:AT-DE"), "warn");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("loadPreviousCities reads cities.json, else expands boot.json", () => {
+  const dir = mkdtempSync(join(tmpdir(), "gates-prev-"));
+  try {
+    assert.equal(loadPreviousCities(dir), null);
+    writeFileSync(join(dir, "boot.json"), JSON.stringify({
+      version: 1, countries: ["DE", "FR"],
+      cities: { count: 3, id: ["a", "b", "c"], country: [1, 0, 1] }
+    }));
+    assert.deepEqual(loadPreviousCities(dir).map((c) => c.country_code), ["FR", "DE", "FR"]);
+    writeFileSync(join(dir, "cities.json"), JSON.stringify([{ city_id: "x", country_code: "ES" }]));
+    assert.deepEqual(loadPreviousCities(dir), [{ city_id: "x", country_code: "ES" }]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("regression: total and per-country city drops", () => {

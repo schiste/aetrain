@@ -23,18 +23,22 @@
 //      service_horizon_exempt_sources are reported only.
 //   3. cross-border corridors: every promoted/customer-facing corridor in
 //      quality/corridor-geometry-authorities.json must be customer-facing
-//      ready with zero unresolved cross-border routes, and, when present,
-//      quality/cross-border-report.json must not contain failing corridors
-//      (see evaluateCrossBorderReport for the accepted shape).
+//      ready with zero unresolved cross-border routes, and every expected
+//      corridor in quality/cross-border-connectivity.json whose two countries
+//      are both present must have at least one edge (status "missing" is a
+//      failure when the pipeline's own gate
+//      cross_border_expected_corridor_zero_edge_count_zero is "fail", a
+//      warning when it is "warn" or absent, i.e. the target's gate mode).
 //   4. regression guard against the previously published dataset
-//      (--previous-runtime <dir with cities.json>): total and per-country
-//      city counts may not drop by more than the policy percentages.
+//      (--previous-runtime <dir with cities.json or boot.json>): total and
+//      per-country city counts may not drop by more than the policy
+//      percentages.
 //   5. informational: ingest drop report, city data report, per-country counts.
 //
 // Options:
 //   --target-root DIR        required
 //   --policy FILE            default data/manifests/refresh-gates.json
-//   --previous-runtime DIR   dir holding the published cities.json (optional)
+//   --previous-runtime DIR   dir holding the published cities.json or boot.json (optional)
 //   --today YYYY-MM-DD       override "today" (tests, reproducible reruns)
 //   --json-out FILE          machine-readable result
 //   --summary-out FILE       markdown summary (append to $GITHUB_STEP_SUMMARY)
@@ -105,6 +109,8 @@ export function evaluatePipelineGates(gateResults, policy) {
     const id = `pipeline:${gate.gate_id}`;
     const base = { metric: gate.metric, actual: gate.actual, target: gate.target };
     if (gate.status === "pass") return result(id, "pass", `${gate.metric}=${gate.actual} (${gate.target})`, base);
+    // The pipeline's own "warn" (e.g. cross-border gate in warn mode) is non-blocking by design.
+    if (gate.status === "warn") return result(id, "warn", `${gate.metric}=${gate.actual} violates ${gate.target} (pipeline warn)`, base);
     if (advisory.has(gate.gate_id)) {
       return result(id, "warn", `${gate.metric}=${gate.actual} violates ${gate.target} (advisory)`, base);
     }
@@ -197,14 +203,16 @@ export function evaluateFreshness(sources, policy, todayDay) {
 
 // ------------------------------------------------------ 3. cross-border gate
 
+export const CROSS_BORDER_GATE_ID = "cross_border_expected_corridor_zero_edge_count_zero";
+
 /**
- * corridor-geometry-authorities.json (pipeline-owned, always present) plus the
- * optional cross-border-report.json. The latter's shape is provisional; we
- * accept an array, or an object with `corridors` / `records`, whose entries
- * fail when `status` is "fail"/"failed" or `passed === false` or
- * `pass === false`.
+ * corridor-geometry-authorities.json (always present) plus the pipeline's
+ * cross-border connectivity report (quality/cross-border-connectivity.json,
+ * see evaluateCrossBorderConnectivity). `gateCheck` is the already-evaluated
+ * `pipeline:cross_border_expected_corridor_zero_edge_count_zero` check (or
+ * undefined when the target runs with the gate off).
  */
-export function evaluateCrossBorder(authorities, report, policy) {
+export function evaluateCrossBorder(authorities, connectivity, policy, gateCheck) {
   const checks = [];
   const list = Array.isArray(authorities) ? authorities : [];
   for (const corridor of list) {
@@ -230,27 +238,58 @@ export function evaluateCrossBorder(authorities, report, policy) {
       checks.push(result(`corridor:${required}`, "fail", "required corridor missing from corridor-geometry-authorities.json"));
     }
   }
-  if (report) checks.push(...evaluateCrossBorderReport(report));
+  if (connectivity) checks.push(...evaluateCrossBorderConnectivity(connectivity, gateCheck));
   return checks;
 }
 
-export function evaluateCrossBorderReport(report) {
-  const rows = Array.isArray(report) ? report : (report.corridors ?? report.records ?? []);
+/**
+ * Schema (PipelineCrossBorderReport, cross_border.rs):
+ *   { total_edge_count, cross_border_edge_count, expected_corridor_checked_count,
+ *     expected_corridor_missing_count, ignored_expected_corridors: string[],
+ *     corridors: [{ country_a, country_b, edge_count, expected,
+ *                   both_countries_present, status }] }
+ * status is "connected" | "missing" | "skipped_country_absent". Only an
+ * expected corridor with both countries present and status "missing" is a
+ * problem; severity follows the pipeline gate (fail only when that gate, as
+ * relaxed by the policy, is a failure).
+ */
+export function evaluateCrossBorderConnectivity(report, gateCheck) {
   const checks = [];
+  const severity = gateCheck?.status === "fail" ? "fail" : "warn";
+  const rows = Array.isArray(report?.corridors) ? report.corridors : [];
   for (const row of rows) {
-    const name = row.corridor_id ?? row.id ?? "unknown";
-    const failed =
-      /^fail/i.test(String(row.status ?? "")) || row.passed === false || row.pass === false;
-    checks.push(
-      failed
-        ? result(`cross-border-report:${name}`, "fail", row.detail ?? row.reason ?? "corridor failed cross-border report")
-        : result(`cross-border-report:${name}`, "pass", "ok")
-    );
+    if (!row.expected || !row.both_countries_present) continue;
+    const id = `cross-border:${row.country_a}-${row.country_b}`;
+    if (row.status === "missing" || (row.status !== "connected" && (row.edge_count ?? 0) === 0)) {
+      checks.push(result(id, severity, `expected corridor has 0 edges although ${row.country_a} and ${row.country_b} are both in the dataset`));
+    } else {
+      checks.push(result(id, "pass", `${row.edge_count} edge(s)`));
+    }
+  }
+  for (const ignored of report?.ignored_expected_corridors ?? []) {
+    checks.push(result(`cross-border:ignored:${ignored}`, "warn", "expected corridor entry is not a valid CC-CC pair and was ignored"));
   }
   return checks;
 }
 
 // ------------------------------------------------------- 4. regression guard
+
+/**
+ * Previous city list from the published runtime dir: cities.json, or, when the
+ * dataset was exported with --boot-only, the columnar boot.json (cities.id /
+ * cities.country indexing into countries, see apps/web/src/data/boot-artifact.ts).
+ * Returns [{ city_id, country_code }] or null.
+ */
+export function loadPreviousCities(dir) {
+  const flat = readJsonIfExists(join(dir, "cities.json"));
+  if (Array.isArray(flat)) return flat;
+  const boot = readJsonIfExists(join(dir, "boot.json"));
+  if (boot?.cities && Array.isArray(boot.countries)) {
+    const { id = [], country = [] } = boot.cities;
+    return id.map((cityId, i) => ({ city_id: cityId, country_code: boot.countries[country[i]] }));
+  }
+  return null;
+}
 
 function countByCountry(cities) {
   const counts = new Map();
@@ -319,15 +358,15 @@ export async function evaluate({ targetRoot, policy, today, previousRuntime }) {
   checks.push(
     ...evaluateCrossBorder(
       readJsonIfExists(join(quality, "corridor-geometry-authorities.json")),
-      readJsonIfExists(join(quality, "cross-border-report.json")),
-      policy
+      readJsonIfExists(join(quality, "cross-border-connectivity.json")) ?? report.cross_border_connectivity ?? null,
+      policy,
+      checks.find((c) => c.id === `pipeline:${CROSS_BORDER_GATE_ID}`)
     )
   );
 
   const countryQuality = readJsonIfExists(join(quality, "country-quality.json")) ?? report.country_quality ?? [];
   if (previousRuntime) {
-    const previous = readJsonIfExists(join(previousRuntime, "cities.json"));
-    checks.push(...evaluateRegression(previous, countryQuality, policy));
+    checks.push(...evaluateRegression(loadPreviousCities(previousRuntime), countryQuality, policy));
   }
 
   const info = {
@@ -382,7 +421,7 @@ function parseArgs(argv) {
       case "--json-out": args.jsonOut = resolve(value()); break;
       case "--summary-out": args.summaryOut = resolve(value()); break;
       case "--help": case "-h":
-        console.log(readFileSync(fileURLToPath(import.meta.url), "utf8").split("\n").slice(1, 43).join("\n"));
+        console.log(readFileSync(fileURLToPath(import.meta.url), "utf8").split("\n").slice(1, 47).join("\n"));
         process.exit(0);
         break;
       default: throw new Error(`unknown argument: ${flag}`);

@@ -5,6 +5,11 @@ name: Data refresh
 # Cloudflare R2 bucket (scripts/publish-dataset.mjs flips datasets/current.json
 # only after every object verifies from the public URL).
 #
+# Two jobs on purpose: `refresh` fetches, builds and gates with no Cloudflare
+# access and hands the versioned dataset directory over as a short-lived
+# artifact; `publish` is the only job that can see the Cloudflare credentials
+# (environment `data-publish`, restricted to the default branch).
+#
 # Operator guide (secrets, runner sizing, dry runs, rollback): docs/data-refresh.md
 
 on:
@@ -50,7 +55,7 @@ env:
 
 jobs:
   refresh:
-    name: Fetch, build, gate, publish
+    name: Fetch, build, gate
     # A single label: a larger GitHub runner ("ubuntu-latest-8-cores") or a
     # self-hosted runner label. Default is the standard 4-core / ~14 GB disk /
     # 16 GB RAM hosted runner (see docs/data-refresh.md for the requirements).
@@ -62,7 +67,9 @@ jobs:
     outputs:
       dataset_version: ${{ steps.version.outputs.dataset_version }}
       lock_changed: ${{ steps.lock.outputs.changed }}
-      published: ${{ steps.publish.outcome == 'success' }}
+      previous_version: ${{ steps.previous.outputs.version }}
+      # "true" only when publishing was requested and every gate passed.
+      publish_ready: ${{ steps.bundle.outputs.ready }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -269,25 +276,28 @@ jobs:
         if: env.PUBLISH != 'true'
         run: node scripts/publish-dataset.mjs --input dist-data --dry-run
 
-      # Publishing is restricted to the default branch: workflow_dispatch can
-      # target any branch, and a branch must not be able to push data (or read
-      # the Cloudflare token) just because the workflow file there says so.
-      - name: Install wrangler
-        if: env.PUBLISH == 'true' && github.ref_name == github.event.repository.default_branch
-        run: npm install --no-save --no-package-lock --no-audit --no-fund wrangler@4
-
-      - name: Publish to R2
-        id: publish
-        if: env.PUBLISH == 'true' && github.ref_name == github.event.repository.default_branch
-        timeout-minutes: 120
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      # Hand the dataset to the publish job. Reached only when the gates step
+      # succeeded (a failed gate fails the job before this point), so a
+      # bundle exists only for a dataset that passed. gates.json travels with
+      # it so the publish job can re-check the verdict.
+      - name: Stage publish bundle
+        id: bundle
+        if: env.PUBLISH == 'true'
         run: |
           set -euo pipefail
-          [ -n "$CLOUDFLARE_API_TOKEN" ] && [ -n "$CLOUDFLARE_ACCOUNT_ID" ] \
-            || { echo "::error::CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID secrets are not set"; exit 1; }
-          node scripts/publish-dataset.mjs --input dist-data --concurrency 8
+          mkdir -p publish-bundle
+          cp -R dist-data publish-bundle/dist-data
+          cp refresh-reports/gates.json publish-bundle/gates.json
+          echo "ready=true" >>"$GITHUB_OUTPUT"
+
+      - name: Upload publish bundle
+        if: steps.bundle.outputs.ready == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dataset-publish-bundle
+          path: publish-bundle
+          retention-days: 3
+          if-no-files-found: error
 
       - name: Collect reports
         if: always()
@@ -330,10 +340,9 @@ jobs:
           DATASET_VERSION: ${{ steps.version.outputs.dataset_version }}
           PREVIOUS_VERSION: ${{ steps.previous.outputs.version }}
           GATES_OUTCOME: ${{ steps.gates.outcome }}
-          PUBLISH_OUTCOME: ${{ steps.publish.outcome }}
           BUILD_OUTCOME: ${{ steps.build.outcome }}
           LOCK_CHANGED: ${{ steps.lock.outputs.changed }}
-          ON_DEFAULT_BRANCH: ${{ github.ref_name == github.event.repository.default_branch }}
+          ON_DEFAULT_BRANCH: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
         run: |
           {
             echo "## Data refresh"
@@ -350,7 +359,7 @@ jobs:
             elif [ "$ON_DEFAULT_BRANCH" != "true" ]; then
               result="skipped (not the default branch)"
             else
-              result="$PUBLISH_OUTCOME"
+              result="see the publish job summary"
             fi
             echo "| Publish | $result |"
             echo "| sources.lock.toml changed | ${LOCK_CHANGED:-unknown} |"
@@ -360,15 +369,96 @@ jobs:
             else
               echo "_No gate report was produced (the job failed before the gate step)._"
             fi
-            if [ "$PUBLISH_OUTCOME" = "success" ]; then
-              echo
-              echo "Roll back with \`scripts/rollback-dataset.sh --version ${PREVIOUS_VERSION:-<previous version>}\` (see docs/data-refresh.md)."
-            fi
           } >>"$GITHUB_STEP_SUMMARY"
 
       - name: Remove credentials from the workspace
         if: always()
         run: rm -f .env.pipeline
+
+  # The only job with Cloudflare credentials. They live in the `data-publish`
+  # environment (not repository secrets); that environment must restrict
+  # deployment branches to the default branch (docs/data-refresh.md), and may
+  # require reviewers. The job also refuses to run off the default branch, so a
+  # workflow_dispatch on another branch never reaches the environment.
+  # It runs only code from the default branch plus the artifact built by the
+  # `refresh` job of this same run, verified against its own manifest hashes.
+  publish:
+    name: Publish to R2
+    needs: refresh
+    if: >-
+      needs.refresh.result == 'success' &&
+      needs.refresh.outputs.publish_ready == 'true' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    environment: data-publish
+    permissions:
+      contents: read
+    env:
+      AETRAIN_DATA_PUBLIC_URL: ${{ vars.AETRAIN_DATA_PUBLIC_URL }}
+      DATASET_VERSION: ${{ needs.refresh.outputs.dataset_version }}
+      PREVIOUS_VERSION: ${{ needs.refresh.outputs.previous_version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+
+      - name: Install wrangler
+        run: npm install --no-save --no-package-lock --no-audit --no-fund wrangler@4
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: dataset-publish-bundle
+          path: publish-bundle
+
+      # No credentials in this step. publish-dataset.mjs --dry-run runs the
+      # same loadLayout/verifyLocal the real publish does: current.json ->
+      # manifest.json sha256, then size + sha256 of every artifact. Fails
+      # before anything touches R2 if the bundle was altered or truncated.
+      - name: Verify bundle integrity
+        run: |
+          set -euo pipefail
+          jq -e '.ok == true' publish-bundle/gates.json >/dev/null \
+            || { echo "::error::bundle gates.json is not a passing verdict"; exit 1; }
+          bundled="$(jq -er .dataset_version publish-bundle/dist-data/datasets/current.json)"
+          [ "$bundled" = "$DATASET_VERSION" ] \
+            || { echo "::error::bundle version $bundled != built version $DATASET_VERSION"; exit 1; }
+          node scripts/publish-dataset.mjs --input publish-bundle/dist-data --dry-run
+
+      - name: Publish to R2
+        id: publish
+        timeout-minutes: 120
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          [ -n "$CLOUDFLARE_API_TOKEN" ] && [ -n "$CLOUDFLARE_ACCOUNT_ID" ] \
+            || { echo "::error::CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID are not set in the data-publish environment"; exit 1; }
+          node scripts/publish-dataset.mjs --input publish-bundle/dist-data --concurrency 8
+
+      - name: Job summary
+        if: always()
+        env:
+          PUBLISH_OUTCOME: ${{ steps.publish.outcome }}
+        run: |
+          {
+            echo "## Data publish"
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Dataset version | \`${DATASET_VERSION}\` |"
+            echo "| Previously published | \`${PREVIOUS_VERSION:-none}\` |"
+            echo "| Publish | ${PUBLISH_OUTCOME:-not reached} |"
+            if [ "$PUBLISH_OUTCOME" = "success" ]; then
+              echo
+              echo "Roll back with \`scripts/rollback-dataset.sh --version ${PREVIOUS_VERSION:-<previous version>}\` (see docs/data-refresh.md)."
+            fi
+          } >>"$GITHUB_STEP_SUMMARY"
 
   # Optional: turn a changed lock file into a reviewable PR. Off by default.
   # Scoped write permissions live on this job only; the data job above never

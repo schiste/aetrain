@@ -27,11 +27,19 @@ storage layout is in [data-storage.md](./data-storage.md), the sources in
    failure fails the job and the publish step is skipped.
 7. Quality reports are uploaded as the `data-refresh-reports` artifact
    (30 days), whether or not the gates passed.
-8. If publishing is on and the run is on the default branch,
-   `scripts/publish-dataset.mjs` uploads and verifies the dataset and only then
-   flips `datasets/current.json`.
-9. The job summary shows dataset version, previous version, gate results,
-   cities per country, the ingest drop report and the publish result.
+8. If publishing is on and the gates passed, the versioned dataset directory
+   (`dist-data`) plus `gates.json` is uploaded as the `dataset-publish-bundle`
+   artifact (retention 3 days). Nothing above has Cloudflare credentials.
+9. The separate `publish` job (`needs: refresh`) runs only when publishing is
+   on, the gates passed and the run is on the default branch. It uses the
+   `data-publish` environment, downloads the bundle, re-checks `gates.json`,
+   the dataset version, and every artifact's size and sha256 against the
+   dataset manifest (`publish-dataset.mjs --dry-run`, no credentials), then
+   runs `scripts/publish-dataset.mjs`, which uploads, verifies from the public
+   URL and only then flips `datasets/current.json`.
+10. The refresh job summary shows dataset version, previous version, gate
+    results, cities per country and the ingest drop report; the publish job
+    summary shows the publish result and the rollback command.
 
 Publishing is on for scheduled runs. For manual runs it is controlled by the
 `publish` input, which defaults to **off**. A manual run with `publish` off
@@ -40,12 +48,13 @@ network writes).
 
 ## Secrets and variables to create
 
-Settings -> Secrets and variables -> Actions.
+Settings -> Secrets and variables -> Actions, except the two Cloudflare
+secrets, which belong to the `data-publish` environment (next section).
 
 | Name | Kind | Needed for | Notes |
 |---|---|---|---|
-| `CLOUDFLARE_API_TOKEN` | secret | publishing | See "Cloudflare token" below. |
-| `CLOUDFLARE_ACCOUNT_ID` | secret | publishing | Cloudflare dashboard, any zone/Workers page, right sidebar. Not sensitive but kept next to the token. |
+| `CLOUDFLARE_API_TOKEN` | **environment** secret (`data-publish`) | publishing | See "Cloudflare token" below. Do not add it as a repository secret. |
+| `CLOUDFLARE_ACCOUNT_ID` | **environment** secret (`data-publish`) | publishing | Cloudflare dashboard, any zone/Workers page, right sidebar. Not sensitive but kept next to the token. |
 | `TRAFIKLAB_API_KEY` | secret | Sweden (`se-national`) | Free key from trafiklab.se (GTFS Sweden 3). Required when publishing. |
 | `AETRAIN_ACCEPT_BE_SNCB` | variable | Belgium (`be-national`) | Set to `1` only after reading the SNCB/NMBS licence linked in `.env.pipeline.example`. A licence acceptance is a decision, not a secret, hence a variable. Required when publishing. |
 | `RDM_TIMETABLE_URL` | secret | Great Britain (`gb-national`) | Optional: `gb-national` is not an input of `europe-validated`. A presigned URL expires, so prefer a stable location. |
@@ -62,12 +71,28 @@ whose credentials are absent, which would publish a dataset without that
 country. (The per-country regression gate would also catch it, but failing
 early is clearer.) On dry runs it only warns.
 
-Publishing is additionally restricted to the repository's default branch, so a
-`workflow_dispatch` on a feature branch never runs the publish step (and so
-never exposes the Cloudflare token to that branch's version of the workflow). If you want a second lock, move the two Cloudflare
-secrets into a GitHub Environment (for example `data-publish`) restricted to
-the default branch and add `environment: data-publish` to the job; this was not
-done by default because it needs a one-time repository setup.
+### The `data-publish` environment (one-time setup)
+
+The Cloudflare credentials are only readable by the `publish` job, which
+declares `environment: data-publish`. The fetch/build/gate job never sees them,
+so a compromised build dependency or feed cannot read the token.
+
+1. Settings -> Environments -> New environment -> `data-publish`.
+2. Deployment branches and tags -> Selected branches and tags -> add the
+   default branch only (for example `main`). This is the real lock: a run on
+   any other branch is refused access to the environment and its secrets. (The
+   job also has `if: github.ref == refs/heads/<default branch>` as a second
+   check.)
+3. Optional: Required reviewers, to make every weekly publish wait for a
+   human approval. Scheduled runs then pause at the `publish` job until
+   someone approves in the Actions UI; leave it off for fully unattended
+   publishing.
+4. Add the environment secrets `CLOUDFLARE_API_TOKEN` and
+   `CLOUDFLARE_ACCOUNT_ID` there, and delete any repository-level copies.
+
+If the environment does not exist yet, GitHub creates it unprotected on the
+first run that references it and the secrets will be empty (the publish step
+then fails with a clear error); do the setup before the first publishing run.
 
 ### Cloudflare token
 
@@ -175,8 +200,9 @@ release-blocking:
 | Pipeline gates (`pipeline:<gate id>`) | any `gate_results` entry has `status = fail`, unless relaxed by the policy (below) |
 | Residual cities (`residual_station_like_city_count`, `residual_zz_city_count`) | the count exceeds the ratchet ceiling in the policy. The roadmap targets (< 100 and < 250, `docs/data-hardening-roadmap.md`) are not met by the current dataset, so the ceilings sit just above today's values (150 and 400); lower them as the data improves, never raise them without review. A value between the roadmap target and the ceiling is reported as a warning. |
 | Timetable freshness (`freshness:<source id>`) | the latest `last_service_date` over a source's service patterns is earlier than today + 14 days (`min_service_horizon_days`), or a source has no dated service. `service_horizon_exempt_sources` downgrades named sources to warnings. |
-| Cross-border corridors (`corridor:<id>`) | a promoted or customer-facing corridor in `corridor-geometry-authorities.json` is not customer-facing ready or has unresolved cross-border routes; a corridor listed in `required_corridors` is missing. If `quality/cross-border-report.json` exists, any corridor it marks failed also fails (shape: array, or object with `corridors`/`records`; failed means `status` starting with `fail`, or `passed`/`pass` false). |
-| Regression vs published (`regression:*`) | total cities drop more than 10 % or a country with at least 20 previous cities drops more than 25 % compared with the previously published `cities.json`. This also catches a country silently disappearing because a credential was missing. |
+| Cross-border corridors (`corridor:<id>`) | a promoted or customer-facing corridor in `corridor-geometry-authorities.json` is not customer-facing ready or has unresolved cross-border routes; a corridor listed in `required_corridors` is missing. |
+| Cross-border connectivity (`cross-border:<A>-<B>`) | an expected corridor in `quality/cross-border-connectivity.json` has `status = missing` (zero edges although both countries are in the dataset). Severity follows the pipeline gate `cross_border_expected_corridor_zero_edge_count_zero`, i.e. the target's gate mode: `fail` blocks, `warn` or gate off only warns. A pipeline gate in `warn` status is never blocking. |
+| Regression vs published (`regression:*`) | total cities drop more than 10 % or a country with at least 20 previous cities drops more than 25 % compared with the previously published city list (`cities.json`, or the columnar `boot.json` if `cities.json` is absent). This also catches a country silently disappearing because a credential was missing. |
 | Reports present | `quality-report.json` or `services.json` is missing. |
 
 Informational only (printed in the summary): cities per country, station-like
@@ -246,8 +272,11 @@ prune versions older than a few releases periodically.
 ## Known gaps
 
 - The Cloudflare token cannot be scoped to one bucket (see above).
-- The cross-border report schema is provisional until that report lands; the
-  corridor gate currently relies on `corridor-geometry-authorities.json`.
+- `scripts/fetch-previous-runtime.sh` and the pipeline's
+  `--previous-runtime` (city-id redirects) still read `cities.json`. The gate
+  checker also accepts `boot.json`, but a dataset published with `--boot-only`
+  (no `cities.json`) would break the previous-dataset download until those two
+  learn the boot format. The workflow does not use `--boot-only`.
 - Disk, RAM and wall-clock numbers are estimates until the first real run.
 - The default target is `europe-validated`, the manifest's default.
   `europe-customer-facing` (release-scope aggregate) can be built by setting
