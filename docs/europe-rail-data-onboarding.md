@@ -170,7 +170,7 @@ report: `cargo run --release -p aetrain-normalize --example ingest_report --
 | Source | Conversion | Ingestion (`build_gtfs_basic_dataset`) |
 |---|---|---|
 | Norway Entur NeTEx (319 MB zip, 4,858 XML files, 388,716 journeys) | 23,624 rail trips (362,140 non-rail and 2,952 undated journeys dropped), 482 stations, 783 stops, 57 routes, 12 operators, 223,294 stop times, 993 services, 37,922 service dates, 2025-10-31..2027-12-01 | 482 GTFS stations, 472 cities, 1,219 edges, 638 service patterns, 23,624 trips, 6 issues |
-| Czechia CIS JR NeTEx GVD2026 (63.8 MB, 13,252 files) | 0 trips: StopPlaces have no coordinates | not run |
+| Czechia CIS JR NeTEx GVD2026 (63.8 MB, 13,252 files) | 0 trips: StopPlaces have no coordinates; follow-up added per-document id scoping and a `--gazetteer` CSV input, but no open coordinate set could be fetched (Overpass at capacity); candidate is OSM (ODbL) `railway=station\|halt` nodes, `ref` minus SR70 check digit | not re-run |
 | Italy Trenord GTFS (1.66 MB) | n/a | 494 stations, 439 cities, 1,183 edges, 617 patterns, 6,745 trips, 2026-07-26..2026-12-12 |
 | Poland mkuran polish_trains GTFS (35.7 MB) | n/a | 3,110 stations, 2,589 cities, 7,026 edges, 3,606 patterns, 26,709 trips, 2026-12-02..2027-01-03 |
 | Portugal CP GTFS | n/a | 457 stations, 1,202 edges, 3,174 trips, 2025-12-14..2027-12-11 |

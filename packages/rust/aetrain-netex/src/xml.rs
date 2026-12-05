@@ -83,17 +83,54 @@ fn node_from_start(start: &BytesStart<'_>) -> Result<Node> {
     })
 }
 
+/// Hard bounds on a single entity subtree so hostile input cannot exhaust memory.
+#[derive(Debug, Clone, Copy)]
+pub struct NodeLimits {
+    /// Deepest element nesting inside one entity.
+    pub max_depth: usize,
+    /// Total elements inside one entity.
+    pub max_nodes: usize,
+    /// Total text bytes inside one entity.
+    pub max_text_bytes: usize,
+}
+
+impl Default for NodeLimits {
+    fn default() -> Self {
+        Self {
+            max_depth: 64,
+            max_nodes: 200_000,
+            max_text_bytes: 4 << 20,
+        }
+    }
+}
+
 fn read_subtree<R: BufRead>(
     reader: &mut Reader<R>,
     start: &BytesStart<'_>,
     buf: &mut Vec<u8>,
+    limits: &NodeLimits,
 ) -> Result<Node> {
     let mut stack = vec![node_from_start(start)?];
+    let mut nodes = 1usize;
+    let mut text_bytes = 0usize;
     loop {
         buf.clear();
         match reader.read_event_into(buf)? {
-            Event::Start(element) => stack.push(node_from_start(&element)?),
+            Event::Start(element) => {
+                nodes += 1;
+                if nodes > limits.max_nodes || stack.len() >= limits.max_depth {
+                    bail!(
+                        "<{}> exceeds the element count or depth limit",
+                        stack[0].name
+                    );
+                }
+                stack.push(node_from_start(&element)?);
+            }
             Event::Empty(element) => {
+                nodes += 1;
+                if nodes > limits.max_nodes {
+                    bail!("<{}> exceeds the element count limit", stack[0].name);
+                }
                 let node = node_from_start(&element)?;
                 stack
                     .last_mut()
@@ -103,6 +140,10 @@ fn read_subtree<R: BufRead>(
             }
             Event::Text(text) => {
                 let decoded = text.decode().context("invalid XML text encoding")?;
+                text_bytes += decoded.len();
+                if text_bytes > limits.max_text_bytes {
+                    bail!("<{}> exceeds the text size limit", stack[0].name);
+                }
                 if let Some(top) = stack.last_mut() {
                     top.text.push_str(&decoded);
                 }
@@ -120,12 +161,20 @@ fn read_subtree<R: BufRead>(
                         _ => None,
                     },
                 };
+                text_bytes += 4;
+                if text_bytes > limits.max_text_bytes {
+                    bail!("<{}> exceeds the text size limit", stack[0].name);
+                }
                 if let (Some(ch), Some(top)) = (resolved, stack.last_mut()) {
                     top.text.push(ch);
                 }
             }
             Event::CData(text) => {
                 let decoded = text.decode().context("invalid XML CDATA encoding")?;
+                text_bytes += decoded.len();
+                if text_bytes > limits.max_text_bytes {
+                    bail!("<{}> exceeds the text size limit", stack[0].name);
+                }
                 if let Some(top) = stack.last_mut() {
                     top.text.push_str(&decoded);
                 }
@@ -149,6 +198,7 @@ fn read_subtree<R: BufRead>(
 /// are never reported separately.
 pub fn stream_entities<R: BufRead>(
     reader: R,
+    limits: &NodeLimits,
     wanted: &dyn Fn(&str) -> bool,
     on_entity: &mut dyn FnMut(Node) -> Result<()>,
 ) -> Result<()> {
@@ -162,7 +212,7 @@ pub fn stream_entities<R: BufRead>(
                 if wanted(&name) {
                     let owned = element.into_owned();
                     let mut scratch = Vec::new();
-                    let node = read_subtree(&mut xml, &owned, &mut scratch)?;
+                    let node = read_subtree(&mut xml, &owned, &mut scratch, limits)?;
                     on_entity(node)?;
                 }
             }
@@ -186,10 +236,15 @@ mod tests {
     fn extracts_wanted_entities_through_namespaced_wrappers() {
         let xml = r#"<n:PublicationDelivery xmlns:n="x"><n:frames><n:Line id="L1"><n:Name>A &amp; B</n:Name><n:OperatorRef ref="O1"/></n:Line><n:Other><n:Line id="L2"/></n:Other></n:frames></n:PublicationDelivery>"#;
         let mut seen = Vec::new();
-        stream_entities(xml.as_bytes(), &|name| name == "Line", &mut |node| {
-            seen.push(node);
-            Ok(())
-        })
+        stream_entities(
+            xml.as_bytes(),
+            &NodeLimits::default(),
+            &|name| name == "Line",
+            &mut |node| {
+                seen.push(node);
+                Ok(())
+            },
+        )
         .unwrap();
         assert_eq!(seen.len(), 2);
         assert_eq!(seen[0].id(), Some("L1"));
@@ -201,7 +256,27 @@ mod tests {
     #[test]
     fn truncated_entity_is_an_error() {
         let xml = "<Root><Line id=\"L1\"><Name>x";
-        let result = stream_entities(xml.as_bytes(), &|name| name == "Line", &mut |_| Ok(()));
+        let result = stream_entities(
+            xml.as_bytes(),
+            &NodeLimits::default(),
+            &|name| name == "Line",
+            &mut |_| Ok(()),
+        );
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn oversized_entities_are_rejected() {
+        let tight = NodeLimits {
+            max_depth: 4,
+            max_nodes: 10,
+            max_text_bytes: 16,
+        };
+        let run =
+            |xml: &str| stream_entities(xml.as_bytes(), &tight, &|n| n == "L", &mut |_| Ok(()));
+        assert!(run(&format!("<L>{}</L>", "<a/>".repeat(20))).is_err());
+        assert!(run(&format!("<L>{}{}</L>", "<a>".repeat(8), "</a>".repeat(8))).is_err());
+        assert!(run(&format!("<L><a>{}</a></L>", "x".repeat(64))).is_err());
+        assert!(run("<L><a>ok</a></L>").is_ok());
     }
 }

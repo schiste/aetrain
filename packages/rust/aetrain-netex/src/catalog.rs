@@ -86,7 +86,11 @@ pub struct Operator {
 pub struct Catalog {
     pub stop_places: HashMap<String, StopPlace>,
     /// Quay id -> owning stop place id.
-    pub quay_parent: HashMap<String, String>,
+    /// Derived by [`Catalog::finish`] from the final `stop_places` map: quay id ->
+    /// (owning stop place id, index into its `quays`).
+    pub quay_parent: HashMap<String, (String, usize)>,
+    pub duplicate_quay_ids: usize,
+    pub located_by_gazetteer: usize,
     pub scheduled_points: HashMap<String, ScheduledStopPoint>,
     pub assignments: HashMap<String, StopAssignment>,
     pub lines: HashMap<String, Line>,
@@ -184,6 +188,24 @@ fn mode_of(node: &Node) -> (Option<String>, Option<String>) {
         .and_then(|sub| sub.children.iter().find_map(|child| clean(&child.text)))
         .or_else(|| node.text_of("TransportSubmode").map(str::to_string));
     (mode, submode)
+}
+
+/// A stop resolved to concrete data; every field access is fallible-free.
+pub enum StopRef<'a> {
+    Quay {
+        place_id: &'a str,
+        place: &'a StopPlace,
+        quay: &'a Quay,
+        location: LatLon,
+    },
+    Place {
+        place: &'a StopPlace,
+        location: LatLon,
+    },
+    Point {
+        point: &'a ScheduledStopPoint,
+        location: LatLon,
+    },
 }
 
 pub fn journey_mode(node: &Node) -> (Option<String>, Option<String>) {
@@ -284,7 +306,6 @@ impl Catalog {
             for quay in container.children_named("Quay") {
                 let Some(quay_id) = quay.id() else { continue };
                 let quay_location = node_location(quay).filter(|l| valid(*l));
-                self.quay_parent.insert(quay_id.to_string(), id.to_string());
                 quays.push((
                     quay_id.to_string(),
                     Quay {
@@ -356,6 +377,72 @@ impl Catalog {
     }
 
     /// Line of a journey pattern, via the pattern itself or its route.
+    /// Derives the quay index from the final `stop_places` map (so duplicated or
+    /// re-defined stop places cannot leave it inconsistent) and fills missing
+    /// locations from the gazetteer.
+    pub fn finish(&mut self, gazetteer: Option<&crate::gazetteer::Gazetteer>) {
+        let mut ids: Vec<&String> = self.stop_places.keys().collect();
+        ids.sort();
+        let mut index = HashMap::new();
+        for id in ids {
+            for (position, (quay_id, _)) in self.stop_places[id].quays.iter().enumerate() {
+                if index
+                    .insert(quay_id.clone(), (id.clone(), position))
+                    .is_some()
+                {
+                    self.duplicate_quay_ids += 1;
+                }
+            }
+        }
+        self.quay_parent = index;
+        let Some(gazetteer) = gazetteer else { return };
+        for (id, place) in &mut self.stop_places {
+            if place.location.is_none()
+                && let Some((name, location)) =
+                    gazetteer.locate(&[id, place.private_code.as_deref().unwrap_or("")])
+            {
+                place.location = Some(location);
+                if place.name.is_empty() {
+                    place.name = name.to_string();
+                }
+                self.located_by_gazetteer += 1;
+            }
+        }
+        for (id, point) in &mut self.scheduled_points {
+            if point.location.is_none()
+                && let Some((_, location)) = gazetteer.locate(&[id])
+            {
+                point.location = Some(location);
+                self.located_by_gazetteer += 1;
+            }
+        }
+    }
+
+    /// Resolves a GTFS stop id to its data, `None` when anything is missing or
+    /// inconsistent (unknown id, dangling quay, no coordinates).
+    pub fn stop_ref(&self, id: &str) -> Option<StopRef<'_>> {
+        if let Some((place_id, position)) = self.quay_parent.get(id) {
+            let place = self.stop_places.get(place_id)?;
+            let quay = &place.quays.get(*position)?.1;
+            let location = quay.location.or(place.location)?;
+            return Some(StopRef::Quay {
+                place_id: place_id.as_str(),
+                place,
+                quay,
+                location,
+            });
+        }
+        if let Some(place) = self.stop_places.get(id) {
+            return place
+                .location
+                .map(|location| StopRef::Place { place, location });
+        }
+        let point = self.scheduled_points.get(id)?;
+        point
+            .location
+            .map(|location| StopRef::Point { point, location })
+    }
+
     pub fn line_of_pattern(&self, pattern: &str) -> Option<&str> {
         let pattern = self.patterns.get(pattern)?;
         pattern.line.as_deref().or_else(|| {
