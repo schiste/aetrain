@@ -43,6 +43,11 @@ export const HOT_RENDER_METRIC_INTERVAL_MS = 250;
 export const CITY_POP_FADE_RATIO = 1.6;
 export const OCEAN_FILL_COLOR = "#0f1729";
 export const LANDMASS_FILL_COLOR = "#151d2e";
+// Countries the dataset does not cover yet: darker fill plus a faint diagonal
+// hatch, so "no data here" reads differently from "no rail network".
+export const UNCOVERED_LANDMASS_FILL_COLOR = "#0e1424";
+export const UNCOVERED_HATCH_COLOR = "rgba(148, 163, 184, 0.16)";
+export const UNCOVERED_HATCH_SIZE_PX = 8;
 export const WHEEL_PIXELS_PER_ZOOM_LEVEL = 120;
 export const BUTTON_ZOOM_DELTA = 0.35;
 // Per-frame edge cap applied ONLY during an active gesture, when the

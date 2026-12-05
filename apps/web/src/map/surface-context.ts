@@ -55,6 +55,8 @@ export interface SurfaceContext {
   readonly registryPlaces: PlannerPlace[];
   readonly registryPlaceWorld: WorldPoint[];
   readonly landmassPolygons: WorldPoint[][][];
+  /** Landmass of countries the dataset does not cover (hatched + dimmed). */
+  readonly uncoveredLandmassPolygons: WorldPoint[][][];
   readonly edgeRefs: PreparedEdge[];
   readonly viewChangeListeners: Set<ViewChangeListener>;
   readonly labelPool: HTMLDivElement[];
@@ -208,6 +210,21 @@ export function createSurfaceContext(options: CreateCanvasMapSurfaceOptions): Su
       ring.map((point) => mercatorProject(point.lon, point.lat))
     )
   );
+  const coveredCountrySet = new Set(
+    (options.coveredCountries ?? []).map((country) => country.trim().toLowerCase())
+  );
+  const uncoveredLandmassPolygons: WorldPoint[][][] =
+    coveredCountrySet.size === 0
+      ? []
+      : buildLandmassPolygons(
+          (borderData ?? []).filter(
+            (record) =>
+              typeof record?.n === "string" &&
+              !coveredCountrySet.has(record.n.trim().toLowerCase())
+          )
+        ).map((polygon) =>
+          polygon.map((ring) => ring.map((point) => mercatorProject(point.lon, point.lat)))
+        );
   const edgeRefs: PreparedEdge[] = graph.edges
     .map((edge): PreparedEdge | null => {
       const fromCity = graph.cityMap[edge.from];
@@ -299,6 +316,7 @@ export function createSurfaceContext(options: CreateCanvasMapSurfaceOptions): Su
     registryPlaces: [],
     registryPlaceWorld: [],
     landmassPolygons,
+    uncoveredLandmassPolygons,
     edgeRefs,
     viewChangeListeners: new Set<ViewChangeListener>(),
     labelPool: [],
