@@ -358,7 +358,8 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
     const urlBinding = bindPlannerUrlState({
       plannerStore,
       mapSurface,
-      cities: dataset.cities
+      cities: dataset.cities,
+      cityIdRedirects: dataset.cityIdRedirects
     });
     await urlBinding.hydrate();
     diagnostics.info("url state hydrated");

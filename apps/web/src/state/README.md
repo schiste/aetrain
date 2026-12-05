@@ -16,7 +16,10 @@ Current examples:
 - `planner-url-state.ts`: readable hash state. Writes `#v2;t=<city_ids>;...`,
   where `t=` lists canonical city IDs. It still reads the legacy `v1` format,
   which lists display names, and migrates those names to IDs on read
-  (`resolvePlannerUrlTrip`). The codec is TypeScript; there is no Rust URL codec.
+  (`resolvePlannerUrlTrip`). A `v2` id missing from the dataset is looked up in
+  the optional `city-id-redirects.json` map (old id -> current id, see
+  `../data/city-id-redirects.ts`) before being dropped. The codec is
+  TypeScript; there is no Rust URL codec.
 
 Rules:
 

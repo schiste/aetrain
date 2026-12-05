@@ -74,12 +74,42 @@ pub(super) fn build_aggregate_bundle(
             request.target.id
         );
     }
-    if !request.target.source_ids.is_empty() {
+    // Aggregates build from their input targets. The only sources they may
+    // declare are city-enrichment snapshots (e.g. the Wikidata settlements
+    // snapshot), which are fetched/pinned through the normal source machinery.
+    if let Some(source) = request
+        .sources
+        .iter()
+        .find(|source| source.definition.role.as_deref() != Some(CITY_ENRICHMENT_SOURCE_ROLE))
+    {
         bail!(
-            "aggregate target {} must not declare source_ids",
-            request.target.id
+            "aggregate target {} may only declare source_ids with role {}, found {}",
+            request.target.id,
+            CITY_ENRICHMENT_SOURCE_ROLE,
+            source.definition.id
         );
     }
+    let enrichment_snapshot = request
+        .optional_source_by_role(CITY_ENRICHMENT_SOURCE_ROLE)
+        .map(|source| {
+            let bytes = fs::read(&source.local_path).with_context(|| {
+                format!(
+                    "failed to read enrichment snapshot {}",
+                    source.local_path.display()
+                )
+            })?;
+            crate::WikidataSnapshot::from_json(&bytes).with_context(|| {
+                format!(
+                    "invalid enrichment snapshot for source {}",
+                    source.definition.id
+                )
+            })
+        })
+        .transpose()?;
+    let previous_cities = request
+        .previous_runtime_dir
+        .map(load_previous_runtime_cities)
+        .transpose()?;
 
     let dependency_inputs = request
         .target
@@ -90,8 +120,31 @@ pub(super) fn build_aggregate_bundle(
     let authority_registry =
         load_geometry_authority_registry(request.manifest_dir, request.target)?;
 
-    let source_snapshots = merge_source_snapshots(&dependency_inputs);
-    let source_artifacts = merge_source_artifacts(&dependency_inputs);
+    let mut source_snapshots = merge_source_snapshots(&dependency_inputs);
+    let mut source_artifacts = merge_source_artifacts(&dependency_inputs);
+    for source in &request.sources {
+        let target_root = request.output_root.join(&request.target.id);
+        source_snapshots.push(SourceSnapshot {
+            source_id: source.definition.id.clone(),
+            fetched_at: source.fetched_at.clone(),
+            version_hint: source
+                .probe_version
+                .clone()
+                .or_else(|| source.etag.clone())
+                .or_else(|| source.last_modified.clone()),
+        });
+        source_artifacts.push(PipelineSourceArtifact {
+            source_id: source.definition.id.clone(),
+            local_path: source_artifact_local_path_for_export(&source.local_path, &target_root),
+            fetched_at: source.fetched_at.clone(),
+            sha256: source.sha256.clone(),
+            version_hint: source
+                .probe_version
+                .clone()
+                .or_else(|| source.etag.clone())
+                .or_else(|| source.last_modified.clone()),
+        });
+    }
     let rejected_city_candidates = merge_rejected_city_candidates(&dependency_inputs);
     let mut notes = vec![format!(
         "Aggregated canonical outputs from {} validated targets.",
@@ -183,6 +236,15 @@ pub(super) fn build_aggregate_bundle(
             overlay_stats.station_promoted_count,
         );
     }
+    let country_authority_stats = apply_geometric_country_authority(
+        crate::CountryIndex::embedded(),
+        &mut merged_cities.cities,
+        &mut merged_cities.city_id_remap,
+        request.target.id.as_str(),
+        &mut merged_cities.issues,
+    );
+    insert_country_authority_counters(&mut counters, &country_authority_stats);
+    merged_cities.aliases = rebuild_alias_records(&merged_cities.cities);
     let pre_cleanup_station_mappings =
         merge_station_mappings(&dependency_inputs, &merged_cities.city_id_remap);
     cleanup_station_like_and_zz_residual_cities(
@@ -268,6 +330,20 @@ pub(super) fn build_aggregate_bundle(
             station_overlay_stats.conflict_count,
         );
     }
+    let (station_country_mismatch_count, station_country_unresolved_count) =
+        count_station_country_mismatches(
+            crate::CountryIndex::embedded(),
+            &stations,
+            &merged_cities.cities,
+        );
+    counters.insert(
+        "station_country_geometry_mismatch_count".to_string(),
+        station_country_mismatch_count,
+    );
+    counters.insert(
+        "station_country_geometry_unresolved_count".to_string(),
+        station_country_unresolved_count,
+    );
     let mut edges = merge_edges(&dependency_inputs, &merged_cities.city_id_remap);
     let mut edge_geometries =
         merge_edge_geometries(&dependency_inputs, &merged_cities.city_id_remap);
@@ -438,7 +514,35 @@ pub(super) fn build_aggregate_bundle(
             .filter(|pattern| pattern.replacement_bus)
             .count() as u64,
     );
-    apply_computed_city_enrichment(&mut merged_cities.cities, &edges);
+    if let Some(snapshot) = enrichment_snapshot.as_ref() {
+        let (enrichment_stats, sitelinks) =
+            apply_wikidata_enrichment(&mut merged_cities.cities, snapshot);
+        insert_wikidata_enrichment_counters(&mut counters, &enrichment_stats);
+        apply_interest_scores(&mut merged_cities.cities, &edges, &sitelinks);
+        merged_cities.aliases = rebuild_alias_records(&merged_cities.cities);
+        notes.push(format!(
+            "Wikidata enrichment matched {} cities ({} by existing QID, {} by name); {} ambiguous, {} unmatched.",
+            enrichment_stats.matched_existing_qid_count + enrichment_stats.matched_by_name_count,
+            enrichment_stats.matched_existing_qid_count,
+            enrichment_stats.matched_by_name_count,
+            enrichment_stats.ambiguous_count,
+            enrichment_stats.unmatched_count
+        ));
+    } else {
+        apply_computed_city_enrichment(&mut merged_cities.cities, &edges);
+    }
+    insert_population_coverage_counters(&mut counters, &merged_cities.cities);
+    let (city_id_redirects, city_id_redirect_stats) = build_city_id_redirects(
+        &merged_cities.cities,
+        &merged_cities.city_id_remap,
+        &country_authority_stats.id_changes,
+        previous_cities.as_deref(),
+    );
+    insert_city_redirect_counters(
+        &mut counters,
+        &city_id_redirect_stats,
+        previous_cities.is_some(),
+    );
     counters.insert(
         "residual_station_like_city_count".to_string(),
         merged_cities
@@ -492,6 +596,7 @@ pub(super) fn build_aggregate_bundle(
         counters,
         notes,
         source_artifacts,
+        city_id_redirects: Some(city_id_redirects),
     })
 }
 

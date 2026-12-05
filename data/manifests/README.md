@@ -134,6 +134,92 @@ sha256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
   validation failures, size-cap violations and hash mismatches are never
   retried.
 
+## City enrichment (Wikidata snapshot)
+
+A source with `adapter = "wikidata_sparql"` is a *snapshot* source: instead of
+one download, the pipeline queries `https://query.wikidata.org/sparql` and
+writes a deterministic JSON file (`cache/raw/<id>/wikidata-settlements.json`).
+
+```toml
+[[source]]
+id = "wikidata-settlements"
+kind = "supplementary"
+country_code = "ZZ"
+adapter = "wikidata_sparql"
+role = "city_enrichment"
+url = "https://query.wikidata.org/sparql"
+file_name = "wikidata-settlements.json"
+sparql_country_codes = ["AT", "CH", "CZ", ...]   # ISO 3166-1 alpha-2, one query series each
+```
+
+- Query: items with P17 = the country, coordinates (P625), a railway station
+  (Q55488) located in them (P131), and a settlement/municipality type
+  (Q486972 / Q15284). Per item: QID, coordinate, sitelink count, latest
+  point-in-time population (P1082), labels and aliases in en, de, fr, it, es,
+  nl, pl, cs, pt, sv, da, no, fi, hu, ro, plus native names (P1705).
+- Bounded and polite: pages of 400 items per country (`ORDER BY ?item`,
+  `LIMIT/OFFSET`, at most 200 pages per country), a 1.5 s pause between
+  requests, 3 attempts with backoff, and the shared client User-Agent
+  `aetrain-pipeline/0.1 (+https://github.com/schiste/aetrain)`.
+- Cached like every source. A cached snapshot is reused until `--force`;
+  there is no remote probe, so refreshing is always explicit. `--locked` never
+  queries: it requires a cached file whose sha256 matches the manifest pin and
+  `sources.lock.toml`. To publish a refresh: `fetch --force`, copy the new
+  sha256 from `sources.lock.toml` into the manifest `sha256` field, commit both.
+- Aggregate targets may list such a source in `source_ids` (the only sources
+  they may declare). The aggregate then enriches its cities from the cache.
+
+Enrichment rules (`pipeline/city_enrichment.rs`):
+
+- Matching: an existing `wikidata_qid` on the city wins; otherwise normalized
+  display name or alias (and its station-qualifier-stripped stem) must equal a
+  normalized Wikidata name, in the same country, within 15 km. Several
+  candidates: larger population, then more sitelinks, then nearer; a tie on
+  population and sitelinks is ambiguous and skipped (counted). When two cities
+  claim one entity the nearer one keeps it.
+- Applied: `wikidata_qid` (if missing), `population` (only when the city has
+  none), `aliases` (merged, de-duplicated by normalized form, at most 24 added;
+  `display_name` is never changed).
+- `interest_score` (1-10, recomputed for every city when a snapshot is
+  configured, deterministic): components on a log scale clamped to 0..1 are
+  sitelinks `ln(1+n)/ln(151)`, population `ln(p/1000)/ln(3000)`, stations
+  `ln(1+n)/ln(13)` and rail degree `ln(1+d)/ln(41)`. Matched cities:
+  `1 + 9*(0.40*sitelinks + 0.35*population + 0.10*stations + 0.15*degree)`.
+  Unmatched cities (no sitelinks) span 1-6: `1 + 5*(0.40*population +
+  0.30*stations + 0.30*degree)`. Station-shaped names are capped at 2.
+
+## Country from geometry and city ID redirects
+
+Aggregate targets assign every city's `country_code` from the vendored
+Natural Earth boundaries (`data/reference/`), using the feed country only as a
+fallback (see `ARCHITECTURE.md`, Decision 5). Counters and the
+`quality/city-data-report.json` artifact record corrections, unknown-country
+fills, border cases kept as the feed's, unresolved cities, Wikidata
+matched/ambiguous/unmatched counts and population coverage.
+
+Changed city IDs are published as `city-id-redirects.json` next to `cities.json`
+in the canonical and runtime exports:
+
+```json
+{ "schema_version": 1, "dataset_version": "...", "generated_at": "...",
+  "redirects": { "praha-de-979d6318": "praha-cz-979d6318" } }
+```
+
+Pass the previous production runtime directory so redirects cover every ID that
+vanished from `cities.json`:
+
+```sh
+cargo run -p aetrain-pipeline -- run --target europe-validated \
+  --previous-runtime apps/web/public/data/production \
+  --sync-web-debug apps/web/public/data/production
+```
+
+Without `--previous-runtime` only this run's own country corrections are
+emitted. For a vanished ID the order is: this run's renames/merges, same
+Wikidata QID, then same normalized name within 10 km (unique or clearly
+nearest). Live IDs are never redirected; IDs with no destination are counted
+(`city_id_redirect_unmapped_previous_count`).
+
 ## Ingestion drop accounting
 
 GTFS and station-reference ingestion skip rows that cannot be used. The skips

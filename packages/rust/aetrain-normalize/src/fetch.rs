@@ -502,6 +502,9 @@ fn fetch_one(
     existing_state: Option<&SourceStateRecord>,
     options: &FetchOptions,
 ) -> Result<FetchedSource> {
+    if definition.adapter == crate::WIKIDATA_ADAPTER_ID {
+        return fetch_wikidata_source(client, definition, cache_root, existing_state, options);
+    }
     let resolved = resolve_download_source(client, definition)?;
     let resolved_file_name = definition.resolved_file_name_for_url(&resolved.download_url);
     let local_path = cache_root
@@ -592,6 +595,84 @@ fn fetch_one(
             .get(header::CONTENT_LENGTH)
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.parse::<u64>().ok()),
+        sha256,
+        status: FetchStatus::Downloaded,
+    })
+}
+
+/// Wikidata snapshot sources are not a single download: the pipeline queries the
+/// SPARQL endpoint (paged per country, rate limited) and writes the result as a
+/// deterministic JSON file, which is then pinned/locked like any other source.
+/// A cached snapshot is reused until `--force`; there is no remote probe, so
+/// refreshing is always an explicit act (and `--locked` never queries).
+fn fetch_wikidata_source(
+    client: &Client,
+    definition: &SourceDefinition,
+    cache_root: &Path,
+    existing_state: Option<&SourceStateRecord>,
+    options: &FetchOptions,
+) -> Result<FetchedSource> {
+    let file_name = definition.resolved_file_name();
+    let local_path = cache_root.join("raw").join(&definition.id).join(&file_name);
+    let cached_state = existing_state.filter(|state| {
+        !options.force
+            && local_path.exists()
+            && definition
+                .sha256
+                .as_deref()
+                .is_none_or(|pin| pin.eq_ignore_ascii_case(&state.sha256))
+    });
+    if let Some(state) = cached_state {
+        return Ok(FetchedSource {
+            definition: definition.clone(),
+            resolved_url: definition.url.clone(),
+            local_path,
+            fetched_at: state.fetched_at.clone(),
+            probe_version: state.probe_version.clone(),
+            etag: None,
+            last_modified: None,
+            content_length: state.content_length,
+            sha256: state.sha256.clone(),
+            status: FetchStatus::SkippedUpToDate,
+        });
+    }
+    if options.locked {
+        bail!(
+            "locked mode cannot query Wikidata: source {} has no cached snapshot matching its pin; refresh it with a non-locked fetch and commit the new sha256",
+            definition.id
+        );
+    }
+
+    let snapshot = crate::fetch_wikidata_snapshot(
+        client,
+        &definition.url,
+        &definition.sparql_country_codes,
+        &crate::WikidataFetchOptions::default(),
+    )
+    .with_context(|| format!("failed to fetch Wikidata snapshot for {}", definition.id))?;
+    let bytes = snapshot.to_json_bytes()?;
+    let sha256 = hex::encode(Sha256::digest(&bytes));
+    verify_pin(definition, &sha256)?;
+
+    let parent = local_path
+        .parent()
+        .ok_or_else(|| anyhow!("invalid local cache path {}", local_path.display()))?;
+    fs::create_dir_all(parent).with_context(|| format!("failed to create {}", parent.display()))?;
+    let tmp_path = local_path.with_extension("tmp");
+    fs::write(&tmp_path, &bytes)
+        .with_context(|| format!("failed to write {}", tmp_path.display()))?;
+    fs::rename(&tmp_path, &local_path)
+        .with_context(|| format!("failed to move {} into place", local_path.display()))?;
+
+    Ok(FetchedSource {
+        definition: definition.clone(),
+        resolved_url: definition.url.clone(),
+        local_path,
+        fetched_at: now_utc_rfc3339()?,
+        probe_version: Some(format!("{} entities", snapshot.entities.len())),
+        etag: None,
+        last_modified: None,
+        content_length: Some(bytes.len() as u64),
         sha256,
         status: FetchStatus::Downloaded,
     })
@@ -1198,6 +1279,7 @@ mod tests {
             include_service_classes: vec![ServiceClass::Regional],
             notes: None,
             sha256: None,
+            sparql_country_codes: Vec::new(),
         }
     }
 

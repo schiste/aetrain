@@ -95,6 +95,12 @@ pub(super) fn export_pipeline_target(
         None
     };
 
+    if let Some(redirects) = &artifacts.city_id_redirects {
+        for dir in [&canonical_dir, &web_dir].into_iter().flatten() {
+            write_city_id_redirects(dir, redirects, dataset_version, generated_at)?;
+        }
+    }
+
     let web_debug_dir = if target.web_debug_export {
         let runtime_dir = target_root.join("runtime").join("web-debug");
         recreate_dir(&runtime_dir)?;
@@ -107,6 +113,9 @@ pub(super) fn export_pipeline_target(
             registry_overlay.as_ref(),
             &attribution,
         )?;
+        if let Some(redirects) = &artifacts.city_id_redirects {
+            write_city_id_redirects(&runtime_dir, redirects, dataset_version, generated_at)?;
+        }
         Some(runtime_dir)
     } else {
         None
@@ -203,6 +212,10 @@ pub(super) fn export_pipeline_target(
     write_json(
         &quality_dir.join("country-quality.json"),
         &quality_report.country_quality,
+    )?;
+    write_json(
+        &quality_dir.join("city-data-report.json"),
+        &quality_report.city_data_report,
     )?;
     write_json(
         &quality_dir.join("registry-match-report.json"),

@@ -91,14 +91,23 @@ export async function createWasmPlannerModel(
     options.routePairs
   );
 
-  const wasmNodes: PlannerNodeInput[] = cities.map((city) => ({
+  // Aliases ride along from the dataset's search index (indexed by position in
+  // `cities`) so the Rust engine can match exonyms like "Vienna" -> Wien.
+  const aliasesByCityIndex = new Map<number, string[]>();
+  for (const entry of options.searchIndex ?? []) {
+    if (entry.aliasesNormalized && entry.aliasesNormalized.length > 0) {
+      aliasesByCityIndex.set(entry.cityIndex, entry.aliasesNormalized);
+    }
+  }
+  const wasmNodes: PlannerNodeInput[] = cities.map((city, cityIndex) => ({
     id: city.id,
     name: city.name,
     lat: city.lat,
     lon: city.lon,
     country: city.country,
     population: city.pop,
-    interest: city.interest
+    interest: city.interest,
+    aliases: aliasesByCityIndex.get(cityIndex) ?? []
   }));
   const wasmEdges: PlannerEdgeInput[] = derivedEdges.map((edge) => ({
     from: edge.from,
@@ -529,6 +538,7 @@ function createSearchIndex(
         city,
         cityNameNormalized: entry.cityNameNormalized,
         countryNormalized: entry.countryNormalized,
+        aliasesNormalized: entry.aliasesNormalized ?? [],
         searchText: entry.searchText
       });
     }
@@ -550,6 +560,7 @@ function createSearchIndex(
         city,
         cityNameNormalized,
         countryNormalized,
+        aliasesNormalized: [],
         searchText: `${cityNameNormalized} ${countryNormalized}`
       };
     });

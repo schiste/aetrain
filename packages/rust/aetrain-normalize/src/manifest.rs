@@ -76,6 +76,10 @@ pub struct SourceDefinition {
     /// when fetching in locked mode.
     #[serde(default)]
     pub sha256: Option<String>,
+    /// ISO 3166-1 alpha-2 countries to query, for `adapter = "wikidata_sparql"`
+    /// snapshot sources (one bounded, paged query series per country).
+    #[serde(default)]
+    pub sparql_country_codes: Vec<String>,
 }
 
 impl SourceDefinition {
@@ -491,6 +495,7 @@ mod tests {
             ],
             notes: Some("Fastest-travel-time only".to_string()),
             sha256: None,
+            sparql_country_codes: Vec::new(),
         };
 
         assert!(source.is_stage_one_compatible());
@@ -517,6 +522,7 @@ mod tests {
             include_service_classes: vec![ServiceClass::Regional],
             notes: None,
             sha256: None,
+            sparql_country_codes: Vec::new(),
         };
 
         assert_eq!(source.resolved_file_name(), "from-manifest.zip");
@@ -544,6 +550,7 @@ mod tests {
             include_service_classes: Vec::new(),
             notes: None,
             sha256: None,
+            sparql_country_codes: Vec::new(),
         };
 
         assert!(source.is_stage_one_compatible());
@@ -570,6 +577,7 @@ mod tests {
             include_service_classes: vec![ServiceClass::Regional],
             notes: None,
             sha256: None,
+            sparql_country_codes: Vec::new(),
         };
 
         assert_eq!(

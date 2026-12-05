@@ -169,6 +169,7 @@ impl PipelineAdapter for SncfAdapter {
                 format!("target={}", request.target.id),
             ],
             source_artifacts: Vec::new(),
+            city_id_redirects: None,
         })
     }
 }
@@ -339,6 +340,7 @@ impl PipelineAdapter for GtfsBasicAdapter {
                 format!("country_code={country_code}"),
             ],
             source_artifacts: Vec::new(),
+            city_id_redirects: None,
         })
     }
 }

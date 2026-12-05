@@ -22,6 +22,8 @@ export interface PlannerNodeInput {
   country: string;
   population: number;
   interest: number;
+  /** Searchable alternative names (exonyms etc.); never shown as the name. */
+  aliases?: readonly string[];
 }
 
 export interface PlannerEdgeInput {
