@@ -34,8 +34,9 @@
 //   --dry-run           print the plan (sizes, compression) and exit; no network
 //                       writes, no wrangler calls
 //
-// Uploads use `npx wrangler r2 object put --remote` (the logged-in OAuth
-// session). No API tokens are created or required.
+// Uploads use `npx wrangler r2 object put --remote`: the logged-in OAuth
+// session locally, or CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID from the
+// environment in CI (.github/workflows/data-refresh.yml, docs/data-refresh.md).
 // -----------------------------------------------------------------------------
 
 import { execFile } from "node:child_process";

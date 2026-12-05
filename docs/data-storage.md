@@ -37,7 +37,8 @@ Rules:
   new dataset adds a new directory and flips `current.json` last, after every
   object was re-downloaded and its size and sha256 checked against
   `manifest.json`.
-- Old versions stay in the bucket for rollback (re-point `current.json`).
+- Old versions stay in the bucket for rollback (re-point `current.json` with
+  `scripts/rollback-dataset.sh`, see [data-refresh.md](./data-refresh.md)).
   Delete old versions with `wrangler r2 object delete` when space matters.
 
 ## Producing the layout

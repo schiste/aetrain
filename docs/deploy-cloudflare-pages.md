@@ -62,6 +62,11 @@ credentials for data. Switching the data origin (for example to a custom
 domain) means changing `.env.production`, the `_headers` `connect-src`, and
 `infra/r2/cors.json` together.
 
+Data releases are normally produced by the weekly `data-refresh` workflow
+(quality-gated, publishes on schedule); its secrets, dry runs and the rollback
+procedure (`scripts/rollback-dataset.sh`) are in
+[data-refresh.md](./data-refresh.md).
+
 To build against the checked-in test fixture instead (what CI e2e does), run
 `npm run build:e2e` in `apps/web`.
 
