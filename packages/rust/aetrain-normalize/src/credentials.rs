@@ -457,6 +457,7 @@ mod tests {
             auth,
             licence_acceptance: None,
             url_env: None,
+            credential_origins: Vec::new(),
             request_headers: Default::default(),
             converter: None,
             probe: true,

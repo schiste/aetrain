@@ -289,6 +289,23 @@ auth = { kind = "bearer", env = "SOME_TOKEN" }
   stored in `sources.lock.toml` and `data/cache/source-state.json` never
   contains them (query keys are not part of the stored URL), and every error
   message is scrubbed of the secret values (raw and percent-encoded).
+- **Credential origins.** Credentials are only sent to an allowed origin
+  (scheme, host and effective port; default ports are normalised). The allowed
+  origin is that of the source's `url`. When a `resolver` returns a download
+  link on another host the fetch fails, naming only the source id and the
+  host, and no request (probe or download) is sent there. If a provider
+  legitimately serves files from a CDN host, list it explicitly:
+
+  ```toml
+  credential_origins = ["https://cdn.example.com"]  # resolver links to this CDN
+  ```
+
+  Entries must be bare `https` origins (no userinfo, path, query or fragment);
+  the manifest fails to load otherwise. `url_env` sources are exempt because
+  the environment URL itself is the trusted location (cross-origin redirects
+  are still refused). No current credentialed source uses a resolver, so none
+  needs `credential_origins`; the check is enforced at runtime rather than by
+  forbidding `auth` + `resolver` at load, since same-origin resolvers are fine.
 - Missing or empty variable: the source is **skipped with a warning** on
   stderr, the targets that depend on its schedule are dropped from the run
   (and from aggregates such as `europe-validated`), and the rest builds. With

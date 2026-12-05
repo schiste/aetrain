@@ -5,7 +5,7 @@ use std::{
 };
 
 use aetrain_domain::{CityId, ServiceClass, SourceRef};
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::credentials::{LicenceAcceptance, SourceAuth};
@@ -99,6 +99,11 @@ pub struct SourceDefinition {
     /// placeholder and `file_name` becomes mandatory.
     #[serde(default)]
     pub url_env: Option<String>,
+    /// Extra https origins (`https://host[:port]`, no path or query) that may
+    /// receive this source's `auth` credentials, besides the origin of `url`.
+    /// Only for providers whose resolver legitimately points at a CDN host.
+    #[serde(default)]
+    pub credential_origins: Vec<String>,
     /// Extra static, non-secret request headers (e.g. `Accept-Encoding`).
     #[serde(default)]
     pub request_headers: BTreeMap<String, String>,
@@ -126,6 +131,37 @@ pub enum SourceConverter {
 }
 
 impl SourceDefinition {
+    /// Parses and validates `credential_origins`: each must be an `https`
+    /// origin with a host and no userinfo, path, query or fragment.
+    pub fn validated_credential_origins(&self) -> Result<Vec<reqwest::Url>> {
+        self.credential_origins
+            .iter()
+            .map(|raw| {
+                let url = reqwest::Url::parse(raw).map_err(|_| {
+                    anyhow!(
+                        "source {} has an invalid credential_origins entry {raw:?}",
+                        self.id
+                    )
+                })?;
+                let bare = url.scheme() == "https"
+                    && url.host_str().is_some()
+                    && url.username().is_empty()
+                    && url.password().is_none()
+                    && matches!(url.path(), "" | "/")
+                    && url.query().is_none()
+                    && url.fragment().is_none();
+                if !bare {
+                    bail!(
+                        "source {} credential_origins entry {raw:?} must be an https origin \
+                         (https://host[:port]) without userinfo, path, query or fragment",
+                        self.id
+                    );
+                }
+                Ok(url)
+            })
+            .collect()
+    }
+
     pub fn is_stage_one_compatible(&self) -> bool {
         self.active
     }
@@ -365,7 +401,14 @@ impl SourceManifest {
     pub fn load(path: &Path) -> anyhow::Result<Self> {
         let raw = fs::read_to_string(path)
             .with_context(|| format!("failed to read manifest {}", path.display()))?;
-        toml::from_str(&raw).with_context(|| format!("failed to parse manifest {}", path.display()))
+        let manifest: Self = toml::from_str(&raw)
+            .with_context(|| format!("failed to parse manifest {}", path.display()))?;
+        for source in &manifest.sources {
+            source
+                .validated_credential_origins()
+                .with_context(|| format!("invalid manifest {}", path.display()))?;
+        }
+        Ok(manifest)
     }
 
     pub fn active_sources(&self) -> Vec<&SourceDefinition> {
@@ -562,6 +605,7 @@ mod tests {
             auth: None,
             licence_acceptance: None,
             url_env: None,
+            credential_origins: Vec::new(),
             request_headers: Default::default(),
             converter: None,
             probe: true,
@@ -596,6 +640,7 @@ mod tests {
             auth: None,
             licence_acceptance: None,
             url_env: None,
+            credential_origins: Vec::new(),
             request_headers: Default::default(),
             converter: None,
             probe: true,
@@ -631,6 +676,7 @@ mod tests {
             auth: None,
             licence_acceptance: None,
             url_env: None,
+            credential_origins: Vec::new(),
             request_headers: Default::default(),
             converter: None,
             probe: true,
@@ -665,6 +711,7 @@ mod tests {
             auth: None,
             licence_acceptance: None,
             url_env: None,
+            credential_origins: Vec::new(),
             request_headers: Default::default(),
             converter: None,
             probe: true,
@@ -803,5 +850,34 @@ mod tests {
             .map(|target| target.id.as_str())
             .collect::<Vec<_>>();
         assert_eq!(ids, vec!["fr", "de", "europe"]);
+    }
+
+    #[test]
+    fn credential_origins_must_be_bare_https_origins() {
+        let mut source: SourceDefinition = toml::from_str(
+            "id = \"s\"\nkind = \"gtfs\"\ncountry_code = \"XX\"\nadapter = \"gtfs_basic\"\n\
+             url = \"https://example.com/f.zip\"\nactive = true\n",
+        )
+        .unwrap();
+        source.credential_origins = vec!["https://cdn.example.com".to_string()];
+        assert_eq!(source.validated_credential_origins().unwrap().len(), 1);
+        for bad in [
+            "http://cdn.example.com",
+            "https://cdn.example.com/path",
+            "https://cdn.example.com/?q=1",
+            "https://user:pw@cdn.example.com",
+            "cdn.example.com",
+        ] {
+            source.credential_origins = vec![bad.to_string()];
+            assert!(source.validated_credential_origins().is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn shipped_source_manifests_load_with_credential_origin_validation() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../data/manifests");
+        let path = dir.join("europe.gtfs.sources.toml");
+        let manifest = SourceManifest::load(&path).expect("shipped manifest loads");
+        assert!(manifest.sources.iter().any(|source| source.auth.is_some()));
     }
 }

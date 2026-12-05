@@ -583,6 +583,46 @@ fn ensure_secure_transport(definition: &SourceDefinition, url: &str) -> Result<(
     Ok(())
 }
 
+/// Returns the credentials that may be attached to a request for `url`, or an
+/// error when `url` is not an allowed origin. `url_env` sources trust the
+/// environment-supplied URL itself (the redirect client stops cross-origin
+/// hops). Otherwise the URL's origin (scheme, host, effective port) must equal
+/// the origin of `definition.url` or a `credential_origins` entry. Errors name
+/// the source and the host only, never the URL or query.
+fn credentials_for_url<'a>(
+    definition: &SourceDefinition,
+    access: &'a ResolvedSourceAccess,
+    url: &str,
+) -> Result<Option<&'a ResolvedAuth>> {
+    let Some(auth) = access.auth.as_ref() else {
+        return Ok(None);
+    };
+    if access.url_override.is_some() {
+        return Ok(Some(auth));
+    }
+    let parsed = Url::parse(url)
+        .map_err(|_| anyhow!("source {} resolved to an invalid URL", definition.id))?;
+    // Load-time validation enforces https; parse leniently here.
+    let mut allowed: Vec<Url> = definition
+        .credential_origins
+        .iter()
+        .filter_map(|raw| Url::parse(raw).ok())
+        .collect();
+    if let Ok(configured) = Url::parse(&definition.url) {
+        allowed.push(configured);
+    }
+    let origin = parsed.origin();
+    if origin.is_tuple() && allowed.iter().any(|candidate| candidate.origin() == origin) {
+        return Ok(Some(auth));
+    }
+    bail!(
+        "source {} resolved to host {} which is not an allowed credential origin; \
+         refusing to send credentials (add it to credential_origins if intended)",
+        definition.id,
+        parsed.host_str().unwrap_or("<none>")
+    )
+}
+
 fn fetch_one(
     client: &Client,
     definition: &SourceDefinition,
@@ -633,6 +673,9 @@ fn fetch_one(
         None => raw_path.clone(),
     };
     ensure_secure_transport(definition, &resolved.download_url)?;
+    // The only value that reaches the probe and download requests; credentials
+    // never go to a host the manifest did not allow.
+    let auth = credentials_for_url(definition, access, &resolved.download_url)?;
     let local_file_url = resolved.download_url.starts_with("file://");
 
     let mut remote_state = if local_file_url || !definition.probe {
@@ -642,7 +685,7 @@ fn fetch_one(
             client,
             &resolved.download_url,
             &definition.request_headers,
-            access.auth.as_ref(),
+            auth,
         )?
     };
     if let Some(probe_url) = definition.version_probe_url.as_deref() {
@@ -704,7 +747,7 @@ fn fetch_one(
                     download_attempt(
                         client,
                         definition,
-                        access.auth.as_ref(),
+                        auth,
                         &resolved.download_url,
                         &resolved_file_name,
                         &tmp_path,
@@ -1601,6 +1644,7 @@ mod tests {
             auth: None,
             licence_acceptance: None,
             url_env: None,
+            credential_origins: Vec::new(),
             request_headers: Default::default(),
             converter: None,
             probe: true,
@@ -1921,6 +1965,7 @@ mod auth_tests {
             auth: None,
             licence_acceptance: None,
             url_env: None,
+            credential_origins: Vec::new(),
             request_headers: Default::default(),
             converter: None,
             probe: true,
@@ -2171,6 +2216,7 @@ mod hardening_tests {
             auth: None,
             licence_acceptance: None,
             url_env: None,
+            credential_origins: Vec::new(),
             request_headers: Default::default(),
             converter: None,
             probe: true,
@@ -2350,6 +2396,100 @@ mod hardening_tests {
         assert!(text.contains("not https"), "{text}");
         assert!(!text.contains(SECRET));
         let _ = fs::remove_dir_all(cache);
+    }
+
+    fn resolver_source(def_origin: &str, page: &str) -> SourceDefinition {
+        let mut def = source("res", &format!("{def_origin}/feed.zip"));
+        def.auth = query_auth();
+        def.resolver = Some(SourceResolver::HtmlLatestMatch {
+            page_url: format!("{page}/index.html"),
+            href_pattern: r"\.zip$".to_string(),
+        });
+        def
+    }
+
+    fn html_page(href: &str) -> (String, Arc<Mutex<Vec<String>>>) {
+        let body = format!("<a href=\"{href}\">latest</a>").into_bytes();
+        serve(ok_head(body.len()), body)
+    }
+
+    fn run(def: SourceDefinition, tag: &str) -> (Result<Vec<FetchedSource>>, std::path::PathBuf) {
+        let cache = crate::test_util::unique_temp_path(tag);
+        let result = fetch_sources_with_options(
+            &manifest(def),
+            &cache,
+            &options(PipelineEnv::from_pairs(&[("TEST_KEY", SECRET)])),
+        );
+        (result, cache)
+    }
+
+    #[test]
+    fn resolver_pointing_at_a_foreign_host_never_receives_credentials() {
+        let zip = tiny_zip();
+        let (foreign, foreign_seen) = serve(ok_head(zip.len()), zip);
+        let (origin, origin_seen) = serve(ok_head(0), Vec::new());
+        let (page, _) = html_page(&format!("{foreign}/steal.zip"));
+        let def = resolver_source(&origin, &page);
+        assert!(def.probe, "the HEAD probe path must be covered");
+        let (result, cache) = run(def, "aetrain-foreign-resolver");
+        let text = format!("{:#}", result.unwrap_err());
+        assert!(text.contains("res"), "{text}");
+        assert!(text.contains("127.0.0.1"), "{text}");
+        assert!(text.contains("credential origin"), "{text}");
+        assert!(!text.contains(SECRET), "{text}");
+        assert!(!text.contains("steal.zip"), "{text}");
+        assert!(foreign_seen.lock().unwrap().is_empty(), "no request at all");
+        assert!(origin_seen.lock().unwrap().is_empty());
+        let _ = fs::remove_dir_all(cache);
+    }
+
+    #[test]
+    fn resolver_pointing_at_the_configured_origin_gets_credentials() {
+        let zip = tiny_zip();
+        let (origin, origin_seen) = serve(ok_head(zip.len()), zip);
+        let (page, _) = html_page(&format!("{origin}/latest.zip"));
+        let (result, cache) = run(resolver_source(&origin, &page), "aetrain-same-resolver");
+        assert_eq!(result.unwrap()[0].status, FetchStatus::Downloaded);
+        let heads = origin_seen.lock().unwrap();
+        assert!(
+            heads.iter().any(|head| head.starts_with("HEAD")),
+            "probe sent"
+        );
+        assert!(
+            heads.iter().all(|head| head.contains(SECRET)),
+            "probe and download both carry the key: {heads:?}"
+        );
+        let _ = fs::remove_dir_all(cache);
+    }
+
+    #[test]
+    fn credential_origins_allow_a_listed_cdn() {
+        let zip = tiny_zip();
+        let (cdn, cdn_seen) = serve(ok_head(zip.len()), zip);
+        let (origin, _) = serve(ok_head(0), Vec::new());
+        let (page, _) = html_page(&format!("{cdn}/latest.zip"));
+        let mut def = resolver_source(&origin, &page);
+        def.credential_origins = vec![cdn.clone()];
+        let (result, cache) = run(def, "aetrain-cdn-resolver");
+        assert_eq!(result.unwrap()[0].status, FetchStatus::Downloaded);
+        assert!(!cdn_seen.lock().unwrap().is_empty());
+        let _ = fs::remove_dir_all(cache);
+    }
+
+    #[test]
+    fn credential_origin_comparison_normalises_default_ports_and_case() {
+        let mut def = source("o", "https://Example.COM:443/feed.zip");
+        def.auth = query_auth();
+        def.credential_origins = vec!["https://cdn.example.net".to_string()];
+        let env = PipelineEnv::from_pairs(&[("TEST_KEY", SECRET)]);
+        let access = resolve_source_access(&def, &env).unwrap();
+        let check = |url: &str| credentials_for_url(&def, &access, url).map(|auth| auth.is_some());
+        assert!(check("https://example.com/other.zip").unwrap());
+        assert!(check("https://cdn.example.net:443/x.zip").unwrap());
+        assert!(check("https://example.com:8443/x.zip").is_err());
+        assert!(check("http://example.com/x.zip").is_err());
+        assert!(check("https://example.com.evil.test/x.zip").is_err());
+        assert!(check("https://cdn.example.net@evil.test/x.zip").is_err());
     }
 
     #[test]
