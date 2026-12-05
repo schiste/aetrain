@@ -1051,4 +1051,38 @@ mod tests {
             .collect();
         assert_eq!(decoded, expected);
     }
+
+    #[test]
+    fn layout_includes_city_id_redirects_in_manifest() {
+        let flat = crate::test_util::unique_temp_path("aetrain-layout-flat");
+        let out = crate::test_util::unique_temp_path("aetrain-layout-out");
+        fs::create_dir_all(&flat).unwrap();
+        let write = |name: &str, body: &str| fs::write(flat.join(name), body).unwrap();
+        write(
+            "meta.json",
+            r#"{"dataset_version":"v-test","generated_at":"2026-01-01T00:00:00Z"}"#,
+        );
+        write(
+            "cities.json",
+            r#"[{"city_id":"a","display_name":"A","country_code":"FR","location":{"lat":45.0,"lon":5.0}}]"#,
+        );
+        write("edges.json", "[]");
+        write("edge-geometries.json", r#"{"geometries":[]}"#);
+        write(
+            "city-id-redirects.json",
+            r#"{"schema_version":1,"dataset_version":"v-test","generated_at":"x","redirects":{"old":"a"}}"#,
+        );
+        let summary = build_dataset_layout(&flat, &out).expect("layout builds");
+        let manifest: serde_json::Value =
+            read_json(&summary.dataset_dir.join("manifest.json")).unwrap();
+        let listed = manifest["artifacts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["path"] == "city-id-redirects.json");
+        assert!(listed, "redirects artifact must be listed in the manifest");
+        assert!(summary.dataset_dir.join("city-id-redirects.json").exists());
+        let _ = fs::remove_dir_all(flat);
+        let _ = fs::remove_dir_all(out);
+    }
 }

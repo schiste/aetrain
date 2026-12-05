@@ -18,7 +18,7 @@
 // (scripts/build-fixture-dataset.sh does both.)
 // -----------------------------------------------------------------------------
 
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 function parseArgs(argv) {
@@ -103,6 +103,16 @@ function main() {
   write("station-complexes.json", readJson(join(args.input, "station-complexes.json")));
   write("station-rail-anchors.json", readJson(join(args.input, "station-rail-anchors.json")));
   write("attribution.json", readJson(join(args.input, "attribution.json")));
+  // Optional id-redirects artifact: keep only redirects that resolve to a kept city.
+  const redirectsPath = join(args.input, "city-id-redirects.json");
+  if (existsSync(redirectsPath)) {
+    const redirects = readJson(redirectsPath);
+    const keptIds = new Set(keptCities.map((city) => city.city_id));
+    write("city-id-redirects.json", {
+      ...redirects,
+      redirects: Object.fromEntries(Object.entries(redirects.redirects ?? {}).filter(([, to]) => keptIds.has(to)))
+    });
+  }
   write("edge-geometries/chunk-0000.json", geometries);
   write("edge-geometries.manifest.json", {
     version: 1,
