@@ -23,8 +23,9 @@ pub use manifest::{
     TargetDefinition,
 };
 pub use pipeline::{
-    AdapterBuildArtifacts, AdapterBuildRequest, PipelineAdapter, PipelineArtifactManifest,
-    PipelineAttributionFile, PipelineBuildSummary, PipelineOutputPaths, PipelineSourceArtifact,
+    AdapterBuildArtifacts, AdapterBuildRequest, DatasetLayoutSummary, LayoutOptions,
+    PipelineAdapter, PipelineArtifactManifest, PipelineAttributionFile, PipelineBuildSummary,
+    PipelineOutputPaths, PipelineSourceArtifact, build_dataset_layout, build_dataset_layout_with,
     build_pipeline_target, sync_web_debug_artifacts,
 };
 pub use sncf::{

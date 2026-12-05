@@ -52,6 +52,7 @@ mod cleanup;
 mod close_nodes;
 mod constants;
 mod export;
+mod layout_export;
 mod merge_records;
 mod name_matching;
 mod quality_report;
@@ -82,6 +83,9 @@ use self::cleanup::*;
 use self::close_nodes::*;
 use self::constants::*;
 use self::export::*;
+pub use self::layout_export::{
+    DatasetLayoutSummary, LayoutOptions, build_dataset_layout, build_dataset_layout_with,
+};
 use self::merge_records::*;
 use self::name_matching::*;
 use self::quality_report::*;
