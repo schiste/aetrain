@@ -101,6 +101,14 @@ pub struct SourceDefinition {
     /// Post-download conversion to GTFS for non-GTFS payloads.
     #[serde(default)]
     pub converter: Option<SourceConverter>,
+    /// Whether to send a HEAD request to detect upstream changes. Set to
+    /// `false` for quota-limited APIs: a cached copy is then reused until it is
+    /// older than `refresh_after_hours` (never, when unset) or `--force`.
+    #[serde(default = "default_true")]
+    pub probe: bool,
+    /// Maximum age of a cached copy of a `probe = false` source, in hours.
+    #[serde(default)]
+    pub refresh_after_hours: Option<u64>,
 }
 
 /// Converts a downloaded non-GTFS payload into a GTFS archive that the normal
@@ -531,6 +539,8 @@ mod tests {
             url_env: None,
             request_headers: Default::default(),
             converter: None,
+            probe: true,
+            refresh_after_hours: None,
         };
 
         assert!(source.is_stage_one_compatible());
@@ -562,6 +572,8 @@ mod tests {
             url_env: None,
             request_headers: Default::default(),
             converter: None,
+            probe: true,
+            refresh_after_hours: None,
         };
 
         assert_eq!(source.resolved_file_name(), "from-manifest.zip");
@@ -594,6 +606,8 @@ mod tests {
             url_env: None,
             request_headers: Default::default(),
             converter: None,
+            probe: true,
+            refresh_after_hours: None,
         };
 
         assert!(source.is_stage_one_compatible());
@@ -625,6 +639,8 @@ mod tests {
             url_env: None,
             request_headers: Default::default(),
             converter: None,
+            probe: true,
+            refresh_after_hours: None,
         };
 
         assert_eq!(

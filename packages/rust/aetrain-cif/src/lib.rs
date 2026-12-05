@@ -139,21 +139,52 @@ fn is_msn_name(name: &str) -> bool {
         .ends_with("MSN")
 }
 
-/// Raw CIF inputs read from disk.
-struct CifInputs {
-    mca: Vec<Vec<u8>>,
-    msn: Vec<u8>,
+/// Everything extracted from the CIF files, ready for GTFS generation.
+struct ParsedInputs {
+    header: records::CifHeader,
+    schedules: Vec<records::Schedule>,
+    msn: Vec<records::MsnStation>,
 }
 
-fn read_cif_inputs(path: &Path, options: &ConvertOptions) -> Result<CifInputs> {
+fn dedup_schedules(schedules: Vec<records::Schedule>) -> Vec<records::Schedule> {
+    // Later files may delete/replace schedules from earlier ones: keep the
+    // last copy of each (uid, start date, STP) identity.
+    let mut seen = std::collections::HashMap::new();
+    for (position, schedule) in schedules.iter().enumerate() {
+        seen.insert(schedule.key(), position);
+    }
+    schedules
+        .into_iter()
+        .enumerate()
+        .filter(|(position, schedule)| seen.get(&schedule.key()) == Some(position))
+        .map(|(_, schedule)| schedule)
+        .collect()
+}
+
+/// Streams the CIF zip (or plain MCA file) from disk. Files are parsed line by
+/// line, so only the retained passenger schedules are held in memory, never
+/// the multi-hundred-megabyte extract itself.
+fn read_cif_inputs(path: &Path, options: &ConvertOptions) -> Result<ParsedInputs> {
+    let filter = PassengerFilter {
+        include_bus_and_ship: options.include_bus_and_ship,
+    };
     let mut file =
         File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
     let mut magic = [0u8; 2];
     let is_zip = file.read(&mut magic)? == 2 && &magic == b"PK";
     drop(file);
+
+    let mut header = records::CifHeader::default();
+    let mut schedules = Vec::new();
+    let mut absorb = |parsed: records::ParsedCif, schedules: &mut Vec<records::Schedule>| {
+        if parsed.header.extract_date.is_some() {
+            header = parsed.header;
+        }
+        schedules.extend(parsed.schedules);
+    };
+
     if is_zip {
-        let file = File::open(path)?;
-        let mut archive = ZipArchive::new(file).context("failed to open CIF zip")?;
+        let mut archive = ZipArchive::new(File::open(path)?).context("failed to open CIF zip")?;
         let mut mca_names = Vec::new();
         let mut msn_name = None;
         for index in 0..archive.len() {
@@ -169,26 +200,31 @@ fn read_cif_inputs(path: &Path, options: &ConvertOptions) -> Result<CifInputs> {
             bail!("CIF zip contains no MCA (schedule) file");
         }
         let msn_name = msn_name.context("CIF zip contains no MSN (station names) file")?;
-        let mut mca = Vec::new();
         for name in mca_names {
-            let mut bytes = Vec::new();
-            archive.by_name(&name)?.read_to_end(&mut bytes)?;
-            mca.push(bytes);
+            let entry = archive.by_name(&name)?;
+            let parsed = parse_schedules(BufReader::new(entry), &filter, schedules.len())?;
+            absorb(parsed, &mut schedules);
         }
-        let mut msn = Vec::new();
-        archive.by_name(&msn_name)?.read_to_end(&mut msn)?;
-        return Ok(CifInputs { mca, msn });
+        let msn = parse_msn(BufReader::new(archive.by_name(&msn_name)?))?;
+        return Ok(ParsedInputs {
+            header,
+            schedules: dedup_schedules(schedules),
+            msn,
+        });
     }
 
-    let mca = std::fs::read(path)?;
+    let parsed = parse_schedules(BufReader::new(File::open(path)?), &filter, 0)?;
+    absorb(parsed, &mut schedules);
     let msn_path = match &options.msn_path {
         Some(path) => path.clone(),
         None => find_sibling_msn(path)
             .context("plain MCA input needs an MSN file (pass msn_path or place it alongside)")?,
     };
-    Ok(CifInputs {
-        mca: vec![mca],
-        msn: std::fs::read(msn_path)?,
+    let msn = parse_msn(BufReader::new(File::open(msn_path)?))?;
+    Ok(ParsedInputs {
+        header,
+        schedules: dedup_schedules(schedules),
+        msn,
     })
 }
 
@@ -231,18 +267,7 @@ pub fn convert_bytes(
         }
         schedules.extend(parsed.schedules);
     }
-    // Later files may delete/replace schedules from earlier ones: re-run the
-    // identity de-duplication across files, keeping the later copy.
-    let mut seen = std::collections::HashMap::new();
-    for (position, schedule) in schedules.iter().enumerate() {
-        seen.insert(schedule.key(), position);
-    }
-    let schedules = schedules
-        .into_iter()
-        .enumerate()
-        .filter(|(position, schedule)| seen.get(&schedule.key()) == Some(position))
-        .map(|(_, schedule)| schedule)
-        .collect::<Vec<_>>();
+    let schedules = dedup_schedules(schedules);
 
     let msn_rows = parse_msn(BufReader::new(Cursor::new(msn)))?;
     let naptan = parse_naptan_rail(Cursor::new(naptan_csv))?;
@@ -277,10 +302,11 @@ pub fn convert_cif_to_gtfs(
     options: &ConvertOptions,
 ) -> Result<ConvertSummary> {
     let inputs = read_cif_inputs(cif, options)?;
-    let naptan = std::fs::read(naptan_csv)
+    let naptan_file = File::open(naptan_csv)
         .with_context(|| format!("failed to read {}", naptan_csv.display()))?;
-    let mca_refs = inputs.mca.iter().map(Vec::as_slice).collect::<Vec<_>>();
-    let (feed, summary) = convert_bytes(&mca_refs, &inputs.msn, &naptan, options)?;
+    let naptan = parse_naptan_rail(BufReader::new(naptan_file))?;
+    let index = StationIndex::new(&inputs.msn, &naptan);
+    let (feed, summary) = build_gtfs(&inputs.header, &inputs.schedules, &index, options);
     if summary.trips == 0 {
         bail!("CIF conversion produced no trips ({summary})");
     }

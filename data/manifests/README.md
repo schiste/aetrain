@@ -223,3 +223,11 @@ what the `gtfs_basic` adapter ingests, and it is what `sha256` pins and
 | `fi-digitraffic-gtfs` | anonymous, gzip header | none |
 | `be-sncb-gtfs` | licence gate | `AETRAIN_ACCEPT_BE_SNCB=1` |
 | `gb-rdm-timetable-cif` | location from env, CIF converter | `RDM_TIMETABLE_URL` |
+
+`access_note` (free text) documents how a source is reached when no structured
+`auth` applies; it is informational only. Authenticated sources use a client that
+refuses cross-origin redirects and refuse to send credentials over non-https URLs
+(loopback excepted). `probe = false` (with optional `refresh_after_hours`) disables
+the HEAD change-detection request for quota-limited APIs such as Trafiklab. Every
+download path, including `file://` copies and converter reference files, streams
+to a temporary file, hashes incrementally and enforces `max_download_bytes`.

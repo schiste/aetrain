@@ -377,15 +377,7 @@ pub fn fetch_sources_with_options(
         registry.dataset_id = manifest.dataset_id.clone();
     }
 
-    let client = Client::builder()
-        .user_agent("aetrain-pipeline/0.1 (+https://github.com/schiste/aetrain)")
-        .connect_timeout(Duration::from_secs(60))
-        // Total per-request budget. Large national GTFS/geometry files can take a long
-        // time on slow links, so this is generous, but 2h bounds a hung connection
-        // (previously 6h).
-        .timeout(Duration::from_secs(2 * 60 * 60))
-        .build()
-        .context("failed to build HTTP client")?;
+    let client = build_client(false)?;
 
     // Lock refresh only happens when the lock file's directory already exists, so a
     // run from an unrelated working directory never creates stray folders.
@@ -418,8 +410,17 @@ pub fn fetch_sources_with_options(
                 continue;
             }
         };
+        // Authenticated sources get a client that refuses cross-origin
+        // redirects, so credentials can never be forwarded to another host.
+        let credentialed_client;
+        let source_client = if access.auth.is_some() {
+            credentialed_client = build_client(true)?;
+            &credentialed_client
+        } else {
+            &client
+        };
         let current = fetch_one(
-            &client,
+            source_client,
             definition,
             &access,
             cache_root,
@@ -522,6 +523,57 @@ impl FetchedSource {
     }
 }
 
+/// Builds the shared HTTP client. With `same_origin_redirects_only`, any
+/// redirect that changes scheme, host or port is an error (credentials stay
+/// on the origin they were meant for).
+fn build_client(same_origin_redirects_only: bool) -> Result<Client> {
+    let redirect = if same_origin_redirects_only {
+        reqwest::redirect::Policy::custom(|attempt| {
+            let same_origin = attempt.previous().first().is_some_and(|first| {
+                first.scheme() == attempt.url().scheme()
+                    && first.host_str() == attempt.url().host_str()
+                    && first.port_or_known_default() == attempt.url().port_or_known_default()
+            });
+            if !same_origin {
+                attempt.error("refusing cross-origin redirect for an authenticated source")
+            } else if attempt.previous().len() >= 10 {
+                attempt.error("too many redirects")
+            } else {
+                attempt.follow()
+            }
+        })
+    } else {
+        reqwest::redirect::Policy::default()
+    };
+    Client::builder()
+        .user_agent("aetrain-pipeline/0.1 (+https://github.com/schiste/aetrain)")
+        .connect_timeout(Duration::from_secs(60))
+        // Total per-request budget. Large national GTFS/geometry files can take a long
+        // time on slow links, so this is generous, but 2h bounds a hung connection
+        // (previously 6h).
+        .timeout(Duration::from_secs(2 * 60 * 60))
+        .redirect(redirect)
+        .build()
+        .context("failed to build HTTP client")
+}
+
+/// Credentials may only travel over HTTPS (loopback is allowed for tests).
+fn ensure_secure_transport(definition: &SourceDefinition, url: &str) -> Result<()> {
+    if definition.auth.is_none() {
+        return Ok(());
+    }
+    let parsed =
+        Url::parse(url).with_context(|| format!("source {} has an invalid URL", definition.id))?;
+    let loopback = matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+    if parsed.scheme() != "https" && !loopback {
+        bail!(
+            "source {} has credentials but its URL is not https; refusing to send them",
+            definition.id
+        );
+    }
+    Ok(())
+}
+
 fn fetch_one(
     client: &Client,
     definition: &SourceDefinition,
@@ -567,9 +619,10 @@ fn fetch_one(
             .join(format!("{}.gtfs.zip", definition.id)),
         None => raw_path.clone(),
     };
+    ensure_secure_transport(definition, &resolved.download_url)?;
     let local_file_url = resolved.download_url.starts_with("file://");
 
-    let mut remote_state = if local_file_url {
+    let mut remote_state = if local_file_url || !definition.probe {
         RemoteSourceState::default()
     } else {
         probe_remote_state(
@@ -628,7 +681,7 @@ fn fetch_one(
 
     let (mut sha256, response_headers) =
         if let Some(path) = resolved.download_url.strip_prefix("file://") {
-            copy_local_file(definition, path, &tmp_path)?
+            copy_local_file(definition, path, &tmp_path, options.max_download_bytes)?
         } else {
             retry_with_backoff(
                 MAX_DOWNLOAD_ATTEMPTS,
@@ -690,6 +743,7 @@ fn copy_local_file(
     definition: &SourceDefinition,
     path: &str,
     tmp_path: &Path,
+    max_bytes: u64,
 ) -> Result<(String, header::HeaderMap)> {
     let mut input =
         File::open(path).with_context(|| format!("failed to open local source file {path}"))?;
@@ -697,6 +751,7 @@ fn copy_local_file(
         .with_context(|| format!("failed to create {}", tmp_path.display()))?;
     let mut hasher = Sha256::new();
     let mut prefix = Vec::with_capacity(8);
+    let mut total = 0u64;
     let mut buffer = [0u8; 1024 * 1024];
     loop {
         let read = input
@@ -704,6 +759,15 @@ fn copy_local_file(
             .context("failed to read local source file")?;
         if read == 0 {
             break;
+        }
+        total += read as u64;
+        if total > max_bytes {
+            drop(output);
+            let _ = fs::remove_file(tmp_path);
+            bail!(
+                "local source for {} exceeds the {max_bytes} byte limit",
+                definition.id
+            );
         }
         if prefix.len() < 8 {
             let take = read.min(8 - prefix.len());
@@ -736,7 +800,7 @@ fn convert_source(
                 MAX_DOWNLOAD_ATTEMPTS,
                 options.retry_backoff,
                 "cif-stations-reference",
-                || plain_download_attempt(client, stations_url, &tmp),
+                || plain_download_attempt(client, stations_url, &tmp, options.max_download_bytes),
             )?;
             fs::rename(&tmp, &stations_path)?;
             if let Some(parent) = output_path.parent() {
@@ -759,6 +823,7 @@ fn plain_download_attempt(
     client: &Client,
     url: &str,
     tmp_path: &Path,
+    max_bytes: u64,
 ) -> std::result::Result<(), AttemptError> {
     let mut response = client
         .get(url)
@@ -773,10 +838,30 @@ fn plain_download_attempt(
             AttemptError::Permanent(error)
         });
     }
+    if response
+        .content_length()
+        .is_some_and(|length| length > max_bytes)
+    {
+        return Err(AttemptError::Permanent(anyhow!(
+            "{url} announces more than the {max_bytes} byte limit"
+        )));
+    }
     let mut file =
         File::create(tmp_path).map_err(|error| AttemptError::Permanent(anyhow!(error)))?;
-    std::io::copy(&mut response, &mut file)
-        .map_err(|error| AttemptError::Transient(anyhow!(error)))?;
+    // Read at most max+1 bytes so an oversized or unannounced body is detected
+    // without buffering it.
+    let copied = std::io::copy(
+        &mut (&mut response).take(max_bytes.saturating_add(1)),
+        &mut file,
+    )
+    .map_err(|error| AttemptError::Transient(anyhow!(error)))?;
+    if copied > max_bytes {
+        drop(file);
+        let _ = fs::remove_file(tmp_path);
+        return Err(AttemptError::Permanent(anyhow!(
+            "{url} exceeded the {max_bytes} byte download limit"
+        )));
+    }
     Ok(())
 }
 
@@ -1004,6 +1089,18 @@ fn is_up_to_date(
         || existing.file_name != resolved_file_name
     {
         return false;
+    }
+
+    if !definition.probe {
+        // No HEAD probe (quota-limited source): reuse the cache until it ages out.
+        return match definition.refresh_after_hours {
+            None => true,
+            Some(hours) => {
+                OffsetDateTime::parse(&existing.fetched_at, &Rfc3339).is_ok_and(|fetched| {
+                    OffsetDateTime::now_utc() - fetched < time::Duration::hours(hours as i64)
+                })
+            }
+        };
     }
 
     if let Some(remote_probe_version) = &remote.probe_version {
@@ -1414,6 +1511,8 @@ mod tests {
             url_env: None,
             request_headers: Default::default(),
             converter: None,
+            probe: true,
+            refresh_after_hours: None,
         }
     }
 
@@ -1732,6 +1831,8 @@ mod auth_tests {
             url_env: None,
             request_headers: Default::default(),
             converter: None,
+            probe: true,
+            refresh_after_hours: None,
         }
     }
 
@@ -1943,5 +2044,241 @@ mod auth_tests {
         assert!(lock_text.contains("env:TEST_LOCATION"));
         assert!(!lock_text.contains(&local.display().to_string()));
         let _ = fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod hardening_tests {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+        sync::{Arc, Mutex},
+    };
+
+    use super::*;
+    use crate::SourceAuth;
+
+    const SECRET: &str = "redirect-secret-value";
+
+    fn source(id: &str, url: &str) -> SourceDefinition {
+        SourceDefinition {
+            id: id.to_string(),
+            kind: SourceKind::Gtfs,
+            country_code: "XX".to_string(),
+            adapter: "gtfs_basic".to_string(),
+            url: url.to_string(),
+            file_name: Some(format!("{id}.zip")),
+            version_probe_url: None,
+            active: true,
+            resolver: None,
+            role: Some("schedule".to_string()),
+            include_service_classes: Vec::new(),
+            notes: None,
+            sha256: None,
+            auth: None,
+            licence_acceptance: None,
+            url_env: None,
+            request_headers: Default::default(),
+            converter: None,
+            probe: true,
+            refresh_after_hours: None,
+        }
+    }
+
+    fn manifest(source: SourceDefinition) -> SourceManifest {
+        SourceManifest {
+            dataset_id: "test".to_string(),
+            schema_version: 1,
+            description: String::new(),
+            default_target_id: None,
+            sources: vec![source],
+            targets: Vec::new(),
+        }
+    }
+
+    fn options(env: PipelineEnv) -> FetchOptions {
+        FetchOptions {
+            lock_path: None,
+            retry_backoff: Duration::from_millis(1),
+            env,
+            ..FetchOptions::default()
+        }
+    }
+
+    /// Serves `response_head` plus `body` to every connection and records heads.
+    fn serve(response_head: String, body: Vec<u8>) -> (String, Arc<Mutex<Vec<String>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let address = listener.local_addr().expect("addr");
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen_thread = Arc::clone(&seen);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                let mut head = String::new();
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    head.push_str(&line);
+                }
+                seen_thread.lock().unwrap().push(head.clone());
+                let _ = stream.write_all(response_head.as_bytes());
+                if !head.starts_with("HEAD") {
+                    let _ = stream.write_all(&body);
+                }
+            }
+        });
+        (format!("http://{address}"), seen)
+    }
+
+    fn ok_head(length: usize) -> String {
+        format!("HTTP/1.1 200 OK\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n")
+    }
+
+    fn tiny_zip() -> Vec<u8> {
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        {
+            let mut writer = zip::ZipWriter::new(&mut cursor);
+            writer
+                .start_file("a.txt", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(b"hello").unwrap();
+            writer.finish().unwrap();
+        }
+        cursor.into_inner()
+    }
+
+    fn query_auth() -> Option<SourceAuth> {
+        Some(SourceAuth::Query {
+            param: "key".to_string(),
+            env: "TEST_KEY".to_string(),
+        })
+    }
+
+    #[test]
+    fn cross_origin_redirect_never_receives_credentials() {
+        let (target, target_seen) = serve(ok_head(0), Vec::new());
+        let (origin, _origin_seen) = serve(
+            format!(
+                "HTTP/1.1 302 Found\r\nlocation: {target}/stolen.zip\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+            ),
+            Vec::new(),
+        );
+        let mut def = source("r", &format!("{origin}/feed.zip"));
+        def.auth = query_auth();
+        let cache = crate::test_util::unique_temp_path("aetrain-redirect-cache");
+        let error = fetch_sources_with_options(
+            &manifest(def),
+            &cache,
+            &options(PipelineEnv::from_pairs(&[("TEST_KEY", SECRET)])),
+        )
+        .unwrap_err();
+        let text = format!("{error:#}");
+        assert!(!text.contains(SECRET), "{text}");
+        assert!(
+            target_seen.lock().unwrap().is_empty(),
+            "the redirect target must never be contacted"
+        );
+        let _ = fs::remove_dir_all(cache);
+    }
+
+    #[test]
+    fn credentials_are_refused_over_plain_http_to_remote_hosts() {
+        let mut def = source("p", "http://example.invalid/feed.zip");
+        def.auth = query_auth();
+        let cache = crate::test_util::unique_temp_path("aetrain-http-cache");
+        let error = fetch_sources_with_options(
+            &manifest(def),
+            &cache,
+            &options(PipelineEnv::from_pairs(&[("TEST_KEY", SECRET)])),
+        )
+        .unwrap_err();
+        let text = format!("{error:#}");
+        assert!(text.contains("not https"), "{text}");
+        assert!(!text.contains(SECRET));
+        let _ = fs::remove_dir_all(cache);
+    }
+
+    #[test]
+    fn plain_download_enforces_the_size_cap() {
+        let (base, _seen) = serve(ok_head(100), vec![b'x'; 100]);
+        let client = build_client(false).unwrap();
+        let tmp = crate::test_util::unique_temp_path("aetrain-plain-cap");
+        let result = plain_download_attempt(&client, &format!("{base}/ref.csv"), &tmp, 10);
+        assert!(matches!(result, Err(AttemptError::Permanent(_))));
+        let _ = fs::remove_file(&tmp);
+        // Within the cap the file is written in full.
+        plain_download_attempt(&client, &format!("{base}/ref.csv"), &tmp, 100)
+            .unwrap_or_else(|_| panic!("download within cap should succeed"));
+        assert_eq!(fs::metadata(&tmp).unwrap().len(), 100);
+        let _ = fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn plain_download_caps_bodies_without_content_length() {
+        // The server announces a small length but is lying is not possible with
+        // HTTP/1.1 framing, so cover the streamed cap with a close-delimited body.
+        let (base, _seen) = serve(
+            "HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n".to_string(),
+            vec![b'y'; 64],
+        );
+        let client = build_client(false).unwrap();
+        let tmp = crate::test_util::unique_temp_path("aetrain-plain-cap2");
+        let result = plain_download_attempt(&client, &format!("{base}/ref.csv"), &tmp, 16);
+        assert!(matches!(result, Err(AttemptError::Permanent(_))));
+        assert!(!tmp.exists(), "oversized partial file must be removed");
+    }
+
+    #[test]
+    fn local_file_copy_enforces_the_size_cap() {
+        let dir = crate::test_util::unique_temp_path("aetrain-local-cap");
+        fs::create_dir_all(&dir).unwrap();
+        let input = dir.join("in.bin");
+        fs::write(&input, vec![0u8; 100]).unwrap();
+        let def = source("l", "https://placeholder.invalid/");
+        let tmp = dir.join("out.tmp");
+        let error = copy_local_file(&def, input.to_str().unwrap(), &tmp, 10)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("byte limit"), "{error}");
+        assert!(!tmp.exists());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn probe_false_skips_head_and_reuses_the_cache() {
+        let body = tiny_zip();
+        let (base, seen) = serve(ok_head(body.len()), body);
+        let mut def = source("n", &format!("{base}/feed.zip"));
+        def.probe = false;
+        let cache = crate::test_util::unique_temp_path("aetrain-noprobe-cache");
+        let manifest = manifest(def);
+        let opts = options(PipelineEnv::from_pairs(&[]));
+        let first = fetch_sources_with_options(&manifest, &cache, &opts).unwrap();
+        assert_eq!(first[0].status, FetchStatus::Downloaded);
+        let after_first = seen.lock().unwrap().len();
+        assert!(
+            seen.lock()
+                .unwrap()
+                .iter()
+                .all(|head| !head.starts_with("HEAD")),
+            "no HEAD probe for probe = false"
+        );
+        let second = fetch_sources_with_options(&manifest, &cache, &opts).unwrap();
+        assert_eq!(second[0].status, FetchStatus::SkippedUpToDate);
+        assert_eq!(
+            seen.lock().unwrap().len(),
+            after_first,
+            "no requests at all"
+        );
+
+        // An expired cache is refreshed.
+        let mut expired = manifest.clone();
+        expired.sources[0].refresh_after_hours = Some(0);
+        let third = fetch_sources_with_options(&expired, &cache, &opts).unwrap();
+        assert_eq!(third[0].status, FetchStatus::Downloaded);
+        let _ = fs::remove_dir_all(cache);
     }
 }

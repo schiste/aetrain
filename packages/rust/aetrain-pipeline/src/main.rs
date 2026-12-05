@@ -118,7 +118,10 @@ fn run(args: Args) -> Result<()> {
     // licences are skipped with a warning (an error with --locked).
     let env_file = env::var("AETRAIN_ENV_FILE").unwrap_or_else(|_| DEFAULT_ENV_FILE.to_string());
     let pipeline_env = PipelineEnv::from_process(Path::new(&env_file))?;
-    let (manifest, _skipped) = manifest.without_unavailable_sources(&pipeline_env, args.locked)?;
+    // Only the requested targets' closure is reported on (or fails --locked).
+    let scope = manifest.resolve_target_closure(&args.target_ids).ok();
+    let (manifest, _skipped) =
+        manifest.without_unavailable_sources(&pipeline_env, args.locked, scope.as_deref())?;
 
     match args.command {
         Command::Fetch => {

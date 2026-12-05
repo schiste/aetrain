@@ -346,20 +346,45 @@ impl SourceManifest {
         &self,
         env: &PipelineEnv,
         locked: bool,
+        scope: Option<&[&crate::TargetDefinition]>,
     ) -> Result<(SourceManifest, Vec<UnavailableSource>)> {
         let unavailable = unavailable_sources(self, env);
         if unavailable.is_empty() {
             return Ok((self.clone(), unavailable));
         }
+        // Warnings and locked-mode errors only concern sources and targets
+        // that are part of the requested scope (all of them when `None`).
+        let in_scope_sources = scope.map(|targets| {
+            targets
+                .iter()
+                .flat_map(|target| target.source_ids.iter().cloned())
+                .collect::<std::collections::HashSet<_>>()
+        });
+        let in_scope_targets = scope.map(|targets| {
+            targets
+                .iter()
+                .map(|target| target.id.clone())
+                .collect::<std::collections::HashSet<_>>()
+        });
+        let source_in_scope =
+            |id: &str| in_scope_sources.as_ref().is_none_or(|set| set.contains(id));
+        let target_in_scope =
+            |id: &str| in_scope_targets.as_ref().is_none_or(|set| set.contains(id));
         if locked {
             let detail = unavailable
                 .iter()
+                .filter(|item| source_in_scope(&item.source_id))
                 .map(|item| format!("{}: {}", item.source_id, item.reason))
                 .collect::<Vec<_>>()
                 .join("; ");
-            bail!("locked mode: active sources are unavailable ({detail})");
+            if !detail.is_empty() {
+                bail!("locked mode: active sources are unavailable ({detail})");
+            }
         }
-        for item in &unavailable {
+        for item in unavailable
+            .iter()
+            .filter(|item| source_in_scope(&item.source_id))
+        {
             eprintln!(
                 "warning: skipping source {}: {}",
                 item.source_id, item.reason
@@ -387,10 +412,12 @@ impl SourceManifest {
             if blocks_target && target.active {
                 target.active = false;
                 dropped_targets.insert(target.id.clone());
-                eprintln!(
-                    "warning: target {} is skipped because a required source is unavailable",
-                    target.id
-                );
+                if target_in_scope(&target.id) {
+                    eprintln!(
+                        "warning: target {} is skipped because a required source is unavailable",
+                        target.id
+                    );
+                }
             }
             target
                 .source_ids
@@ -432,6 +459,8 @@ mod tests {
             url_env: None,
             request_headers: Default::default(),
             converter: None,
+            probe: true,
+            refresh_after_hours: None,
         }
     }
 
@@ -604,7 +633,7 @@ mod tests {
     fn gated_sources_are_pruned_from_targets_and_aggregates() {
         let manifest = manifest_with_gated_source();
         let (pruned, skipped) = manifest
-            .without_unavailable_sources(&PipelineEnv::from_pairs(&[]), false)
+            .without_unavailable_sources(&PipelineEnv::from_pairs(&[]), false, None)
             .unwrap();
         assert_eq!(skipped.len(), 1);
         assert!(pruned.sources.iter().all(|source| source.id != "se-gtfs"));
@@ -617,7 +646,9 @@ mod tests {
     fn gated_sources_are_kept_when_credentials_exist() {
         let manifest = manifest_with_gated_source();
         let env = PipelineEnv::from_pairs(&[("TRAFIKLAB_API_KEY", "k")]);
-        let (kept, skipped) = manifest.without_unavailable_sources(&env, false).unwrap();
+        let (kept, skipped) = manifest
+            .without_unavailable_sources(&env, false, None)
+            .unwrap();
         assert!(skipped.is_empty());
         assert_eq!(kept, manifest);
     }
@@ -626,7 +657,7 @@ mod tests {
     fn locked_mode_errors_on_unavailable_active_source_without_leaking() {
         let manifest = manifest_with_gated_source();
         let error = manifest
-            .without_unavailable_sources(&PipelineEnv::from_pairs(&[]), true)
+            .without_unavailable_sources(&PipelineEnv::from_pairs(&[]), true, None)
             .unwrap_err()
             .to_string();
         assert!(error.contains("se-gtfs"));
@@ -639,7 +670,7 @@ mod tests {
         manifest.sources[0].active = false;
         assert!(
             manifest
-                .without_unavailable_sources(&PipelineEnv::from_pairs(&[]), true)
+                .without_unavailable_sources(&PipelineEnv::from_pairs(&[]), true, None)
                 .is_ok()
         );
     }
@@ -650,7 +681,7 @@ mod tests {
             .join("../../../data/manifests/europe.gtfs.sources.toml");
         let manifest = SourceManifest::load(&path).expect("manifest parses");
         let (pruned, skipped) = manifest
-            .without_unavailable_sources(&PipelineEnv::from_pairs(&[]), false)
+            .without_unavailable_sources(&PipelineEnv::from_pairs(&[]), false, None)
             .expect("pruning succeeds");
         let mut ids = skipped
             .iter()
@@ -683,5 +714,23 @@ mod tests {
             ("AETRAIN_ACCEPT_BE_SNCB", "1"),
         ]);
         assert!(unavailable_sources(&manifest, &env).is_empty());
+    }
+
+    #[test]
+    fn out_of_scope_gated_sources_do_not_fail_locked_mode() {
+        let manifest = manifest_with_gated_source();
+        let fr = manifest.target("fr").unwrap();
+        // Only `fr` is requested: the gated `se` source is irrelevant.
+        assert!(
+            manifest
+                .without_unavailable_sources(&PipelineEnv::from_pairs(&[]), true, Some(&[fr]))
+                .is_ok()
+        );
+        let se = manifest.target("se").unwrap();
+        assert!(
+            manifest
+                .without_unavailable_sources(&PipelineEnv::from_pairs(&[]), true, Some(&[se]))
+                .is_err()
+        );
     }
 }
