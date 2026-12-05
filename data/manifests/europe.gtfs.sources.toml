@@ -914,6 +914,8 @@ notes = "Inactive: CIS JR NeTEx has no stop coordinates; see source cz-cisjr-net
 
 [[source]]
 id = "wikidata-settlements"
+provider = "Wikidata contributors"
+licence = "CC0 1.0"
 kind = "supplementary"
 country_code = "ZZ"
 adapter = "wikidata_sparql"
@@ -929,6 +931,8 @@ sparql_country_codes = [
 notes = "Wikidata (CC0) snapshot of European settlements that contain a railway station: QID, labels/aliases in 15 languages plus native names, latest population (P1082), coordinates, sitelink count. Fetched from the SPARQL endpoint per country (paged, rate limited) and cached like any other source; refresh only with --force. Pin its sha256 after refreshing so --locked builds are reproducible (see data/manifests/README.md)."
 [[source]]
 id = "se-trafiklab-gtfs"
+provider = "Trafiklab / Samtrafiken (Sweden)"
+licence = "CC0 1.0"
 kind = "gtfs"
 country_code = "SE"
 adapter = "gtfs_basic"
@@ -944,6 +948,8 @@ notes = "Trafiklab GTFS Sweden 3 static feed (CC0). Key is a query parameter nam
 
 [[source]]
 id = "ie-nta-irish-rail-gtfs"
+provider = "National Transport Authority (Ireland)"
+licence = "CC BY 4.0"
 kind = "gtfs"
 country_code = "IE"
 adapter = "gtfs_basic"
@@ -956,6 +962,8 @@ notes = "NTA per-operator GTFS for Irish Rail (CC BY 4.0, attribution: National 
 
 [[source]]
 id = "fi-digitraffic-gtfs"
+provider = "Fintraffic / digitraffic.fi (Finland)"
+licence = "CC BY 4.0"
 kind = "gtfs"
 country_code = "FI"
 adapter = "gtfs_basic"
@@ -969,6 +977,8 @@ notes = "Fintraffic Digitraffic passenger-train GTFS without pass-by stops (CC B
 
 [[source]]
 id = "gb-rdm-timetable-cif"
+provider = "Rail Delivery Group (Rail Data Marketplace) and DfT NaPTAN"
+licence = "RDM timetable terms; NaPTAN OGL v3.0"
 kind = "gtfs"
 country_code = "GB"
 adapter = "gtfs_basic"

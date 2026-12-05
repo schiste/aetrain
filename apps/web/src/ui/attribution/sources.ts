@@ -80,6 +80,14 @@ export const DATA_SOURCES: readonly DataSource[] = [
     "sourceUrl": "https://ec.europa.eu/eurostat/web/gisco/geodata/statistical-units/local-administrative-units"
   },
   {
+    "id": "fintraffic-digitraffic-fi-finland",
+    "provider": "Fintraffic / digitraffic.fi (Finland)",
+    "licence": "CC BY 4.0",
+    "spdx": null,
+    "licenceUrl": "https://rata.digitraffic.fi/api/v1/trains/gtfs-passenger-stops.zip",
+    "sourceUrl": "https://rata.digitraffic.fi/api/v1/trains/gtfs-passenger-stops.zip"
+  },
+  {
     "id": "ine-spain",
     "provider": "INE (Spain)",
     "licence": "INE reuse terms",
@@ -102,6 +110,14 @@ export const DATA_SOURCES: readonly DataSource[] = [
     "spdx": null,
     "licenceUrl": "https://data.public.lu/api/1/datasets/horaires-et-arrets-des-transport-publics-gtfs/",
     "sourceUrl": "https://data.public.lu/api/1/datasets/horaires-et-arrets-des-transport-publics-gtfs/"
+  },
+  {
+    "id": "national-transport-authority-ireland",
+    "provider": "National Transport Authority (Ireland)",
+    "licence": "CC BY 4.0",
+    "spdx": null,
+    "licenceUrl": "https://www.transportforireland.ie/transitData/Data/GTFS_Irish_Rail.zip",
+    "sourceUrl": "https://www.transportforireland.ie/transitData/Data/GTFS_Irish_Rail.zip"
   },
   {
     "id": "ns-ovapi-netherlands",
@@ -134,6 +150,14 @@ export const DATA_SOURCES: readonly DataSource[] = [
     "spdx": "ODbL-1.0",
     "licenceUrl": "https://opendatacommons.org/licenses/odbl/1-0/",
     "sourceUrl": "https://www.openstreetmap.org/copyright"
+  },
+  {
+    "id": "rail-delivery-group-rail-data-marketplace-and-dft-naptan",
+    "provider": "Rail Delivery Group (Rail Data Marketplace) and DfT NaPTAN",
+    "licence": "RDM timetable terms; NaPTAN OGL v3.0",
+    "spdx": null,
+    "licenceUrl": "https://raildata.org.uk/",
+    "sourceUrl": "https://raildata.org.uk/"
   },
   {
     "id": "renfe",
@@ -182,6 +206,14 @@ export const DATA_SOURCES: readonly DataSource[] = [
     "spdx": null,
     "licenceUrl": "https://www.swisstopo.admin.ch/en/official-directory-of-towns-and-cities",
     "sourceUrl": "https://www.swisstopo.admin.ch/en/official-directory-of-towns-and-cities"
+  },
+  {
+    "id": "trafiklab-samtrafiken-sweden",
+    "provider": "Trafiklab / Samtrafiken (Sweden)",
+    "licence": "CC0 1.0",
+    "spdx": null,
+    "licenceUrl": "https://opendata.samtrafiken.se/gtfs-sweden/sweden.zip",
+    "sourceUrl": "https://opendata.samtrafiken.se/gtfs-sweden/sweden.zip"
   },
   {
     "id": "wikidata",
