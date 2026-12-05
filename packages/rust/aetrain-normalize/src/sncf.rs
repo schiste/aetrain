@@ -1704,7 +1704,7 @@ fn build_edge_geometry(
         && let Some(points) =
             router.route(from_location, to_location, from_station_key, to_station_key)
     {
-        if route_geometry_distance_is_plausible(&points, from_location, to_location) {
+        if rail_path_is_plausible(&points, from_location, to_location, duration_min) {
             let mut provenance = Vec::new();
             if let Some(source_id) = router.tier.source_id {
                 provenance.push(format!("geometry:{source_id}"));
@@ -1727,7 +1727,7 @@ fn build_edge_geometry(
 
     if let Some(shape_points) = ctx.shape_points
         && let Some(points) = extract_shape_segment(shape_points, from_location, to_location)
-        && route_geometry_distance_is_plausible(&points, from_location, to_location)
+        && rail_path_is_plausible(&points, from_location, to_location, duration_min)
     {
         return (points, EdgeGeometrySource::GtfsShapeSegment, Vec::new());
     }
@@ -1735,7 +1735,7 @@ fn build_edge_geometry(
     if let Some(router) = ctx.fallback.as_deref_mut()
         && let Some(points) =
             router.route(from_location, to_location, from_station_key, to_station_key)
-        && route_geometry_distance_is_plausible(&points, from_location, to_location)
+        && rail_path_is_plausible(&points, from_location, to_location, duration_min)
     {
         let mut provenance = Vec::new();
         if let Some(source_id) = router.tier.source_id {
@@ -1808,6 +1808,29 @@ fn build_rejected_geometry_metrics_provenance(metrics: &RouteGeometryMetrics) ->
         metrics.detour_ratio_x100.unwrap_or(0),
         metrics.implied_speed_kmh.unwrap_or(0),
     )
+}
+
+/// Highest implied speed (km/h) a railway path may imply for the edge's
+/// scheduled duration. Matches the aggregate's
+/// `route_geometry_speed_is_physically_impossible` gate, so a path accepted
+/// here is not downgraded to a straight line later; a path that is too long
+/// for the timetable falls through to the next geometry tier instead.
+const MAX_PLAUSIBLE_IMPLIED_SPEED_KMH: u32 = 380;
+
+/// Distance plausibility plus the physical speed check against the
+/// scheduled duration (skipped when the duration is unknown or zero).
+fn rail_path_is_plausible(
+    points: &[GeoPoint],
+    from_location: GeoPoint,
+    to_location: GeoPoint,
+    duration_min: u32,
+) -> bool {
+    if !route_geometry_distance_is_plausible(points, from_location, to_location) {
+        return false;
+    }
+    route_geometry_metrics(points, from_location, to_location, Some(duration_min))
+        .implied_speed_kmh
+        .is_none_or(|speed| speed <= MAX_PLAUSIBLE_IMPLIED_SPEED_KMH)
 }
 
 fn route_geometry_distance_is_plausible(
@@ -4613,6 +4636,46 @@ mod tests {
             "{REJECTED_PRIMARY_AUTHORITY_PROVENANCE_PREFIX}primary-src"
         )));
         assert!(!provenance.contains(&INVALID_RAILWAY_GEOMETRY_REJECTED_PROVENANCE.to_string()));
+    }
+
+    #[test]
+    fn edge_geometry_rejects_primary_path_too_long_for_the_timetable() {
+        let fixture = tier_fixture();
+        // ~20 km primary detour vs ~15.5 km direct track. In 3 minutes the
+        // detour implies ~410 km/h (impossible), the direct track ~310 km/h.
+        let primary = test_rail_network(&[&[(7.0, 46.0), (7.1, 46.06), (7.2, 46.0)]]);
+        let fallback = test_rail_network(&[&[(7.0, 46.0), (7.1, 46.0), (7.2, 46.0)]]);
+        let mut primary = RailGeometryRouter::new(
+            RailGeometryTier {
+                network: &primary,
+                source_id: Some("primary-src"),
+            },
+            &fixture.stations,
+        );
+        let mut fallback = RailGeometryRouter::new(
+            RailGeometryTier {
+                network: &fallback,
+                source_id: Some("fallback-src"),
+            },
+            &fixture.stations,
+        );
+        let mut ctx = EdgeGeometryContext {
+            shape_points: None,
+            primary: Some(&mut primary),
+            fallback: Some(&mut fallback),
+        };
+        let (_, source, provenance) =
+            build_edge_geometry(fixture.from, fixture.to, "a", "b", 3, &mut ctx);
+        assert_eq!(source, EdgeGeometrySource::InfrastructureGraphFallback);
+        assert_eq!(provenance[0], "geometry:fallback-src");
+        assert!(provenance.contains(&format!(
+            "{REJECTED_PRIMARY_AUTHORITY_PROVENANCE_PREFIX}primary-src"
+        )));
+
+        // With a realistic duration the primary path is accepted.
+        let (_, _, provenance) =
+            build_edge_geometry(fixture.from, fixture.to, "a", "b", 20, &mut ctx);
+        assert_eq!(provenance, vec!["geometry:primary-src".to_string()]);
     }
 
     #[test]
