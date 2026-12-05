@@ -1,5 +1,13 @@
 # Bug report: edge-geometry chunks need per-chunk bounding boxes
 
+> **Status: resolved.** The pipeline now emits spatial tiles (quadtree over edge
+> midpoints, about 2 MB per full-detail tile) with a per-tile `bbox` and a
+> per-LOD entry (`file`, `bytes`, `point_count`) in
+> `edge-geometries.manifest.json` (v2), plus a manifest-level `bbox`. The web app
+> streams tiles for the viewport plus a margin, at the LOD for the zoom, with
+> cancellation and an LRU cap. See `docs/data-storage.md`. The text below is the
+> original report, kept for history.
+
 **Filed by:** frontend
 **Affects:** production runtime artifact `edge-geometries.manifest.json`
 **Severity:** perf — blocker for viewport-streamed geometry loading

@@ -11,6 +11,12 @@
 #      bootstrap + wasm-pack build — shared verbatim with CI).
 #   2. Run the web app build (npm ci + vite build inside apps/web).
 #
+# No dataset is built or bundled here: the production build reads
+# VITE_DATA_BASE_URL from apps/web/.env.production and loads the dataset from
+# the public R2 bucket at runtime (see docs/data-storage.md). To publish a new
+# dataset use scripts/publish-dataset.mjs separately; a code deploy does not
+# need it.
+#
 # The wasm toolchain logic lives in scripts/build-wasm.sh so production and CI
 # build the crate identically; this script only adds the web build on top.
 # -----------------------------------------------------------------------------
@@ -31,9 +37,16 @@ log "building routing wasm via scripts/build-wasm.sh"
 bash "${SCRIPT_DIR}/build-wasm.sh"
 
 # ---- 2. web app build -------------------------------------------------------
-log "building apps/web"
+log "building apps/web (data root: ${VITE_DATA_BASE_URL:-from apps/web/.env.production})"
 cd apps/web
 npm ci
 npm run build
+
+# Guard: the deploy must not ship a dataset; data lives on R2.
+if [[ -d dist/data/production || -d dist/data/fixture ]]; then
+  echo "error: dist/ contains dataset directories; they must not ship with the app." >&2
+  echo "       (apps/web/public/data/production is git-ignored local output.)" >&2
+  exit 1
+fi
 
 log "done."
