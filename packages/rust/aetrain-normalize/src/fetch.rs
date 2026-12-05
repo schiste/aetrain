@@ -413,7 +413,7 @@ pub fn fetch_sources_with_options(
         // Authenticated sources get a client that refuses cross-origin
         // redirects, so credentials can never be forwarded to another host.
         let credentialed_client;
-        let source_client = if access.auth.is_some() {
+        let source_client = if access.auth.is_some() || is_credentialed(definition) {
             credentialed_client = build_client(true)?;
             &credentialed_client
         } else {
@@ -553,19 +553,28 @@ fn build_client(same_origin_redirects_only: bool) -> Result<Client> {
         // (previously 6h).
         .timeout(Duration::from_secs(2 * 60 * 60))
         .redirect(redirect)
+        // Credentialed (and url_env) clients must not leak URLs via Referer.
+        .referer(!same_origin_redirects_only)
         .build()
         .context("failed to build HTTP client")
 }
 
+/// A source is credentialed when it has `auth` or a `url_env` (presigned URLs
+/// are secrets too), and then gets the strict client and transport checks.
+fn is_credentialed(definition: &SourceDefinition) -> bool {
+    definition.auth.is_some() || definition.url_env.is_some()
+}
+
 /// Credentials may only travel over HTTPS (loopback is allowed for tests).
 fn ensure_secure_transport(definition: &SourceDefinition, url: &str) -> Result<()> {
-    if definition.auth.is_none() {
+    if !is_credentialed(definition) {
         return Ok(());
     }
     let parsed =
         Url::parse(url).with_context(|| format!("source {} has an invalid URL", definition.id))?;
     let loopback = matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
-    if parsed.scheme() != "https" && !loopback {
+    // `file://` url_env sources never touch the network.
+    if parsed.scheme() != "https" && parsed.scheme() != "file" && !loopback {
         bail!(
             "source {} has credentials but its URL is not https; refusing to send them",
             definition.id
@@ -2266,6 +2275,63 @@ mod hardening_tests {
             target_seen.lock().unwrap().is_empty(),
             "the redirect target must never be contacted"
         );
+        let _ = fs::remove_dir_all(cache);
+    }
+
+    #[test]
+    fn url_env_source_refuses_cross_origin_redirects_and_never_leaks_the_url() {
+        let (target, target_seen) = serve(ok_head(0), Vec::new());
+        let (origin, _origin_seen) = serve(
+            format!(
+                "HTTP/1.1 302 Found\r\nlocation: {target}/stolen.zip\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+            ),
+            Vec::new(),
+        );
+        let presigned = format!("{origin}/feed.zip?X-Sig=presigned-secret-value");
+        let mut def = source("u", "https://placeholder.invalid/");
+        def.url_env = Some("TEST_PRESIGNED".to_string());
+        def.file_name = Some("u.zip".to_string());
+        let cache = crate::test_util::unique_temp_path("aetrain-urlenv-redirect");
+        fs::create_dir_all(&cache).unwrap();
+        let lock = cache.join("lock.toml");
+        let mut opts = options(PipelineEnv::from_pairs(&[("TEST_PRESIGNED", &presigned)]));
+        opts.lock_path = Some(lock.clone());
+        let error = fetch_sources_with_options(&manifest(def), &cache, &opts).unwrap_err();
+        let text = format!("{error:#}");
+        assert!(!text.contains("presigned-secret-value"), "{text}");
+        assert!(!text.contains(&presigned), "{text}");
+        assert!(
+            target_seen.lock().unwrap().is_empty(),
+            "the redirect target must never be contacted"
+        );
+        if lock.exists() {
+            assert!(
+                !fs::read_to_string(&lock)
+                    .unwrap()
+                    .contains("presigned-secret-value")
+            );
+        }
+        let _ = fs::remove_dir_all(cache);
+    }
+
+    #[test]
+    fn url_env_source_is_refused_over_plain_http_to_remote_hosts() {
+        let mut def = source("h", "https://placeholder.invalid/");
+        def.url_env = Some("TEST_PRESIGNED".to_string());
+        def.file_name = Some("h.zip".to_string());
+        let cache = crate::test_util::unique_temp_path("aetrain-urlenv-http");
+        let error = fetch_sources_with_options(
+            &manifest(def),
+            &cache,
+            &options(PipelineEnv::from_pairs(&[(
+                "TEST_PRESIGNED",
+                "http://example.invalid/f.zip?sig=presigned-secret-value",
+            )])),
+        )
+        .unwrap_err();
+        let text = format!("{error:#}");
+        assert!(text.contains("not https"), "{text}");
+        assert!(!text.contains("presigned-secret-value"), "{text}");
         let _ = fs::remove_dir_all(cache);
     }
 
