@@ -66,6 +66,7 @@ pub(super) fn build_non_railway_route_geometry_records(
         })
         .collect::<BTreeMap<_, _>>();
 
+    let covered = covered_feed_country_codes(edges);
     edge_geometries
         .geometries
         .iter()
@@ -91,6 +92,7 @@ pub(super) fn build_non_railway_route_geometry_records(
                     &geometry.source,
                     &geometry.provenance,
                     None,
+                    &covered,
                 )
                 .to_string(),
                 provenance: geometry.provenance.clone(),
@@ -112,6 +114,7 @@ pub(super) fn build_route_geometry_anomaly_records(
         .iter()
         .map(|edge| ((edge.from_city_id.clone(), edge.to_city_id.clone()), edge))
         .collect::<BTreeMap<_, _>>();
+    let covered = covered_feed_country_codes(edges);
 
     edge_geometries
         .geometries
@@ -147,6 +150,7 @@ pub(super) fn build_route_geometry_anomaly_records(
                     &geometry.source,
                     &geometry.provenance,
                     Some(anomaly_type.as_str()),
+                    &covered,
                 )
                 .to_string(),
                 anomaly_type,
@@ -260,36 +264,73 @@ pub(super) fn route_geometry_speed_is_physically_impossible(
     metrics.implied_speed_kmh.is_some_and(|speed| speed > 380)
 }
 
+/// Home country of every timetable feed the manifests know about, keyed by
+/// source id (the prefix of a `source_id:route_id` provenance entry). A test
+/// checks this table against `data/manifests/europe.gtfs.sources.toml`, so a
+/// new feed cannot silently be treated as "unknown scope" by the leakage rules.
+pub(super) const FEED_HOME_COUNTRY_CODES: &[(&str, &str)] = &[
+    ("at-oebb-gtfs", "AT"),
+    ("be-sncb-gtfs", "BE"),
+    ("ch-gtfs", "CH"),
+    ("cz-cisjr-netex-gvd", "CZ"),
+    ("de-delfi-gtfs", "DE"),
+    ("dk-rejseplanen-gtfs", "DK"),
+    ("ee-elron-gtfs", "EE"),
+    ("ee-peatus-gtfs", "EE"),
+    ("es-renfe-cercanias-gtfs", "ES"),
+    ("es-renfe-mainline-gtfs", "ES"),
+    ("fi-digitraffic-gtfs", "FI"),
+    ("gb-rdm-timetable-cif", "GB"),
+    ("hr-hzpp-gtfs", "HR"),
+    ("ie-nta-irish-rail-gtfs", "IE"),
+    ("it-trenord-gtfs", "IT"),
+    ("lt-ltsa-gtfs", "LT"),
+    ("lu-atp-gtfs", "LU"),
+    ("lv-vivi-gtfs", "LV"),
+    ("nl-ovapi-gtfs", "NL"),
+    ("no-entur-netex", "NO"),
+    ("pl-polish-trains-gtfs", "PL"),
+    ("pt-cp-gtfs", "PT"),
+    ("ro-railway-gtfs", "RO"),
+    ("se-trafiklab-gtfs", "SE"),
+    ("sncf-fr-gtfs", "FR"),
+];
+
+pub(super) fn feed_home_country_code(source_id: &str) -> Option<&'static str> {
+    FEED_HOME_COUNTRY_CODES
+        .iter()
+        .find(|(feed_source_id, _)| *feed_source_id == source_id)
+        .map(|(_, country_code)| *country_code)
+}
+
 pub(super) fn infer_home_country_codes_from_provenance(
     provenance: &[String],
 ) -> BTreeSet<&'static str> {
-    let mut countries = BTreeSet::new();
-    for entry in provenance {
-        if entry.starts_with("sncf-fr-gtfs:") {
-            countries.insert("FR");
-        }
-        if entry.starts_with("ch-gtfs:") {
-            countries.insert("CH");
-        }
-        if entry.starts_with("de-delfi-gtfs:") {
-            countries.insert("DE");
-        }
-        if entry.starts_with("be-sncb-gtfs:") {
-            countries.insert("BE");
-        }
-        if entry.starts_with("nl-ovapi-gtfs:") {
-            countries.insert("NL");
-        }
-        if entry.starts_with("es-renfe-mainline-gtfs:")
-            || entry.starts_with("es-renfe-cercanias-gtfs:")
-        {
-            countries.insert("ES");
-        }
-        if entry.starts_with("at-oebb-gtfs:") {
-            countries.insert("AT");
-        }
-    }
-    countries
+    provenance
+        .iter()
+        .filter_map(|entry| entry.split_once(':'))
+        .filter_map(|(source_id, _)| feed_home_country_code(source_id))
+        .collect()
+}
+
+/// Countries that have their own (domestic) timetable feed in this build:
+/// the home country of every feed that contributed at least one edge. The
+/// leakage rules only defer to a domestic feed where one exists; in a country
+/// without one (PL, IT, CZ, ... in `europe-validated`) a foreign feed's
+/// services are the only evidence and are kept.
+pub(super) fn covered_feed_country_codes(
+    edges: &[aetrain_domain::TravelEdge],
+) -> BTreeSet<&'static str> {
+    edges
+        .iter()
+        .flat_map(|edge| infer_home_country_codes_from_provenance(&edge.provenance))
+        .collect()
+}
+
+pub(super) fn country_is_covered(covered: &BTreeSet<&'static str>, country_code: &str) -> bool {
+    covered
+        .iter()
+        .any(|covered_country_code| covered_country_code.eq_ignore_ascii_case(country_code))
 }
 
 pub(super) fn infer_home_country_codes_label_from_provenance(
@@ -313,8 +354,13 @@ pub(super) fn is_foreign_domestic_feed_leakage_from_provenance(
     provenance: &[String],
     from_country_code: &str,
     to_country_code: &str,
+    covered: &BTreeSet<&'static str>,
 ) -> bool {
     if from_country_code != to_country_code || from_country_code == "ZZ" {
+        return false;
+    }
+
+    if !country_is_covered(covered, from_country_code) {
         return false;
     }
 
@@ -329,10 +375,16 @@ pub(super) fn is_foreign_cross_border_feed_leakage_from_provenance(
     provenance: &[String],
     from_country_code: &str,
     to_country_code: &str,
+    covered: &BTreeSet<&'static str>,
 ) -> bool {
     if from_country_code == "ZZ"
         || to_country_code == "ZZ"
         || from_country_code.eq_ignore_ascii_case(to_country_code)
+    {
+        return false;
+    }
+    if !country_is_covered(covered, from_country_code)
+        && !country_is_covered(covered, to_country_code)
     {
         return false;
     }
@@ -351,6 +403,7 @@ pub(super) fn classify_geometry_resolution_status(
     geometry_source: &EdgeGeometrySource,
     provenance: &[String],
     anomaly_type: Option<&str>,
+    covered: &BTreeSet<&'static str>,
 ) -> &'static str {
     match anomaly_type {
         Some("rejected_invalid_railway_geometry") => return "rejected_rail_authority",
@@ -376,14 +429,12 @@ pub(super) fn classify_geometry_resolution_status(
     };
 
     if from_country_code == to_country_code {
-        if is_foreign_domestic_feed_leakage_from_provenance(
-            provenance,
-            from_country_code,
-            to_country_code,
-        ) {
-            return "foreign_domestic_leakage";
-        }
-        if provenance_has_home_country(provenance, from_country_code) {
+        if provenance_has_home_country(provenance, from_country_code)
+            || !country_is_covered(covered, from_country_code)
+        {
+            // Either the domestic feed itself, or the only feed serving a
+            // country that has no domestic feed in this build: the gap is
+            // the missing domestic geometry authority, not leakage.
             return "missing_domestic_authority";
         }
         return "foreign_domestic_leakage";
@@ -391,6 +442,8 @@ pub(super) fn classify_geometry_resolution_status(
 
     if provenance_has_home_country(provenance, from_country_code)
         || provenance_has_home_country(provenance, to_country_code)
+        || (!country_is_covered(covered, from_country_code)
+            && !country_is_covered(covered, to_country_code))
     {
         return "cross_border_unresolved";
     }
@@ -399,6 +452,7 @@ pub(super) fn classify_geometry_resolution_status(
         provenance,
         from_country_code,
         to_country_code,
+        covered,
     ) {
         return "foreign_cross_border_leakage";
     }
@@ -468,6 +522,13 @@ mod tests {
     use super::*;
     use aetrain_dataset::EdgeGeometrySource;
 
+    fn all_covered() -> BTreeSet<&'static str> {
+        FEED_HOME_COUNTRY_CODES
+            .iter()
+            .map(|(_, country_code)| *country_code)
+            .collect()
+    }
+
     #[test]
     fn infer_home_country_codes_from_provenance_covers_known_feeds() {
         assert_eq!(
@@ -492,6 +553,7 @@ mod tests {
                 &EdgeGeometrySource::StraightLineFallback,
                 &["ch-gtfs:91-1-D-j26-1".to_string()],
                 Some("straight_line_fallback"),
+                &all_covered(),
             ),
             "missing_domestic_authority"
         );
@@ -502,6 +564,7 @@ mod tests {
                 &EdgeGeometrySource::StraightLineFallback,
                 &["ch-gtfs:91-50-C-j26-1".to_string()],
                 Some("straight_line_fallback"),
+                &all_covered(),
             ),
             "foreign_domestic_leakage"
         );
@@ -515,6 +578,7 @@ mod tests {
                     "sncf-fr-gtfs:OCESN87118158".to_string(),
                 ],
                 Some("straight_line_fallback"),
+                &all_covered(),
             ),
             "missing_domestic_authority"
         );
@@ -525,6 +589,7 @@ mod tests {
                 &EdgeGeometrySource::StraightLineFallback,
                 &["ch-gtfs:91-72-G-j26-1".to_string()],
                 Some("straight_line_fallback"),
+                &all_covered(),
             ),
             "cross_border_unresolved"
         );
@@ -535,8 +600,93 @@ mod tests {
                 &EdgeGeometrySource::StraightLineFallback,
                 &["ch-gtfs:91-66-Y-j26-1".to_string()],
                 Some("straight_line_fallback"),
+                &all_covered(),
             ),
             "foreign_cross_border_leakage"
+        );
+    }
+
+    #[test]
+    fn foreign_feed_in_country_without_domestic_feed_is_not_leakage() {
+        // DELFI runs the EC Berlin - Warszawa through Poland; no Polish feed is
+        // in the build, so its Polish hops are the only evidence and are kept.
+        let covered = BTreeSet::from(["DE", "CH"]);
+        let delfi = ["de-delfi-gtfs:EC45".to_string()];
+        assert!(!is_foreign_domestic_feed_leakage_from_provenance(
+            &delfi, "PL", "PL", &covered
+        ));
+        assert!(is_foreign_domestic_feed_leakage_from_provenance(
+            &["ch-gtfs:R1".to_string()],
+            "DE",
+            "DE",
+            &covered
+        ));
+        // Third-country border hop with neither side covered is kept, but is
+        // leakage as soon as one side has its own feed.
+        assert!(!is_foreign_cross_border_feed_leakage_from_provenance(
+            &delfi, "PL", "CZ", &covered
+        ));
+        assert!(is_foreign_cross_border_feed_leakage_from_provenance(
+            &["de-delfi-gtfs:EC".to_string()],
+            "CH",
+            "IT",
+            &covered
+        ));
+        assert_eq!(
+            classify_geometry_resolution_status(
+                "PL",
+                "PL",
+                &EdgeGeometrySource::StraightLineFallback,
+                &delfi,
+                Some("straight_line_fallback"),
+                &covered,
+            ),
+            "missing_domestic_authority"
+        );
+        assert_eq!(
+            classify_geometry_resolution_status(
+                "PL",
+                "CZ",
+                &EdgeGeometrySource::StraightLineFallback,
+                &delfi,
+                Some("straight_line_fallback"),
+                &covered,
+            ),
+            "cross_border_unresolved"
+        );
+    }
+
+    #[test]
+    fn feed_home_country_table_covers_every_timetable_source_in_the_manifest() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../data/manifests/europe.gtfs.sources.toml");
+        let manifest = crate::SourceManifest::load(&path).expect("europe manifest loads");
+        let mut checked = 0;
+        for source in &manifest.sources {
+            if source.kind == crate::SourceKind::Supplementary
+                || source.role.as_deref() == Some(CITY_ENRICHMENT_SOURCE_ROLE)
+            {
+                continue;
+            }
+            assert_eq!(
+                feed_home_country_code(&source.id),
+                Some(source.country_code.as_str()),
+                "FEED_HOME_COUNTRY_CODES must map timetable source {} to {}",
+                source.id,
+                source.country_code
+            );
+            checked += 1;
+        }
+        assert!(
+            checked >= 20,
+            "expected the Europe timetable feeds, got {checked}"
+        );
+        assert_eq!(
+            infer_home_country_codes_from_provenance(&[
+                "lu-atp-gtfs:R1".to_string(),
+                "geometry:composite:x".to_string(),
+            ]),
+            BTreeSet::from(["LU"])
         );
     }
 
@@ -552,6 +702,7 @@ mod tests {
                     INVALID_GTFS_SHAPE_GEOMETRY_REJECTED_PROVENANCE.to_string(),
                 ],
                 Some("rejected_invalid_gtfs_shape_geometry"),
+                &all_covered(),
             ),
             "rejected_shape_plausibility"
         );

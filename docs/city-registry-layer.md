@@ -276,6 +276,37 @@ with `expected_cross_border_corridors` and choose the severity with
 country is absent from the build is reported as `skipped_country_absent`, so
 small targets do not fail on corridors they cannot contain.
 
+### Foreign-feed leakage and the service-graph audit
+
+A feed often runs services beyond its own country (DELFI to Kraków, SBB to
+Bad Säckingen, ÖBB through South Tyrol). Its home country comes from
+`FEED_HOME_COUNTRY_CODES` (`route_geometry.rs`, checked against the manifest
+by a test). Because city countries come from geometry, such hops are seen in
+their real country, and the aggregate (`aggregate_reject.rs`) decides:
+
+- a hop inside, or between, countries whose own feed is in the build is
+  **leakage** and is rejected: the domestic feed is authoritative there;
+- a hop inside a country without a domestic feed in the build (PL, CZ, IT,
+  HU, ... for `europe-validated`), or between two such countries, is the only
+  evidence and is **kept**. "Covered" countries are the home countries of the
+  feeds that contributed edges (`covered_feed_country_codes`).
+
+Edge durations keep the fastest hop of all merged feeds and station pairs.
+When that is physically impossible between the two city points (two suburban
+stations at a common border, a bogus stop time), the edge is repaired to the
+fastest plausible hop of the service patterns before
+`reject_impossible_edge_speeds` would drop it.
+
+`quality/service-graph-audit.json` checks every rail service pattern against
+the graph, one record per pattern and consecutive city link (the hop the edge
+builder turns into an edge): a missing edge is
+`rail_adjacent_stop_edge_missing`; a link deferred to the domestic feed by
+the leakage rule, or bridging stops without a city, only needs to be
+reachable (`rail_service_pair_unreachable`). Later stop pairs are not
+checked: they are reachable whenever every link is. The gate
+`service_graph_audit_issue_count_zero` counts distinct
+`(issue_kind, from_city_id, to_city_id)`, not records.
+
 ## Why This Prevents Toulouse-Class Bugs
 
 The Toulouse failure happened because a Wikidata alias was allowed to bridge a

@@ -78,25 +78,51 @@ pub(super) fn build_service_graph_audit_records(
         );
     }
 
+    let covered = covered_feed_country_codes(edges);
+    let mut reachability_cache =
+        BTreeMap::<(aetrain_domain::CityId, aetrain_domain::CityId), bool>::new();
     let mut records = Vec::new();
     for pattern in &services.patterns {
-        let journey_pairs = service_pattern_journey_pairs(pattern);
         match pattern.mode {
             ServicePatternMode::Rail => {
-                for pair in &journey_pairs {
-                    let Some(from_city) = cities_by_id.get(&pair.from_city_id) else {
+                let pattern_provenance = [format!("{}:{}", pattern.source_id, pattern.route_id)];
+                // Only consecutive city links are audited: if every link of a
+                // stop sequence is connected, every later pair of the same
+                // sequence is reachable by transitivity, so checking all
+                // O(n^2) pairs only multiplies one gap into hundreds of rows.
+                for link in service_pattern_city_links(pattern) {
+                    let Some(from_city) = cities_by_id.get(&link.from_city_id) else {
                         continue;
                     };
-                    let Some(to_city) = cities_by_id.get(&pair.to_city_id) else {
+                    let Some(to_city) = cities_by_id.get(&link.to_city_id) else {
                         continue;
                     };
-                    let has_direct_edge = directed_edges
-                        .contains(&(pair.from_city_id.clone(), pair.to_city_id.clone()));
-                    let is_adjacent_stop_pair = pair.to_stop_index == pair.from_stop_index + 1;
-                    if is_adjacent_stop_pair && !has_direct_edge {
+                    let key = (link.from_city_id.clone(), link.to_city_id.clone());
+                    if directed_edges.contains(&key) {
+                        continue;
+                    }
+                    // A foreign feed's hop inside (or between) countries whose
+                    // own feeds are in the build is deliberately not turned
+                    // into an edge (leakage policy, aggregate_reject.rs); the
+                    // domestic feed is authoritative, so only connectivity is
+                    // required there, not this particular edge.
+                    let deferred_to_domestic_feed = is_foreign_domestic_feed_leakage_from_provenance(
+                        &pattern_provenance,
+                        &from_city.country_code,
+                        &to_city.country_code,
+                        &covered,
+                    )
+                        || is_foreign_cross_border_feed_leakage_from_provenance(
+                            &pattern_provenance,
+                            &from_city.country_code,
+                            &to_city.country_code,
+                            &covered,
+                        );
+                    let is_adjacent_stop_pair = link.to_stop_index == link.from_stop_index + 1;
+                    if is_adjacent_stop_pair && !deferred_to_domestic_feed {
                         records.push(service_graph_audit_record(
                             pattern,
-                            pair,
+                            &link,
                             from_city,
                             to_city,
                             "rail_adjacent_stop_edge_missing",
@@ -104,10 +130,13 @@ pub(super) fn build_service_graph_audit_records(
                         ));
                         continue;
                     }
-                    if !city_graph_reachable(&adjacency, &pair.from_city_id, &pair.to_city_id) {
+                    let reachable = *reachability_cache.entry(key).or_insert_with(|| {
+                        city_graph_reachable(&adjacency, &link.from_city_id, &link.to_city_id)
+                    });
+                    if !reachable {
                         records.push(service_graph_audit_record(
                             pattern,
-                            pair,
+                            &link,
                             from_city,
                             to_city,
                             "rail_service_pair_unreachable",
@@ -120,6 +149,7 @@ pub(super) fn build_service_graph_audit_records(
                 if !non_rail_route_type(pattern.route_type) {
                     continue;
                 }
+                let journey_pairs = service_pattern_journey_pairs(pattern);
                 let route_provenance = format!("{}:{}", pattern.source_id, pattern.route_id);
                 for pair in adjacent_service_pairs(&journey_pairs) {
                     let Some(provenance) = edge_provenance_by_pair
@@ -212,6 +242,159 @@ pub(super) fn city_graph_reachable(
         }
     }
     false
+}
+
+/// Number of distinct `(issue_kind, from_city_id, to_city_id)` problems in
+/// the audit. The detail records stay per stop pattern (with trip counts) so
+/// every affected service can be traced, but the release gate counts each
+/// graph gap once instead of once per pattern that crosses it.
+pub(super) fn distinct_service_graph_issue_count(
+    records: &[PipelineServiceGraphAuditRecord],
+) -> u64 {
+    records
+        .iter()
+        .map(|record| {
+            (
+                record.issue_kind.as_str(),
+                &record.from_city_id,
+                &record.to_city_id,
+            )
+        })
+        .collect::<BTreeSet<_>>()
+        .len() as u64
+}
+
+/// Consecutive city links of a stop pattern: each pair of successive stops
+/// that carry a city id and belong to different cities (stops without a city
+/// are skipped and repeated stops of one city are collapsed, keeping the
+/// departure of the last one), i.e. exactly the hops the GTFS edge builder
+/// turns into city edges.
+pub(super) fn service_pattern_city_links(
+    pattern: &ServicePatternRecord,
+) -> Vec<ServicePatternJourneyPairRecord> {
+    let mut links = Vec::new();
+    let mut previous: Option<&ServicePatternStopRecord> = None;
+    for stop in &pattern.stops {
+        let Some(city_id) = stop.city_id.as_ref() else {
+            continue;
+        };
+        if let Some(from) = previous
+            && let Some(from_city_id) = from.city_id.as_ref()
+            && from_city_id != city_id
+        {
+            let duration_min = from.departure_seconds.zip(stop.arrival_seconds).and_then(
+                |(departure, arrival)| {
+                    (arrival >= departure).then(|| (arrival - departure).div_ceil(60))
+                },
+            );
+            links.push(ServicePatternJourneyPairRecord {
+                from_stop_index: from.stop_index,
+                to_stop_index: stop.stop_index,
+                from_city_id: from_city_id.clone(),
+                to_city_id: city_id.clone(),
+                duration_min,
+                intermediate_city_ids: Vec::new(),
+            });
+        }
+        previous = Some(stop);
+    }
+    links
+}
+
+/// Fastest plausible observed rail hop per directed city pair, used to repair
+/// an aggregate edge whose duration is impossible between the two city points.
+#[derive(Clone, Debug, Default)]
+pub(super) struct PlausibleLinkDurations {
+    /// Hops whose speed is possible between the two city points: preferred,
+    /// they represent travel between the places ("Düsseldorf Hbf - Duisburg
+    /// Hbf 11 min", not two suburban stations at the common border).
+    pub(super) city_level: BTreeMap<(aetrain_domain::CityId, aetrain_domain::CityId), u32>,
+    /// Hops whose speed is only possible between the two stations: a large
+    /// city whose border station is next to the neighbour's (Berlin -
+    /// Ahrensfelde). Used when no city-level hop exists.
+    pub(super) station_level: BTreeMap<(aetrain_domain::CityId, aetrain_domain::CityId), u32>,
+}
+
+impl PlausibleLinkDurations {
+    pub(super) fn best(
+        &self,
+        key: &(aetrain_domain::CityId, aetrain_domain::CityId),
+    ) -> Option<u32> {
+        self.city_level
+            .get(key)
+            .or_else(|| self.station_level.get(key))
+            .copied()
+    }
+}
+
+fn speed_is_possible(
+    from: aetrain_domain::GeoPoint,
+    to: aetrain_domain::GeoPoint,
+    minutes: u32,
+) -> bool {
+    let direct_meters = geo_distance_meters(from, to);
+    let metrics =
+        route_geometry_metrics_from_distances(direct_meters, direct_meters, Some(minutes));
+    !route_geometry_speed_is_physically_impossible(&metrics)
+}
+
+pub(super) fn plausible_service_link_durations(
+    services: &ServicePatternArtifact,
+    cities: &[City],
+) -> PlausibleLinkDurations {
+    let location_by_city = cities
+        .iter()
+        .map(|city| (&city.city_id, city.location))
+        .collect::<BTreeMap<_, _>>();
+    let stop_location = |stop: &ServicePatternStopRecord| {
+        aetrain_domain::GeoPoint::new(
+            stop.lat_e5 as f64 / 100_000.0,
+            stop.lon_e5 as f64 / 100_000.0,
+        )
+        .ok()
+    };
+    let mut durations = PlausibleLinkDurations::default();
+    let record = |map: &mut BTreeMap<(aetrain_domain::CityId, aetrain_domain::CityId), u32>,
+                  key: (aetrain_domain::CityId, aetrain_domain::CityId),
+                  minutes: u32| {
+        map.entry(key)
+            .and_modify(|current| *current = (*current).min(minutes))
+            .or_insert(minutes);
+    };
+    for pattern in &services.patterns {
+        if pattern.mode != ServicePatternMode::Rail {
+            continue;
+        }
+        let mut previous: Option<&ServicePatternStopRecord> = None;
+        for stop in &pattern.stops {
+            let Some(city_id) = stop.city_id.as_ref() else {
+                continue;
+            };
+            if let Some(from) = previous
+                && let Some(from_city_id) = from.city_id.as_ref()
+                && from_city_id != city_id
+                && let Some((departure, arrival)) = from.departure_seconds.zip(stop.arrival_seconds)
+                && arrival >= departure
+            {
+                let minutes = crate::sncf::gtfs_hop_duration_min(arrival - departure);
+                let key = (from_city_id.clone(), city_id.clone());
+                let city_points = location_by_city
+                    .get(from_city_id)
+                    .zip(location_by_city.get(city_id));
+                if city_points.is_some_and(|(from_point, to_point)| {
+                    speed_is_possible(*from_point, *to_point, minutes)
+                }) {
+                    record(&mut durations.city_level, key, minutes);
+                } else if stop_location(from).zip(stop_location(stop)).is_some_and(
+                    |(from_point, to_point)| speed_is_possible(from_point, to_point, minutes),
+                ) {
+                    record(&mut durations.station_level, key, minutes);
+                }
+            }
+            previous = Some(stop);
+        }
+    }
+    durations
 }
 
 pub(super) fn adjacent_service_pairs(
@@ -447,5 +630,157 @@ mod tests {
         );
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].issue_kind, "rail_adjacent_stop_edge_missing");
+    }
+    fn audit_city(id: &str, country_code: &str, lat: f64, lon: f64) -> City {
+        City {
+            city_id: CityId::new(id).expect("valid city id"),
+            slug: id.to_string(),
+            display_name: id.to_string(),
+            country_code: country_code.to_string(),
+            location: crate::test_util::point(lat, lon),
+            wikidata_qid: None,
+            population: None,
+            interest_score: None,
+            station_ids: Vec::new(),
+            aliases: Vec::new(),
+        }
+    }
+
+    fn audit_pattern(source_id: &str, stops: &[(&City, u32)]) -> ServicePatternRecord {
+        let mut pattern =
+            crate::pipeline::test_support::test_service_pattern(0, ServicePatternMode::Rail);
+        pattern.source_id = source_id.to_string();
+        let template = pattern.stops[0].clone();
+        pattern.stops = stops
+            .iter()
+            .enumerate()
+            .map(|(index, (city, minute))| ServicePatternStopRecord {
+                stop_index: index as u16,
+                stop_sequence: index as u32 + 1,
+                city_id: Some(city.city_id.clone()),
+                arrival_seconds: Some(minute * 60),
+                departure_seconds: Some(minute * 60),
+                ..template.clone()
+            })
+            .collect();
+        pattern
+    }
+
+    fn audit_edge(from: &City, to: &City, provenance: &str) -> TravelEdge {
+        let mut edge =
+            crate::pipeline::test_support::test_edge(from.city_id.as_str(), to.city_id.as_str());
+        edge.provenance = vec![provenance.to_string()];
+        edge
+    }
+
+    #[test]
+    fn service_graph_audit_reports_links_not_every_downstream_pair() {
+        let a = audit_city("a-fr", "FR", 48.0, 2.0);
+        let b = audit_city("b-fr", "FR", 48.1, 2.0);
+        let c = audit_city("c-fr", "FR", 48.2, 2.0);
+        let d = audit_city("d-fr", "FR", 48.3, 2.0);
+        // B -> C has no edge: one gap on a four-stop line used to produce
+        // the adjacent row plus every A/B -> C/D pair, in every pattern.
+        let edges = vec![
+            audit_edge(&a, &b, "sncf-fr-gtfs:R1"),
+            audit_edge(&c, &d, "sncf-fr-gtfs:R1"),
+        ];
+        let pattern = audit_pattern("sncf-fr-gtfs", &[(&a, 0), (&b, 10), (&c, 20), (&d, 30)]);
+        let mut second = pattern.clone();
+        second.pattern_id = "second-pattern".to_string();
+        let records = build_service_graph_audit_records(
+            &[a, b, c, d],
+            &edges,
+            &ServicePatternArtifact {
+                schema_version: aetrain_domain::DATASET_SCHEMA_VERSION,
+                patterns: vec![pattern, second],
+            },
+        );
+        assert_eq!(records.len(), 2, "one row per pattern for the single gap");
+        assert!(records.iter().all(|record| record.issue_kind
+            == "rail_adjacent_stop_edge_missing"
+            && record.from_city_id.as_str() == "b-fr"
+            && record.to_city_id.as_str() == "c-fr"));
+        assert_eq!(distinct_service_graph_issue_count(&records), 1);
+    }
+
+    #[test]
+    fn service_graph_audit_defers_foreign_hops_to_the_domestic_feed() {
+        let basel = audit_city("basel-bad-de", "DE", 47.567, 7.607);
+        let rheinfelden = audit_city("rheinfelden-de", "DE", 47.561, 7.787);
+        let mid = audit_city("grenzach-de", "DE", 47.55, 7.67);
+        let zurich = audit_city("zurich-ch", "CH", 47.378, 8.54);
+        let cities = vec![
+            basel.clone(),
+            rheinfelden.clone(),
+            mid.clone(),
+            zurich.clone(),
+        ];
+        // CH feed runs Basel Bad -> Rheinfelden (Baden) non-stop; DELFI (the
+        // domestic feed) serves it with a stop in between. The direct CH hop
+        // is rejected as leakage, so the audit only requires connectivity.
+        let pattern = audit_pattern("ch-gtfs", &[(&basel, 0), (&rheinfelden, 10)]);
+        let services = ServicePatternArtifact {
+            schema_version: aetrain_domain::DATASET_SCHEMA_VERSION,
+            patterns: vec![pattern],
+        };
+        let domestic = vec![
+            audit_edge(&basel, &mid, "de-delfi-gtfs:RB"),
+            audit_edge(&mid, &rheinfelden, "de-delfi-gtfs:RB"),
+            audit_edge(&zurich, &basel, "ch-gtfs:IR"),
+        ];
+        assert!(build_service_graph_audit_records(&cities, &domestic, &services).is_empty());
+
+        // Without the domestic connection it is still reported, as unreachable.
+        let disconnected = vec![
+            audit_edge(&basel, &mid, "de-delfi-gtfs:RB"),
+            audit_edge(&zurich, &basel, "ch-gtfs:IR"),
+        ];
+        let records = build_service_graph_audit_records(&cities, &disconnected, &services);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].issue_kind, "rail_service_pair_unreachable");
+    }
+
+    #[test]
+    fn plausible_service_link_durations_skip_impossible_hops() {
+        let dusseldorf = audit_city("dusseldorf-de", "DE", 51.2277, 6.7735);
+        let duisburg = audit_city("duisburg-de", "DE", 51.4344, 6.7623);
+        // 23 km between the city points: a 2 min hop (border suburbs) is
+        // impossible at city level, the 11 min main-line hop is not.
+        let suburban = audit_pattern("de-delfi-gtfs", &[(&dusseldorf, 0), (&duisburg, 2)]);
+        let main_line = audit_pattern("de-delfi-gtfs", &[(&dusseldorf, 0), (&duisburg, 11)]);
+        let durations = plausible_service_link_durations(
+            &ServicePatternArtifact {
+                schema_version: aetrain_domain::DATASET_SCHEMA_VERSION,
+                patterns: vec![suburban, main_line],
+            },
+            &[dusseldorf.clone(), duisburg.clone()],
+        );
+        let key = (dusseldorf.city_id.clone(), duisburg.city_id.clone());
+        assert_eq!(durations.city_level.get(&key), Some(&11));
+        assert_eq!(durations.best(&key), Some(11));
+    }
+
+    #[test]
+    fn plausible_service_link_durations_fall_back_to_station_distance() {
+        // Berlin's city point is 19 km from Ahrensfelde, but the border
+        // stations are 1.5 km apart: a 1 min hop is real.
+        let berlin = audit_city("berlin-de", "DE", 52.52, 13.405);
+        let ahrensfelde = audit_city("ahrensfelde-de", "DE", 52.5716, 13.5653);
+        let mut pattern = audit_pattern("de-delfi-gtfs", &[(&berlin, 0), (&ahrensfelde, 1)]);
+        pattern.stops[0].lat_e5 = 5_257_000;
+        pattern.stops[0].lon_e5 = 1_354_400;
+        pattern.stops[1].lat_e5 = 5_257_160;
+        pattern.stops[1].lon_e5 = 1_356_530;
+        let durations = plausible_service_link_durations(
+            &ServicePatternArtifact {
+                schema_version: aetrain_domain::DATASET_SCHEMA_VERSION,
+                patterns: vec![pattern],
+            },
+            &[berlin.clone(), ahrensfelde.clone()],
+        );
+        let key = (berlin.city_id.clone(), ahrensfelde.city_id.clone());
+        assert!(durations.city_level.is_empty());
+        assert_eq!(durations.best(&key), Some(1));
     }
 }

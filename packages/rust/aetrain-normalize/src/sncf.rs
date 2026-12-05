@@ -1419,11 +1419,14 @@ fn build_city_edges(
                 continue;
             }
 
-            let duration_seconds = arrival_seconds.saturating_sub(previous.departure_seconds);
-            if duration_seconds == 0 {
+            if arrival_seconds < previous.departure_seconds {
                 continue;
             }
-            let duration_min = duration_seconds.div_ceil(60);
+            // Timetables are published to the minute, so two close stops can
+            // share the same time (SBB, DELFI). Such a hop is under a minute,
+            // not missing: count it as one minute instead of dropping the
+            // edge (the speed check below still rejects a far "0 min" hop).
+            let duration_min = gtfs_hop_duration_min(arrival_seconds - previous.departure_seconds);
             if direct_edge_speed_is_physically_impossible(previous.location, location, duration_min)
             {
                 issues.push(NormalizationIssue {
@@ -1844,6 +1847,12 @@ fn max_plausible_route_geometry_meters(direct_meters: f64) -> f64 {
         return direct_meters * 3.0;
     }
     direct_meters * 2.5
+}
+
+/// Minutes of a GTFS hop, rounded up, with a floor of one minute: stops that
+/// share the same published minute are less than a minute apart.
+pub(crate) fn gtfs_hop_duration_min(duration_seconds: u32) -> u32 {
+    duration_seconds.div_ceil(60).max(1)
 }
 
 fn direct_edge_speed_is_physically_impossible(

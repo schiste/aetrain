@@ -248,6 +248,7 @@ pub(super) fn build_quality_report(inputs: QualityReportInputs<'_>) -> PipelineQ
                     })
         })
         .count() as u64;
+    let covered_feed_countries = covered_feed_country_codes(edges);
     let foreign_domestic_feed_leakage_count = route_geometry_anomalies
         .iter()
         .filter(|record| {
@@ -260,6 +261,7 @@ pub(super) fn build_quality_report(inputs: QualityReportInputs<'_>) -> PipelineQ
                             &record.provenance,
                             &from_city.country_code,
                             &to_city.country_code,
+                            &covered_feed_countries,
                         )
                     })
         })
@@ -547,7 +549,7 @@ pub(super) fn build_quality_report(inputs: QualityReportInputs<'_>) -> PipelineQ
     gate_results.push(quality_gate_equals(
         "service_graph_audit_issue_count_zero",
         "service_graph_audit_issue_count",
-        service_graph_audit.len() as u64,
+        distinct_service_graph_issue_count(&service_graph_audit),
         0,
     ));
     if counters.contains_key("customer_facing_scope_edge_count") {
