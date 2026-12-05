@@ -433,6 +433,11 @@ pub fn fetch_sources_with_options(
         // Errors can embed request URLs; scrub every secret before they surface.
         .map_err(|error| anyhow!(redact(&format!("{error:#}"), &access.secrets)))?;
         upsert_registry_state(&mut registry.sources, current.to_state_record());
+        // Persist after every source so a later failure (a flaky host, a rate
+        // limit) does not discard the state of what was already downloaded and
+        // force a full re-download on the next run.
+        registry.updated_at = now_utc_rfc3339()?;
+        save_registry(cache_root, &registry)?;
         if refresh_lock && let Some(path) = lock_path {
             lock.upsert(current.to_lock_entry());
             lock.save(path)?;
@@ -2116,6 +2121,27 @@ mod auth_tests {
         let text = format!("{error:#}");
         assert!(text.contains("403"), "{text}");
         assert!(!text.contains(SECRET), "error leaked secret: {text}");
+        let _ = fs::remove_dir_all(cache);
+    }
+
+    #[test]
+    fn state_of_completed_sources_survives_a_later_failure() {
+        let (ok_base, _) = serve("200 OK", tiny_zip());
+        let (bad_base, _) = serve("403 Forbidden", Vec::new());
+        let mut manifest = manifest(gtfs_source("first", &format!("{ok_base}/feed.zip")));
+        manifest
+            .sources
+            .push(gtfs_source("second", &format!("{bad_base}/feed.zip")));
+        let cache = crate::test_util::unique_temp_path("aetrain-partial-cache");
+        let result = fetch_sources_with_options(
+            &manifest,
+            &cache,
+            &options(PipelineEnv::from_pairs(&[])),
+        );
+        assert!(result.is_err());
+        let text = fs::read_to_string(cache.join(SOURCE_STATE_FILE)).unwrap();
+        assert!(text.contains("\"first\""), "{text}");
+        assert!(!text.contains("\"second\""), "{text}");
         let _ = fs::remove_dir_all(cache);
     }
 
