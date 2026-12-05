@@ -1428,7 +1428,13 @@ fn select_latest_href(base_url: &Url, html: &str, href_pattern: &str) -> Result<
         .filter_map(|capture| capture.get(1).map(|m| m.as_str().to_string()))
         .filter(|href| pattern.is_match(href))
         .collect::<Vec<_>>();
-    matches.sort();
+    // Rank by the last path segment (the file or directory name), not the whole
+    // href: CKAN-style links start with random dataset/resource UUIDs, which
+    // made a full-string sort pick an arbitrary (often months-old) file.
+    matches.sort_by(|a, b| {
+        let name = |href: &str| href.trim_end_matches('/').rsplit('/').next().map(str::to_string);
+        name(a).cmp(&name(b)).then_with(|| a.cmp(b))
+    });
 
     let href = matches
         .pop()
@@ -1725,6 +1731,18 @@ mod tests {
             url.as_str(),
             "https://cdn.example.invalid/gtfs_20260508.zip"
         );
+    }
+
+    #[test]
+    fn selector_ranks_by_file_name_not_by_leading_uuids() {
+        let base = Url::parse("https://example.invalid/page").expect("base URL should parse");
+        let html = r#"
+            <a href="https://example.invalid/dataset/ffff-1/resource/ffff-2/download/gtfs_fp2026_20260620.zip">old</a>
+            <a href="https://example.invalid/dataset/aaaa-1/resource/aaaa-2/download/gtfs_fp2026_20261202.zip">new</a>
+        "#;
+        let (_, href) = select_latest_href(&base, html, r"gtfs_fp2026_\d{8}\.zip$")
+            .expect("href should resolve");
+        assert!(href.ends_with("gtfs_fp2026_20261202.zip"), "{href}");
     }
 
     #[test]
