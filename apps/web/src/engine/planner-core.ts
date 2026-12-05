@@ -9,12 +9,19 @@ import type {
   PlannerCity,
   PlannerRouteData,
   RawEdgeGeometries,
+  RoutePair,
   SearchIndexEntry
 } from "../types/planner-dataset.ts";
+import {
+  createHopResolver,
+  edgeChanges,
+  sanitizePenalty
+} from "./planner-hops.ts";
 import type {
   PlannerAdjacencyEntry,
   PlannerEdge,
   PlannerModel,
+  PlannerModelOptions,
   PlannerReachableDistances,
   PlannerRouteResult,
   PlannerSearchIndexEntry,
@@ -34,8 +41,11 @@ interface PlannerGraph {
 }
 
 interface DijkstraIndexedResult {
+  /** Optimised cost (minutes + penalty * changes). */
   distance: number;
   pathIndexes: number[];
+  /** Embedded changes of each path edge. */
+  legChanges: number[];
 }
 
 interface MinHeapItem {
@@ -145,7 +155,8 @@ export function buildPlannerGraph(
         routePair.minutes,
         makeRouteKey(routePair.from, routePair.to),
         routePair.geometry,
-        routePair.isStubGeometry === true
+        routePair.isStubGeometry === true,
+        routePair
       );
     }
   } else {
@@ -180,7 +191,8 @@ export function buildPlannerGraph(
     travelMinutes: number,
     routeKey: string,
     geometry?: GeoPoint[],
-    isStubGeometry: boolean = false
+    isStubGeometry: boolean = false,
+    attributes?: Pick<RoutePair, "changes" | "serviceClass" | "night" | "direct">
   ): void {
     const fromIndex = cityIndexById.get(fromId);
     const toIndex = cityIndexById.get(toId);
@@ -195,20 +207,27 @@ export function buildPlannerGraph(
       return;
     }
 
-    fromAdj.push({ geometry, isStubGeometry, t: travelMinutes, toIndex });
+    const changes =
+      typeof attributes?.changes === "number" ? edgeChanges(attributes.changes) : undefined;
+    fromAdj.push({ changes, geometry, isStubGeometry, t: travelMinutes, toIndex });
     toAdj.push({
+      changes,
       geometry: reverseGeometry(geometry),
       isStubGeometry,
       t: travelMinutes,
       toIndex: fromIndex
     });
     edges.push({
+      changes,
+      direct: attributes?.direct,
       from: fromId,
       fromIndex,
       geometry,
       isStubGeometry,
       key: routeKey,
       minutes: travelMinutes,
+      night: attributes?.night,
+      serviceClass: attributes?.serviceClass,
       to: toId,
       toIndex
     });
@@ -273,7 +292,7 @@ export function searchCities(
 export function createPlannerModel(
   cities: PlannerCity[],
   routeData: PlannerRouteData,
-  options: PlannerArtifacts = {}
+  options: PlannerArtifacts & PlannerModelOptions = {}
 ): PlannerModel {
   const {
     adjacency,
@@ -283,6 +302,8 @@ export function createPlannerModel(
     invalidRouteKeys,
     searchIndex
   } = buildPlannerGraph(cities, routeData, options);
+  let transferPenaltyMin = sanitizePenalty(options.transferPenaltyMin);
+  const hopResolver = createHopResolver(edges);
 
   function dijkstra(startId: string, endId: string): PlannerRouteResult | null {
     // Unknown ids yield null even when start === end (parity with the Rust
@@ -293,22 +314,29 @@ export function createPlannerModel(
       return null;
     }
     if (startIndex === endIndex) {
-      return { time: 0, path: [startId] };
+      return { time: 0, path: [startId], cost: 0, changes: 0, legChanges: [], hops: [] };
     }
 
-    const result = dijkstraIndexed(adjacency, startIndex, endIndex);
+    const result = dijkstraIndexed(adjacency, startIndex, endIndex, transferPenaltyMin);
     if (!result) {
       return null;
     }
 
+    const path = result.pathIndexes.map((index) => {
+      const city = cities[index];
+      if (!city) throw new Error(`Missing city at index ${index}`);
+      return city.id;
+    });
+    const changes = result.legChanges.reduce((sum, value) => sum + value, 0);
     return {
       geometry: buildPathGeometry(result.pathIndexes),
-      path: result.pathIndexes.map((index) => {
-        const city = cities[index];
-        if (!city) throw new Error(`Missing city at index ${index}`);
-        return city.id;
-      }),
-      time: result.distance
+      path,
+      // Pure travel minutes; the penalty only shapes the optimised cost.
+      time: result.distance - transferPenaltyMin * changes,
+      cost: result.distance,
+      changes,
+      legChanges: result.legChanges,
+      hops: hopResolver.resolve(path, transferPenaltyMin)
     };
   }
 
@@ -318,7 +346,7 @@ export function createPlannerModel(
       return {};
     }
 
-    const distances = dijkstraAllIndexed(adjacency, startIndex);
+    const distances = dijkstraAllIndexed(adjacency, startIndex, transferPenaltyMin);
     const result: PlannerReachableDistances = {};
     for (let index = 0; index < distances.length; index += 1) {
       const distance = distances[index];
@@ -510,7 +538,13 @@ export function createPlannerModel(
     searchCities(query: string, limit?: number): PlannerCity[] {
       return searchCities({ cities, searchIndex }, { query, limit });
     },
-    searchIndex
+    searchIndex,
+    get transferPenaltyMin(): number {
+      return transferPenaltyMin;
+    },
+    setTransferPenalty(minutes: number): void {
+      transferPenaltyMin = sanitizePenalty(minutes);
+    }
   };
 
   function buildPathGeometry(pathIndexes: number[]): GeoPoint[] {
@@ -605,12 +639,14 @@ function appendGeometry(target: GeoPoint[], segment: GeoPoint[]): GeoPoint[] {
 function dijkstraIndexed(
   adjacency: PlannerAdjacencyEntry[][],
   startIndex: number,
-  endIndex: number
+  endIndex: number,
+  transferPenaltyMin: number
 ): DijkstraIndexedResult | null {
   const distance = new Float64Array(adjacency.length);
   distance.fill(Number.POSITIVE_INFINITY);
   const previous = new Int32Array(adjacency.length);
   previous.fill(-1);
+  const previousChanges = new Int32Array(adjacency.length);
   const visited = new Uint8Array(adjacency.length);
   const queue = createMinHeap();
 
@@ -633,7 +669,8 @@ function dijkstraIndexed(
     for (const edge of neighbors) {
       const currentDistance = distance[current.node];
       if (currentDistance === undefined) continue;
-      const alt = currentDistance + edge.t;
+      const changes = edgeChanges(edge.changes);
+      const alt = currentDistance + edge.t + transferPenaltyMin * changes;
       const neighborDistance = distance[edge.toIndex];
       if (neighborDistance === undefined || alt >= neighborDistance) {
         continue;
@@ -641,6 +678,7 @@ function dijkstraIndexed(
 
       distance[edge.toIndex] = alt;
       previous[edge.toIndex] = current.node;
+      previousChanges[edge.toIndex] = changes;
       queue.push(edge.toIndex, alt);
     }
   }
@@ -651,22 +689,26 @@ function dijkstraIndexed(
   }
 
   const pathIndexes: number[] = [];
+  const legChanges: number[] = [];
   for (let cursor = endIndex; cursor >= 0; cursor = previous[cursor] ?? -1) {
     pathIndexes.unshift(cursor);
     if (cursor === startIndex) {
       break;
     }
+    legChanges.unshift(previousChanges[cursor] ?? 0);
   }
 
   return {
     distance: endDistance,
-    pathIndexes
+    pathIndexes,
+    legChanges
   };
 }
 
 function dijkstraAllIndexed(
   adjacency: PlannerAdjacencyEntry[][],
-  startIndex: number
+  startIndex: number,
+  transferPenaltyMin: number
 ): Float64Array {
   const distance = new Float64Array(adjacency.length);
   distance.fill(Number.POSITIVE_INFINITY);
@@ -688,7 +730,8 @@ function dijkstraAllIndexed(
     for (const edge of neighbors) {
       const currentDistance = distance[current.node];
       if (currentDistance === undefined) continue;
-      const alt = currentDistance + edge.t;
+      const alt =
+        currentDistance + edge.t + transferPenaltyMin * edgeChanges(edge.changes);
       const neighborDistance = distance[edge.toIndex];
       if (neighborDistance === undefined || alt >= neighborDistance) {
         continue;

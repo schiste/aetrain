@@ -21,6 +21,7 @@ import type { PlannerCity } from "../types/planner-dataset.ts";
 
 interface PlannerStateInput {
   trip: string[];
+  daysInCity: Record<string, number>;
   filterInterest: number;
   filterPop: number;
   popFilterManual: boolean;
@@ -59,17 +60,25 @@ const searchQueryArb: fc.Arbitrary<string> = fc.oneof(
     .map((value) => value.trim())
 );
 
+// Days in city, keyed by id. Ids come from a small pool so trips repeat
+// cities (the wire format is positional, the store keyed by id).
+const daysValueArb = fc.oneof(fc.constant(0), fc.integer({ min: 1, max: 365 }));
+
 const plannerStateArb: fc.Arbitrary<PlannerStateInput> = fc
   .record({
     trip: tripArb,
+    days: fc.array(daysValueArb, { minLength: 8, maxLength: 8 }),
     filterInterest: fc.integer({ min: 1, max: 10 }),
     filterPop: fc.integer({ min: 0, max: 1000 }),
     popFilterManual: fc.boolean(),
     legRange: legRangeArb,
     searchQuery: searchQueryArb
   })
-  .map(({ trip, filterInterest, filterPop, popFilterManual, legRange, searchQuery }) => ({
+  .map(({ trip, days, filterInterest, filterPop, popFilterManual, legRange, searchQuery }) => ({
     trip,
+    daysInCity: Object.fromEntries(
+      trip.flatMap((id, index) => ((days[index] ?? 0) > 0 ? [[id, days[index] as number]] : []))
+    ),
     filterInterest,
     filterPop,
     popFilterManual,
@@ -128,9 +137,15 @@ function expectedParse(input: CodecInput): ParsedPlannerUrlState {
   // searchQuery is whitespace-only. Mirror that here so the equivalence
   // check stays exact.
   const trimmed = input.plannerState.searchQuery.trim();
+  const days = input.plannerState.trip.map((id) => input.plannerState.daysInCity[id] ?? 0);
+  while (days.length > 0 && days[days.length - 1] === 0) {
+    days.pop();
+  }
   return {
     version: "v2",
     trip: [...input.plannerState.trip],
+    // `days` is only present when at least one stay is set.
+    ...(days.length > 0 ? { days } : {}),
     filterInterest: input.plannerState.filterInterest,
     filterPop: input.plannerState.filterPop,
     popFilterManual: input.plannerState.popFilterManual,
@@ -166,6 +181,18 @@ test("write(parse(write(state))) === write(state) (idempotent on second pass)", 
       const secondWrite = writePlannerUrlHash({
         plannerState: {
           trip: parsed.trip,
+          daysInCity: resolvePlannerUrlTrip(
+            parsed,
+            parsed.trip.map((id) => ({
+              id,
+              name: id,
+              country: "Testland",
+              lat: 0,
+              lon: 0,
+              pop: 1,
+              interest: 5
+            }))
+          ).daysInCity,
           filterInterest: parsed.filterInterest,
           filterPop: parsed.filterPop,
           popFilterManual: parsed.popFilterManual,
@@ -319,5 +346,41 @@ test("resolvePlannerUrlTrip only ever returns ids present in the dataset", () =>
         assert.equal(resolved.trip.length + resolved.dropped.length, tokens.length);
       }
     )
+  );
+});
+
+// ---- days in city (`d=`) ----------------------------------------------------
+
+test("parse never yields out-of-range days, whatever the d= segment holds", () => {
+  fc.assert(
+    fc.property(fc.array(fc.string({ maxLength: 8 }), { maxLength: 10 }), (tokens) => {
+      const parsed = parsePlannerUrlHash(`#v2;t=a,b;d=${tokens.map(encodeURIComponent).join(",")}`);
+      assert.ok(parsed);
+      for (const days of parsed.days ?? []) {
+        assert.ok(Number.isInteger(days) && days >= 0 && days <= 365, `bad days ${days}`);
+      }
+    })
+  );
+});
+
+test("days resolve to ids by raw position, even when an earlier city is dropped", () => {
+  fc.assert(
+    fc.property(fc.array(daysValueArb, { minLength: 3, maxLength: 3 }), (days) => {
+      const cities: PlannerCity[] = ["a-1", "c-1"].map((id) => ({
+        id,
+        name: id,
+        country: "Testland",
+        lat: 0,
+        lon: 0,
+        pop: 1,
+        interest: 5
+      }));
+      const parsed = parsePlannerUrlHash(`#v2;t=a-1,gone-1,c-1;d=${days.join(",")}`);
+      assert.ok(parsed);
+      const resolved = resolvePlannerUrlTrip(parsed, cities);
+      assert.deepEqual(resolved.trip, ["a-1", "c-1"]);
+      assert.equal(resolved.daysInCity["a-1"] ?? 0, days[0]);
+      assert.equal(resolved.daysInCity["c-1"] ?? 0, days[2]);
+    })
   );
 });

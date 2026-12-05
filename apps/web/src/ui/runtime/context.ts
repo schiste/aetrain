@@ -16,6 +16,7 @@ import type {
   PlannerSuggestion
 } from "../../types/planner-engine.ts";
 import type { PlannerCity } from "../../types/planner-dataset.ts";
+import type { ItineraryIndex } from "../../data/itinerary.ts";
 
 export interface VisibilityStats {
   shown: number;
@@ -31,6 +32,11 @@ export interface AppContext {
   segmentsOf(state: PlannerState): (PlannerSegment | null)[];
   suggestionsOf(state: PlannerState): PlannerSuggestion[];
   visibility: Signal<VisibilityStats>;
+  /**
+   * Lazily loaded itinerary side data (frequency, operators, booking).
+   * Null until loaded, or for datasets that do not publish it.
+   */
+  itinerary: Signal<ItineraryIndex | null>;
   statusText: Signal<string>;
   // Human-readable description of the loaded dataset (label + version etc.)
   // The legacy POC ↔ Production toggle is gone; this is now read-only.

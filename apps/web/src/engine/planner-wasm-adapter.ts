@@ -36,10 +36,16 @@ import type {
   RoutePair,
   SearchIndexEntry
 } from "../types/planner-dataset.ts";
+import {
+  createHopResolver,
+  edgeChanges,
+  sanitizePenalty
+} from "./planner-hops.ts";
 import type {
   PlannerAdjacencyEntry,
   PlannerEdge,
   PlannerModel,
+  PlannerModelOptions,
   PlannerReachableDistances,
   PlannerRouteResult,
   PlannerSearchIndexEntry,
@@ -60,6 +66,10 @@ interface DerivedEdge {
   from: string;
   to: string;
   minutes: number;
+  changes?: number;
+  serviceClass?: string;
+  night?: boolean;
+  direct?: boolean | null;
   key: string;
   geometry?: GeoPoint[];
   isStubGeometry: boolean;
@@ -68,9 +78,10 @@ interface DerivedEdge {
 export async function createWasmPlannerModel(
   cities: PlannerCity[],
   routeData: PlannerRouteData,
-  options: PlannerArtifacts = {}
+  options: PlannerArtifacts & PlannerModelOptions = {}
 ): Promise<PlannerModel> {
   const startedAt = now();
+  let transferPenaltyMin = sanitizePenalty(options.transferPenaltyMin);
 
   // Derive the canonical edge list once: prefer routePairs (geometry-bearing)
   // and fall back to routeData (string-keyed, no geometry). Mirrors
@@ -103,7 +114,8 @@ export async function createWasmPlannerModel(
   const wasmEdges: PlannerEdgeInput[] = derivedEdges.map((edge) => ({
     from: edge.from,
     to: edge.to,
-    minutes: edge.minutes
+    minutes: edge.minutes,
+    changes: edgeChanges(edge.changes)
   }));
 
   let wasmEngine: WasmPlannerEngine;
@@ -118,6 +130,7 @@ export async function createWasmPlannerModel(
     });
     throw error;
   }
+  wasmEngine.setTransferPenalty(transferPenaltyMin);
 
   // Build the full PlannerEdge / PlannerAdjacencyEntry views the legacy
   // PlannerModel surface promises. Edges that point at unknown city ids
@@ -150,12 +163,14 @@ export async function createWasmPlannerModel(
     fromAdj.push({
       toIndex,
       t: derived.minutes,
+      changes: derived.changes,
       geometry: derived.geometry,
       isStubGeometry: derived.isStubGeometry
     });
     toAdj.push({
       toIndex: fromIndex,
       t: derived.minutes,
+      changes: derived.changes,
       geometry: reversed,
       isStubGeometry: derived.isStubGeometry
     });
@@ -165,6 +180,10 @@ export async function createWasmPlannerModel(
       to: derived.to,
       toIndex,
       minutes: derived.minutes,
+      changes: derived.changes,
+      serviceClass: derived.serviceClass,
+      night: derived.night,
+      direct: derived.direct,
       key: derived.key,
       geometry: derived.geometry,
       isStubGeometry: derived.isStubGeometry
@@ -191,6 +210,7 @@ export async function createWasmPlannerModel(
   );
 
   const searchIndex = createSearchIndex(cities, options.searchIndex);
+  const hopResolver = createHopResolver(edges);
 
   const model: PlannerModel = {
     cities,
@@ -205,7 +225,14 @@ export async function createWasmPlannerModel(
     findInterestingStops,
     deriveTripPlan,
     searchCities,
-    augmentGeometry
+    augmentGeometry,
+    get transferPenaltyMin(): number {
+      return transferPenaltyMin;
+    },
+    setTransferPenalty(minutes: number): void {
+      transferPenaltyMin = sanitizePenalty(minutes);
+      wasmEngine.setTransferPenalty(transferPenaltyMin);
+    }
   };
 
   diagnostics.info("wasm planner model constructed", {
@@ -228,6 +255,10 @@ export async function createWasmPlannerModel(
       return {
         time: 0,
         path: [startId],
+        cost: 0,
+        changes: 0,
+        legChanges: [],
+        hops: [],
         geometry: singletonGeometry(startId)
       };
     }
@@ -245,6 +276,10 @@ export async function createWasmPlannerModel(
     const stitched: PlannerRouteResult = {
       time: result.time,
       path: result.path,
+      cost: result.cost ?? result.time,
+      changes: result.changes ?? 0,
+      legChanges: result.legChanges ?? [],
+      hops: hopResolver.resolve(result.path, transferPenaltyMin),
       geometry: stitchPathGeometry(result.path)
     };
     diagnostics.debug("wasm dijkstra: ok", {
@@ -490,6 +525,11 @@ function deriveEdges(
         from: pair.from,
         to: pair.to,
         minutes: pair.minutes,
+        changes:
+          typeof pair.changes === "number" ? edgeChanges(pair.changes) : undefined,
+        serviceClass: pair.serviceClass,
+        night: pair.night,
+        direct: pair.direct,
         key: makeRouteKey(pair.from, pair.to),
         geometry: pair.geometry,
         isStubGeometry: pair.isStubGeometry === true

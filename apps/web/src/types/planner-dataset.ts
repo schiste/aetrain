@@ -53,6 +53,17 @@ export interface RoutePair {
   /** Canonical city id. */
   to: string;
   minutes: number;
+  /**
+   * Changes embedded in riding this edge (`change_count_estimate`). Absent
+   * means unknown (treated as 0 by routing).
+   */
+  changes?: number;
+  /** Product class (`high_speed`, `intercity`, ..., `regional`); see EDGE_SERVICE_CLASSES. */
+  serviceClass?: string;
+  /** Fastest representative journey is a sleeper / night service. */
+  night?: boolean;
+  /** One trip serves the pair (true), needs a change (false), unknown (null/absent). */
+  direct?: boolean | null;
   geometry?: GeoPoint[];
   // True when geometry is a synthesized 2-point endpoint stub rather than a
   // real polyline. The map surface uses this to hide grey straight-line
@@ -143,7 +154,65 @@ export interface RawEdge {
   from_city_id: string;
   to_city_id: string;
   duration_min: number;
+  /** Itinerary fields; all optional so datasets written before them still load. */
+  service_class?: string;
+  change_count_estimate?: number | null;
+  night?: boolean;
+  direct?: boolean | null;
   [key: string]: unknown;
+}
+
+/** Product classes the edge model may carry (snake_case, see aetrain-domain). */
+export const EDGE_SERVICE_CLASSES = [
+  "high_speed",
+  "intercity",
+  "inter_regional",
+  "regional",
+  "suburban",
+  "sleeper",
+  "ferry"
+] as const;
+export type EdgeServiceClass = (typeof EDGE_SERVICE_CLASSES)[number];
+
+export interface RawEdgeOperator {
+  name: string;
+  /** Id into the booking-providers artifact; absent when no provider matched. */
+  booking_provider?: string;
+}
+
+/** One record of the lazily loaded `edge-details.json` side artifact. */
+export interface RawEdgeDetail {
+  from_city_id: string;
+  to_city_id: string;
+  frequency_per_weekday?: number;
+  /** Local `HH:MM`. */
+  first_departure?: string;
+  last_departure?: string;
+  operators?: RawEdgeOperator[];
+  /** Indices into `RawEdgeDetailArtifact.lines`. */
+  lines?: number[];
+}
+
+export interface RawEdgeDetailArtifact {
+  schema_version: number;
+  lines: string[];
+  edges: RawEdgeDetail[];
+}
+
+export interface RawBookingProvider {
+  id: string;
+  name: string;
+  /** https URL of the operator's booking page. */
+  homepage: string;
+  /** True only when `url_template` is a documented prefill pattern. */
+  prefill: boolean;
+  /** Placeholders: {from} {to} {date} {time}; https only. */
+  url_template?: string;
+}
+
+export interface RawBookingProvidersArtifact {
+  schema_version: number;
+  providers: RawBookingProvider[];
 }
 
 export interface RawStation {

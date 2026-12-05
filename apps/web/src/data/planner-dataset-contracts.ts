@@ -7,7 +7,9 @@ import type {
   ProductionArtifactBundle,
   RawCity,
   RawCityLocation,
+  RawBookingProvidersArtifact,
   RawEdge,
+  RawEdgeDetailArtifact,
   RawEdgeGeometries,
   RawEdgeGeometryPoint,
   RawStationArtifact,
@@ -305,6 +307,146 @@ export function assertRuntimeEdges(
     assertString(edge.from_city_id, `${edgeContext}.from_city_id`);
     assertString(edge.to_city_id, `${edgeContext}.to_city_id`);
     assertFiniteNumber(edge.duration_min, `${edgeContext}.duration_min`);
+    // Itinerary fields are optional: datasets written before they existed
+    // must keep loading, but when present they must have the right type.
+    if (edge.service_class !== undefined && typeof edge.service_class !== "string") {
+      throw new Error(`${edgeContext}.service_class must be a string when present`);
+    }
+    if (edge.night !== undefined && typeof edge.night !== "boolean") {
+      throw new Error(`${edgeContext}.night must be a boolean when present`);
+    }
+    if (
+      edge.direct !== undefined &&
+      edge.direct !== null &&
+      typeof edge.direct !== "boolean"
+    ) {
+      throw new Error(`${edgeContext}.direct must be a boolean or null when present`);
+    }
+    const changes = edge.change_count_estimate;
+    if (
+      changes !== undefined &&
+      changes !== null &&
+      (typeof changes !== "number" || !Number.isInteger(changes) || changes < 0)
+    ) {
+      throw new Error(
+        `${edgeContext}.change_count_estimate must be a non-negative integer or null when present`
+      );
+    }
+  }
+}
+
+const CLOCK_TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
+const BOOKING_PLACEHOLDERS = new Set(["{from}", "{to}", "{date}", "{time}"]);
+
+function assertOptionalClock(
+  value: unknown,
+  context: string
+): void {
+  if (value !== undefined && (typeof value !== "string" || !CLOCK_TIME.test(value))) {
+    throw new Error(`${context} must be a HH:MM time when present`);
+  }
+}
+
+/** Validates the lazily loaded `edge-details.json` side artifact. */
+export function assertRuntimeEdgeDetails(
+  artifact: unknown,
+  context: string
+): asserts artifact is RawEdgeDetailArtifact {
+  assertRecord(artifact, context);
+  assertFiniteNumber(artifact.schema_version, `${context}.schema_version`);
+  if (!Array.isArray(artifact.lines)) {
+    throw new Error(`${context}.lines must be an array`);
+  }
+  const lineCount = artifact.lines.length;
+  for (let index = 0; index < lineCount; index += 1) {
+    if (typeof artifact.lines[index] !== "string") {
+      throw new Error(`${context}.lines[${index}] must be a string`);
+    }
+  }
+  if (!Array.isArray(artifact.edges)) {
+    throw new Error(`${context}.edges must be an array`);
+  }
+  for (let index = 0; index < artifact.edges.length; index += 1) {
+    const edgeContext = `${context}.edges[${index}]`;
+    const edge: unknown = artifact.edges[index];
+    assertRecord(edge, edgeContext);
+    assertString(edge.from_city_id, `${edgeContext}.from_city_id`);
+    assertString(edge.to_city_id, `${edgeContext}.to_city_id`);
+    if (edge.frequency_per_weekday !== undefined) {
+      assertFiniteNumber(edge.frequency_per_weekday, `${edgeContext}.frequency_per_weekday`);
+    }
+    assertOptionalClock(edge.first_departure, `${edgeContext}.first_departure`);
+    assertOptionalClock(edge.last_departure, `${edgeContext}.last_departure`);
+    if (edge.operators !== undefined) {
+      if (!Array.isArray(edge.operators)) {
+        throw new Error(`${edgeContext}.operators must be an array when present`);
+      }
+      for (let operatorIndex = 0; operatorIndex < edge.operators.length; operatorIndex += 1) {
+        const operatorContext = `${edgeContext}.operators[${operatorIndex}]`;
+        const operator: unknown = edge.operators[operatorIndex];
+        assertRecord(operator, operatorContext);
+        assertString(operator.name, `${operatorContext}.name`);
+        if (operator.booking_provider !== undefined) {
+          assertString(operator.booking_provider, `${operatorContext}.booking_provider`);
+        }
+      }
+    }
+    if (edge.lines !== undefined) {
+      if (!Array.isArray(edge.lines)) {
+        throw new Error(`${edgeContext}.lines must be an array when present`);
+      }
+      for (const line of edge.lines as unknown[]) {
+        if (typeof line !== "number" || !Number.isInteger(line) || line < 0 || line >= lineCount) {
+          throw new Error(`${edgeContext}.lines must index the line table`);
+        }
+      }
+    }
+  }
+}
+
+function assertHttpsUrl(value: unknown, context: string): asserts value is string {
+  assertString(value, context);
+  if (!value.startsWith("https://") || /\s/.test(value)) {
+    throw new Error(`${context} must be an https URL without whitespace`);
+  }
+}
+
+/** Validates `booking-providers.json`; only https links and known placeholders pass. */
+export function assertRuntimeBookingProviders(
+  artifact: unknown,
+  context: string
+): asserts artifact is RawBookingProvidersArtifact {
+  assertRecord(artifact, context);
+  assertFiniteNumber(artifact.schema_version, `${context}.schema_version`);
+  if (!Array.isArray(artifact.providers)) {
+    throw new Error(`${context}.providers must be an array`);
+  }
+  const seen = new Set<string>();
+  for (let index = 0; index < artifact.providers.length; index += 1) {
+    const providerContext = `${context}.providers[${index}]`;
+    const provider: unknown = artifact.providers[index];
+    assertRecord(provider, providerContext);
+    assertString(provider.id, `${providerContext}.id`);
+    if (seen.has(provider.id)) {
+      throw new Error(`${providerContext}.id duplicates an earlier provider`);
+    }
+    seen.add(provider.id);
+    assertString(provider.name, `${providerContext}.name`);
+    assertHttpsUrl(provider.homepage, `${providerContext}.homepage`);
+    if (typeof provider.prefill !== "boolean") {
+      throw new Error(`${providerContext}.prefill must be a boolean`);
+    }
+    if (provider.url_template !== undefined) {
+      assertHttpsUrl(provider.url_template, `${providerContext}.url_template`);
+      for (const placeholder of provider.url_template.match(/\{[^}]*\}/g) ?? []) {
+        if (!BOOKING_PLACEHOLDERS.has(placeholder)) {
+          throw new Error(`${providerContext}.url_template has unknown placeholder ${placeholder}`);
+        }
+      }
+    }
+    if (provider.prefill !== (provider.url_template !== undefined)) {
+      throw new Error(`${providerContext}.prefill must agree with url_template`);
+    }
   }
 }
 
@@ -407,6 +549,14 @@ function assertPlannerArtifacts(
       assertString(route.to, `${routeContext}.to`);
       assertFiniteNumber(route.minutes, `${routeContext}.minutes`);
       const routeRecord = route as Record<string, unknown>;
+      if (
+        routeRecord.changes !== undefined &&
+        (typeof routeRecord.changes !== "number" ||
+          !Number.isInteger(routeRecord.changes) ||
+          routeRecord.changes < 0)
+      ) {
+        throw new Error(`${routeContext}.changes must be a non-negative integer when present`);
+      }
       if (routeRecord.geometry !== undefined) {
         assertLatLonPolyline(
           routeRecord.geometry,

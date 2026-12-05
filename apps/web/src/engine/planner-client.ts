@@ -287,6 +287,12 @@ async function attachPlannerClient(
     searchCities({ query, limit }: { query: string; limit: number }): Promise<PlannerCity[]> {
       return request<PlannerCity[]>(PLANNER_WORKER_MESSAGE_TYPES.SEARCH_CITIES, { query, limit });
     },
+    async setTransferPenalty({ minutes }: { minutes: number }): Promise<void> {
+      await request<{ minutes: number }>(
+        PLANNER_WORKER_MESSAGE_TYPES.SET_TRANSFER_PENALTY,
+        { minutes }
+      );
+    },
     async augmentGeometry(rawEdgeGeometries: RawEdgeGeometries): Promise<void> {
       const result = await request<{ edges?: PlannerEdge[] }>(
         PLANNER_WORKER_MESSAGE_TYPES.AUGMENT_GEOMETRY,
@@ -351,6 +357,9 @@ function createInlinePlannerClient(
         query_length: String(query || "").length,
         limit
       });
+    },
+    async setTransferPenalty({ minutes }: { minutes: number }): Promise<void> {
+      model.setTransferPenalty(minutes);
     },
     async augmentGeometry(rawEdgeGeometries: RawEdgeGeometries): Promise<void> {
       diagnostics.info("inline planner augmenting geometry", {

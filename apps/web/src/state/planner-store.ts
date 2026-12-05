@@ -1,5 +1,6 @@
 import { createDiagnostics } from "../app-shell/diagnostics.ts";
 import type { PlannerCity } from "../types/planner-dataset.ts";
+import { MAX_DAYS_IN_CITY } from "./planner-url-state.ts";
 import type {
   PlannerEngine,
   PlannerReachableDistances,
@@ -30,11 +31,15 @@ export interface PlannerState {
   suggestions: PlannerSuggestion[];
   /** Ordered canonical city ids. Resolve display data via the city map. */
   trip: string[];
+  /** Planned days in each trip city (keyed by id, only values > 0). */
+  daysInCity?: Record<string, number>;
 }
 
 export interface PlannerStoreSnapshot {
   /** Ordered canonical city ids; unknown ids are dropped on restore. */
   trip?: string[];
+  /** Days in city keyed by id; ids outside the restored trip are ignored. */
+  daysInCity?: Record<string, number>;
   filterInterest?: number | string;
   filterPop?: number | string;
   /**
@@ -78,6 +83,8 @@ export interface PlannerStore {
   insertStop(index: number, id: string): Promise<boolean>;
   reorderTrip(fromIndex: number, toIndex: number): Promise<boolean>;
   clearTrip(): Promise<boolean>;
+  /** Sets days in a trip city (0 clears it). Ignored for cities not in the trip. */
+  setDaysInCity(id: string, days: number | string): void;
   setSearchQuery(value: string): Promise<boolean>;
   setFilterInterest(value: number | string): void;
   setFilterPop(value: number | string): void;
@@ -117,7 +124,8 @@ export function createPlannerStore({
     searchResults: [],
     segments: [],
     suggestions: [],
-    trip: []
+    trip: [],
+    daysInCity: {}
   };
 
   const knownCityIds = new Set<string>(cities.map((city) => city.id));
@@ -259,9 +267,21 @@ export function createPlannerStore({
     return true;
   }
 
+  function pruneDaysInCity(): void {
+    const days = state.daysInCity;
+    if (!days) return;
+    const inTrip = new Set(state.trip);
+    for (const id of Object.keys(days)) {
+      if (!inTrip.has(id)) {
+        delete days[id];
+      }
+    }
+  }
+
   function mutateTrip(mutator: (trip: string[]) => void): Promise<boolean> {
     const beforeTrip = [...state.trip];
     mutator(state.trip);
+    pruneDaysInCity();
     diagnostics.info("mutated trip", {
       before_trip: beforeTrip,
       after_trip: [...state.trip]
@@ -304,6 +324,13 @@ export function createPlannerStore({
       }
 
       state.trip.splice(0, state.trip.length, ...nextTrip);
+      state.daysInCity = {};
+      for (const [id, value] of Object.entries(snapshot?.daysInCity ?? {})) {
+        const days = clampInteger(value, 0, MAX_DAYS_IN_CITY);
+        if (days > 0 && state.trip.includes(id)) {
+          state.daysInCity[id] = days;
+        }
+      }
       state.filterInterest = clampInteger(snapshot?.filterInterest, 1, 10);
       state.filterPop = clampInteger(snapshot?.filterPop, 0, 1000);
       // Treat the pop filter as "auto" unless the sender of the snapshot
@@ -391,6 +418,20 @@ export function createPlannerStore({
       return mutateTrip((trip) => {
         trip.splice(0, trip.length);
       });
+    },
+    setDaysInCity(id: string, value: number | string): void {
+      if (!state.trip.includes(id)) {
+        return;
+      }
+      const days = clampInteger(value, 0, MAX_DAYS_IN_CITY);
+      const map = (state.daysInCity ??= {});
+      if (days > 0) {
+        map[id] = days;
+      } else {
+        delete map[id];
+      }
+      diagnostics.debug("updated days in city", { id, days });
+      emitStateChange();
     },
     setSearchQuery(value: string): Promise<boolean> {
       state.searchQuery = String(value || "");

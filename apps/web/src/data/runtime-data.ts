@@ -16,10 +16,13 @@ import {
 } from "./artifact-guards.ts";
 import {
   assertRuntimeArtifactMeta,
+  assertRuntimeBookingProviders,
   assertRuntimeCities,
+  assertRuntimeEdgeDetails,
   assertRuntimeEdges,
   assertRuntimeStationArtifact
 } from "./planner-dataset-contracts.ts";
+import { createItineraryIndex, type ItineraryIndex } from "./itinerary.ts";
 import {
   fetchEdgeGeometryArtifact,
   type EdgeGeometryBoundingBox,
@@ -139,6 +142,39 @@ export async function loadPlannerDataset(): Promise<PlannerDataset> {
       return loadProductionDataSourceInline();
     }
   });
+}
+
+let itineraryIndexPromise: Promise<ItineraryIndex | null> | null = null;
+
+/**
+ * Lazily loads the verbose per-edge side artifacts (`edge-details.json`:
+ * frequency, first/last departure, operators, lines; `booking-providers.json`)
+ * and indexes them. Kept off the boot path: the first call fetches, later
+ * calls share the same promise. Resolves to null when neither artifact is
+ * published (older datasets) or loading fails, so the leg card simply shows
+ * what ships with `edges.json`.
+ */
+export function loadItineraryIndex(): Promise<ItineraryIndex | null> {
+  itineraryIndexPromise ??= diagnostics.timeAsync("load-itinerary-index", async () => {
+    try {
+      const [details, providers] = await Promise.all([
+        fetchOptionalJsonWithFallback("edge-details.json", assertRuntimeEdgeDetails),
+        fetchOptionalJsonWithFallback("booking-providers.json", assertRuntimeBookingProviders)
+      ]);
+      if (!details && !providers) {
+        diagnostics.info("no itinerary side artifacts published");
+        return null;
+      }
+      return createItineraryIndex(details?.json ?? null, providers?.json ?? null);
+    } catch (error) {
+      // Optional data: a bad or unreachable artifact must never break planning.
+      diagnostics.warn("itinerary side artifacts unavailable", {
+        error: summarizeError(error)
+      });
+      return null;
+    }
+  });
+  return itineraryIndexPromise;
 }
 
 export interface LoadServicePatternsResult {

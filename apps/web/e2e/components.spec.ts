@@ -41,4 +41,53 @@ test.describe("aetrain components", () => {
     await expect(page.locator("#tl .ts .cn")).toContainText(/Lyon/);
     await expect(page.locator("#tl #empty")).toHaveCount(0);
   });
+  test("a two-stop trip shows a leg card, a timeline and persists days in city in the URL", async ({
+    page
+  }) => {
+    await page.goto("/");
+    await expect(page.locator("#fi-txt")).toContainText(/Showing/i, {
+      timeout: 30_000
+    });
+
+    for (const query of ["Paris", "Lyon"]) {
+      await page.locator("#sinput").fill(query);
+      const result = page.locator("#sr .sri").first();
+      await expect(result).toBeVisible({ timeout: 5_000 });
+      await result.click();
+    }
+    await expect(page.locator("#tl .ts")).toHaveCount(2);
+
+    // Leg card sits under the segment badge of the second stop.
+    const card = page.locator("#tl .ts").nth(1).locator(".leg-card");
+    await expect(card).toBeVisible({ timeout: 10_000 });
+    await expect(card).toHaveAttribute("role", "group");
+    await expect(card.locator(".lc-chip").first()).toContainText(/Direct|change|unknown/i);
+    // Any Book link must open safely in a new tab.
+    for (const link of await card.locator("a.lc-book").all()) {
+      await expect(link).toHaveAttribute("target", "_blank");
+      await expect(link).toHaveAttribute("rel", /noopener/);
+      await expect(link).toHaveAttribute("rel", /noreferrer/);
+      await expect(link).toHaveAttribute("href", /^https:\/\//);
+    }
+
+    // Timeline: totals plus one labelled days input per stop.
+    const timeline = page.locator("ae-trip-timeline");
+    await expect(timeline.locator(".tl-stat", { hasText: "Legs" })).toContainText("1");
+    const firstDays = timeline.locator("input.tl-days-input").first();
+    await expect(firstDays).toBeVisible();
+    await firstDays.fill("3");
+    await firstDays.press("Enter");
+    await firstDays.blur();
+
+    await expect
+      .poll(async () => page.evaluate(() => window.location.hash))
+      .toMatch(/;d=3(;|$)/);
+    await expect(timeline.locator(".tl-stat", { hasText: "Days in cities" })).toContainText("3");
+
+    await page.reload();
+    await expect(page.locator("#fi-txt")).toContainText(/Showing/i, {
+      timeout: 30_000
+    });
+    await expect(page.locator("ae-trip-timeline input.tl-days-input").first()).toHaveValue("3");
+  });
 });
