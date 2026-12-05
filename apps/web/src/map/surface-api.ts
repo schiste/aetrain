@@ -1,6 +1,6 @@
 import type { PlannerPlace } from "../data/runtime-place-artifacts.ts";
 import type { PlannerEdge } from "../types/planner-engine.ts";
-import { mercatorProject, type MapView } from "./camera-model.ts";
+import { cameraForBounds, mercatorProject, type MapView } from "./camera-model.ts";
 import { animateCameraTo, startSeedPulse, stopFlyAnimation, stopSeedPulse } from "./surface-animation.ts";
 import { clampCamera, getViewState, getViewportBounds } from "./surface-camera.ts";
 import type { SurfaceContext } from "./surface-context.ts";
@@ -10,8 +10,8 @@ import { clearZoomInteraction } from "./surface-interaction.ts";
 import { disposeSurface } from "./surface-lifecycle.ts";
 import { recomputeRevealedServicePlaces } from "./surface-places.ts";
 import { createDirtyFlags, diffPlannerState, hasDirtyFlags, normalizePlannerState, summarizePlannerRenderState } from "./surface-planner-state.ts";
-import { invalidateView, scheduleRender } from "./surface-scheduler.ts";
-import type { CanvasMapSurface, PlannerStateInput, RenderStats, ViewChangeListener } from "./surface-types.ts";
+import { invalidateView, scheduleRender, scheduleViewChangeNotification } from "./surface-scheduler.ts";
+import type { CanvasMapSurface, FitBoundsOptions, MapViewportBounds, PlannerStateInput, RenderStats, ViewChangeListener } from "./surface-types.ts";
 
 export function createSurfaceApi(ctx: SurfaceContext): CanvasMapSurface {
   return {
@@ -35,6 +35,30 @@ export function createSurfaceApi(ctx: SurfaceContext): CanvasMapSurface {
         lon: city.lon,
         zoom: Math.max(ctx.camera.zoom, 7)
       });
+    },
+    fitBounds(bounds: MapViewportBounds, options: FitBoundsOptions = {}): void {
+      const inset = options.insets ?? {};
+      const insets = {
+        top: inset.top ?? 48,
+        right: inset.right ?? 48,
+        bottom: inset.bottom ?? 48,
+        left: inset.left ?? 48
+      };
+      const target = cameraForBounds(bounds, ctx.currentSize, insets, options.maxZoom);
+      const reducedMotion =
+        typeof window.matchMedia === "function" &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      diagnostics.info("fitting map to bounds", { ...bounds, animate: options.animate === true && !reducedMotion });
+      if (options.animate === true && !reducedMotion) {
+        animateCameraTo(ctx, target);
+        return;
+      }
+      stopFlyAnimation(ctx);
+      clearZoomInteraction(ctx);
+      ctx.camera = clampCamera(target, ctx.currentSize);
+      ctx.semanticZoom = ctx.camera.zoom;
+      invalidateView(ctx, "fit-bounds");
+      scheduleViewChangeNotification(ctx);
     },
     getViewState: () => getViewState(ctx),
     getViewportBounds: () => getViewportBounds(ctx),

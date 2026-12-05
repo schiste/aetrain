@@ -8,6 +8,7 @@
 
 import { createDiagnostics } from "../../app-shell/diagnostics.ts";
 import type { DiagnosticsLevel } from "../../types/diagnostics.ts";
+import { currentDebugMode } from "../runtime/debug-mode.ts";
 import { defineComponent } from "../runtime/component.ts";
 import { effect, signal } from "../runtime/signal.ts";
 import { html } from "../runtime/html.ts";
@@ -60,7 +61,10 @@ effect(() => {
 // metadata. We poll the diagnostics ring once per second; the event we
 // care about ("planner worker initialized" with engine_kind) lands within
 // the first second or two of boot.
-const engineHintInterval = globalThis.setInterval(() => {
+// Only poll when the developer controls are actually visible (?debug=1 /
+// ?perf=1); ordinary visitors never see the badge, so there is nothing to keep
+// fresh.
+const engineHintInterval = !currentDebugMode().controls ? 0 : globalThis.setInterval(() => {
   const detected = detectEngineKindFromDiagnostics();
   if (detected && detected !== engineKind()) {
     engineKind.set(detected);
@@ -147,17 +151,15 @@ if (typeof globalThis.addEventListener === "function") {
 }
 
 function initialHudState(): boolean {
-  try {
-    const url = new URL(globalThis.location?.href ?? "http://localhost/");
-    const fromQuery = url.searchParams.get("perf");
-    if (fromQuery === "1") {
-      return true;
-    }
-    if (fromQuery === "0") {
-      return false;
-    }
-  } catch {
-    // ignore — non-browser
+  const flags = currentDebugMode();
+  if (flags.perfFromQuery !== null) {
+    return flags.perfFromQuery;
+  }
+  // A stored "HUD on" from an earlier debug session only applies while the
+  // developer controls are visible, so production visitors can never end up
+  // with an overlay they have no way to switch off.
+  if (!flags.controls) {
+    return false;
   }
   try {
     return globalThis.localStorage?.getItem(PERF_HUD_STORAGE_KEY) === "1";

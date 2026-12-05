@@ -9,8 +9,8 @@ test.describe("aetrain golden path", () => {
     await page.goto("/");
 
     // Wait for the dataset to mount; the legacy status text flips from
-    // "Loading dataset…" / "Loading..." to "Showing N of M cities".
-    await expect(page.locator("#fi-txt")).toContainText(/Showing/i, {
+    // "Loading dataset…" / "Loading..." to "N cities shown".
+    await expect(page.locator("#fi-txt")).toContainText(/cities shown/i, {
       timeout: 30_000
     });
 
@@ -45,7 +45,7 @@ test.describe("aetrain golden path", () => {
 
     // Reload and confirm the trip is restored from the hash alone.
     await page.reload();
-    await expect(page.locator("#fi-txt")).toContainText(/Showing/i, {
+    await expect(page.locator("#fi-txt")).toContainText(/cities shown/i, {
       timeout: 30_000
     });
     await expect(page.locator("#tl .ts")).toHaveCount(1);

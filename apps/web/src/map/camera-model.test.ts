@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 import {
   boundsCenter,
+  cameraForBounds,
   fitBoundsZoom,
   mercatorProject,
   mercatorUnproject,
@@ -53,4 +54,31 @@ test("fitBoundsZoom and boundsCenter produce a Europe-scale overview", () => {
   assert.ok(center.lon > 5 && center.lon < 20);
   assert.ok(center.lat > 45 && center.lat < 60);
   assert.ok(zoom > 3 && zoom < 6);
+});
+
+test("cameraForBounds frames the bounds inside the inset viewport", () => {
+  const bounds = { west: 2, east: 12, south: 44, north: 52 };
+  const size = { x: 1000, y: 800 };
+  const insets = { top: 20, right: 20, bottom: 300, left: 20 };
+  const camera = cameraForBounds(bounds, size, insets);
+
+  const corners = [
+    projectWorldToScreen(mercatorProject(bounds.west, bounds.north), camera, size),
+    projectWorldToScreen(mercatorProject(bounds.east, bounds.south), camera, size)
+  ];
+  for (const corner of corners) {
+    assert.ok(corner.x >= insets.left - 1 && corner.x <= size.x - insets.right + 1, `x ${corner.x}`);
+    assert.ok(corner.y >= insets.top - 1 && corner.y <= size.y - insets.bottom + 1, `y ${corner.y}`);
+  }
+});
+
+test("cameraForBounds caps the zoom for a single point", () => {
+  const camera = cameraForBounds(
+    { west: 4.8, east: 4.8, south: 45.7, north: 45.7 },
+    { x: 800, y: 600 },
+    { top: 0, right: 0, bottom: 0, left: 0 },
+    8
+  );
+  assert.equal(camera.zoom, 8);
+  assert.ok(Math.abs(camera.lon - 4.8) < 0.001 && Math.abs(camera.lat - 45.7) < 0.001);
 });

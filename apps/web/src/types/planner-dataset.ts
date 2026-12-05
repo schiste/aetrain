@@ -21,7 +21,15 @@ export interface PlannerCity {
   lon: number;
   country: string;
   pop: number;
+  /**
+   * True when `pop` was derived by the adapter (bucketed from rail degree)
+   * because the dataset has no real population for the city. UI must not
+   * present a derived value as a fact; see ui/runtime/city-facts.ts.
+   */
+  popDerived?: boolean;
   interest: number;
+  /** True when `interest` was derived by the adapter (no dataset score). */
+  interestDerived?: boolean;
 }
 
 export interface PlannerStation {

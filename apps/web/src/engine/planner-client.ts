@@ -4,6 +4,7 @@ import {
   summarizeError
 } from "../app-shell/diagnostics.ts";
 import { createPlannerModel } from "./planner-core.ts";
+import { createRequestDispatcher } from "./request-dispatcher.ts";
 import type { DiagnosticsEvent } from "../types/diagnostics.ts";
 import type {
   PlannerArtifacts,
@@ -176,6 +177,22 @@ export async function createPlannerClient(
   });
 }
 
+/**
+ * Lower number = sent to the worker first. The worker is single-threaded and
+ * augment-geometry / derive-trip are long synchronous tasks, so interactive
+ * search must not queue behind them (see request-dispatcher.ts).
+ */
+const REQUEST_PRIORITY: Record<PlannerWorkerMessageType, number> = {
+  [PLANNER_WORKER_MESSAGE_TYPES.INITIALIZE]: 0,
+  [PLANNER_WORKER_MESSAGE_TYPES.SEARCH_CITIES]: 0,
+  [PLANNER_WORKER_MESSAGE_TYPES.DERIVE_TRIP]: 1,
+  // Lane C's LOD tile streaming: viewport tiles are merged via augment-geometry
+  // and evicted via release-geometry. Both are background work below search and
+  // derive-trip (the dispatcher ages them so they cannot starve).
+  [PLANNER_WORKER_MESSAGE_TYPES.AUGMENT_GEOMETRY]: 2,
+  [PLANNER_WORKER_MESSAGE_TYPES.RELEASE_GEOMETRY]: 2
+};
+
 async function attachPlannerClient(
   worker: Worker,
   cities: PlannerCity[],
@@ -183,6 +200,7 @@ async function attachPlannerClient(
   plannerArtifacts: PlannerArtifacts
 ): Promise<PlannerEngine> {
   const pending = new Map<string, PendingRequest>();
+  const dispatcher = createRequestDispatcher();
   let nextRequestId = 0;
 
   worker.addEventListener("message", (event: MessageEvent<PlannerWorkerResponse>) => {
@@ -202,6 +220,7 @@ async function attachPlannerClient(
     }
 
     pending.delete(message.requestId);
+    dispatcher.settle();
     if (message.ok) {
       diagnostics.metric("planner-worker-request:success", pending.size, {
         request_id: message.requestId,
@@ -236,6 +255,7 @@ async function attachPlannerClient(
       reject(event.error || new Error(event.message || "Planner worker error"));
     }
     pending.clear();
+    dispatcher.reset();
   });
 
   function request<T>(type: PlannerWorkerMessageType, payload: unknown): Promise<T> {
@@ -256,7 +276,9 @@ async function attachPlannerClient(
         startedAt,
         type
       });
-      worker.postMessage({ type, payload, requestId });
+      dispatcher.enqueue(REQUEST_PRIORITY[type] ?? 1, () => {
+        worker.postMessage({ type, payload, requestId });
+      });
     });
   }
 

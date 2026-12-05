@@ -2,8 +2,10 @@ import { expect, test } from "@playwright/test";
 
 test.describe("data sources and licences dialog", () => {
   test("opens from the credit line, traps focus, closes on Escape and restores focus", async ({ page }) => {
+    // 80 sequential Tab presses each round-trip through the page; allow for slow runners.
+    test.setTimeout(120_000);
     await page.goto("/");
-    await expect(page.locator("#fi-txt")).toContainText(/Showing/i, { timeout: 30_000 });
+    await expect(page.locator("#fi-txt")).toContainText(/cities shown/i, { timeout: 30_000 });
 
     await expect(page.locator(".ae-attr-credit")).toContainText("OpenStreetMap contributors");
     const opener = page.getByRole("button", { name: "Data sources & licences" });

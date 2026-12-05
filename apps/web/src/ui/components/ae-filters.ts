@@ -43,6 +43,32 @@ defineComponent("ae-filters", (host) => {
 
   let scaffold: Scaffolding | null = null;
 
+  // Short inline help under a slider. Wired to the slider via
+  // aria-describedby so screen readers hear it with the control.
+  function makeHelp(id: string, text: string): HTMLParagraphElement {
+    const help = document.createElement("p");
+    help.className = "fh";
+    help.id = id;
+    help.textContent = text;
+    return help;
+  }
+
+  // The numeric readouts are clickable (type an exact value). Make that
+  // discoverable and keyboard-reachable: pointer cursor + hint, and
+  // role=button with Enter/Space.
+  function makeReadoutInteractive(span: HTMLElement, label: string, activate: () => void): void {
+    span.setAttribute("role", "button");
+    span.tabIndex = 0;
+    span.title = "Click to type an exact value";
+    span.setAttribute("aria-label", `${label}: click to type an exact value`);
+    span.addEventListener("keydown", (event: KeyboardEvent) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        activate();
+      }
+    });
+  }
+
   function ensureScaffolding(ctx: AppContext): Scaffolding {
     if (scaffold) return scaffold;
 
@@ -87,13 +113,14 @@ defineComponent("ae-filters", (host) => {
     intInput.min = "1";
     intInput.max = "10";
     intInput.setAttribute("aria-label", "Minimum city interest rating");
+    intInput.setAttribute("aria-describedby", "fh-int");
     intInput.addEventListener("input", () => {
       ctx.store.setFilterInterest(intInput.value);
     });
     const intSpan = document.createElement("span");
     intSpan.className = "fv";
     intSpan.id = "fv-int";
-    intSpan.addEventListener("click", () => {
+    const editInterest = (): void => {
       inlineEditNumber(intSpan, {
         current: ctx.state.peek().filterInterest,
         min: 1,
@@ -102,9 +129,14 @@ defineComponent("ae-filters", (host) => {
         format: (value) => `${value}+`,
         apply: (value) => ctx.store.setFilterInterest(value)
       });
-    });
+    };
+    intSpan.addEventListener("click", editInterest);
+    makeReadoutInteractive(intSpan, "Minimum interest", editInterest);
     intRow.append(intLabel, intInput, intSpan);
-    fc.appendChild(intRow);
+    fc.append(
+      intRow,
+      makeHelp("fh-int", "Hide cities rated below this on the map (1 shows all, 10 only the top sights).")
+    );
 
     // Pop row
     const popRow = document.createElement("div");
@@ -119,13 +151,14 @@ defineComponent("ae-filters", (host) => {
     popInput.max = "1000";
     popInput.step = "10";
     popInput.setAttribute("aria-label", "Minimum city population in thousands");
+    popInput.setAttribute("aria-describedby", "fh-pop");
     popInput.addEventListener("input", () => {
       ctx.store.setFilterPop(popInput.value);
     });
     const popSpan = document.createElement("span");
     popSpan.className = "fv";
     popSpan.id = "fv-pop";
-    popSpan.addEventListener("click", () => {
+    const editPop = (): void => {
       inlineEditNumber(popSpan, {
         current: ctx.state.peek().filterPop,
         min: 0,
@@ -134,9 +167,14 @@ defineComponent("ae-filters", (host) => {
         format: (value) => (value === 0 ? "All" : `${value}k+`),
         apply: (value) => ctx.store.setFilterPop(value)
       });
-    });
+    };
+    popSpan.addEventListener("click", editPop);
+    makeReadoutInteractive(popSpan, "Minimum population", editPop);
     popRow.append(popLabel, popInput, popSpan);
-    fc.appendChild(popRow);
+    fc.append(
+      popRow,
+      makeHelp("fh-pop", "Hide smaller places. “auto” follows the map zoom; drag the slider to set it yourself.")
+    );
 
     // Leg filter (hidden when trip is empty)
     const legFilterEl = document.createElement("div");
@@ -148,7 +186,7 @@ defineComponent("ae-filters", (host) => {
 
     const legHeader = document.createElement("div");
     legHeader.style.cssText = "font-size:11px;color:#94a3b8;margin-bottom:6px;text-transform:uppercase;letter-spacing:.3px";
-    legHeader.append("Next leg from ");
+    legHeader.append("Travel time from your last stop · ");
     const legFromEl = document.createElement("b");
     legFromEl.id = "leg-from";
     legFromEl.style.color = "#f59e0b";
@@ -169,7 +207,8 @@ defineComponent("ae-filters", (host) => {
     legMinInput.id = "f-leg-min";
     legMinInput.min = "0";
     legMinInput.step = "15";
-    legMinInput.setAttribute("aria-label", "Minimum next leg duration");
+    legMinInput.setAttribute("aria-label", "Minimum travel time from your last stop");
+    legMinInput.setAttribute("aria-describedby", "fh-leg");
     legMinInput.addEventListener("input", () => {
       const stateNow = ctx.state.peek();
       ctx.store.setLegRange({ min: legMinInput.value, max: stateNow.legMax });
@@ -179,7 +218,8 @@ defineComponent("ae-filters", (host) => {
     legMaxInput.id = "f-leg-max";
     legMaxInput.min = "0";
     legMaxInput.step = "15";
-    legMaxInput.setAttribute("aria-label", "Maximum next leg duration");
+    legMaxInput.setAttribute("aria-label", "Maximum travel time from your last stop");
+    legMaxInput.setAttribute("aria-describedby", "fh-leg");
     legMaxInput.addEventListener("input", () => {
       const stateNow = ctx.state.peek();
       ctx.store.setLegRange({ min: stateNow.legMin, max: legMaxInput.value });
@@ -196,12 +236,17 @@ defineComponent("ae-filters", (host) => {
     legSpan.className = "fv";
     legSpan.id = "fv-leg";
     legSpan.style.width = "80px";
-    legSpan.addEventListener("click", () => {
+    const editLeg = (): void => {
       const stateNow = ctx.state.peek();
       openLegInlineEdit(legSpan, ctx, stateNow.legMin, stateNow.legMax, stateNow.legDynMax);
-    });
+    };
+    legSpan.addEventListener("click", editLeg);
+    makeReadoutInteractive(legSpan, "Travel time range", editLeg);
     legRow.appendChild(legSpan);
     legFilterEl.appendChild(legRow);
+    legFilterEl.appendChild(
+      makeHelp("fh-leg", "Only cities you can reach from your last stop within this travel time stay highlighted.")
+    );
 
     const legInfoEl = document.createElement("div");
     legInfoEl.id = "leg-info";
@@ -309,7 +354,7 @@ defineComponent("ae-filters", (host) => {
 
       s.legInfoEl.textContent =
         showLegFilter
-          ? `Reachable in ${formatLeg(state.legMin)} - ${formatLeg(state.legMax)}: ${visibility.reachable} cities`
+          ? `${visibility.reachable} cities reachable in ${formatLeg(state.legMin)} – ${formatLeg(state.legMax)}`
           : "Reachable cities: —";
 
       s.statusEl.textContent = status;

@@ -10,9 +10,16 @@ test.describe("aetrain components", () => {
     page
   }) => {
     await page.goto("/");
-    await expect(page.locator("#fi-txt")).toContainText(/Showing/i, {
+    await expect(page.locator("#fi-txt")).toContainText(/cities shown/i, {
       timeout: 30_000
     });
+
+    // On phones the sheet starts in "peek" (search + actions only); open it to
+    // reach the header and the trip list.
+    const sheetHandle = page.locator(".sheet-handle");
+    if (await sheetHandle.isVisible().catch(() => false)) {
+      await sheetHandle.click();
+    }
 
     // The source-meta line is now read-only and renders the dataset
     // description served from the runtime artifact.
@@ -24,9 +31,16 @@ test.describe("aetrain components", () => {
     page
   }) => {
     await page.goto("/");
-    await expect(page.locator("#fi-txt")).toContainText(/Showing/i, {
+    await expect(page.locator("#fi-txt")).toContainText(/cities shown/i, {
       timeout: 30_000
     });
+
+    // On phones the sheet starts in "peek" (search + actions only); open it to
+    // reach the header and the trip list.
+    const sheetHandle = page.locator(".sheet-handle");
+    if (await sheetHandle.isVisible().catch(() => false)) {
+      await sheetHandle.click();
+    }
 
     // Empty state.
     await expect(page.locator("#tl #empty")).toBeVisible();

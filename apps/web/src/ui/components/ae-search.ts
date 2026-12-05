@@ -4,12 +4,20 @@
 // typing in it does not blow away the focused element on every keystroke.
 // Only the dropdown re-renders reactively when search results, the open
 // flag, or the query change.
+//
+// The dropdown never goes silently blank: results show as a listbox, an
+// in-flight search shows "Searching…" (after a short grace period so fast
+// answers do not flicker), and an answered-but-empty search explains itself
+// ("No station found for 'Lisbon'. Portugal isn't covered yet.").
 
 import { createDiagnostics, summarizeError } from "../../app-shell/diagnostics.ts";
 import { defineComponent } from "../runtime/component.ts";
 import { html } from "../runtime/html.ts";
 import { tryUseAppContext } from "../runtime/context.ts";
-import { formatPopulation } from "../runtime/format.ts";
+import { populationFact } from "../runtime/city-facts.ts";
+import { explainNoResult, formatCountryList } from "../runtime/coverage.ts";
+import { beginSearchSession, endSearchSession } from "../runtime/sheet-state.ts";
+import { signal } from "../runtime/signal.ts";
 import type { PlannerCity } from "../../types/planner-dataset.ts";
 import { createBlurCloseGuard } from "./search-blur-guard.ts";
 
@@ -29,9 +37,16 @@ const OPTION_ID_PREFIX = "sr-opt-";
 // for fast typists) so the user never feels the wait.
 const SEARCH_DEBOUNCE_MS = 80;
 
+// How long a search may be in flight before we say "Searching…". Longer than a
+// normal answer (a few ms) so the note does not flash on every keystroke, short
+// enough that a worker busy merging geometry never looks like an empty result.
+const SEARCHING_NOTE_DELAY_MS = 250;
+
 defineComponent("ae-search", (host) => {
   let inputNode: HTMLInputElement | null = null;
   let dropdownNode: HTMLDivElement | null = null;
+  let noteNode: HTMLDivElement | null = null;
+  let liveNode: HTMLDivElement | null = null;
   let initialized = false;
   // Index of the currently aria-activedescendant-highlighted option.
   // -1 means "no highlight"; the input still owns DOM focus.
@@ -39,6 +54,9 @@ defineComponent("ae-search", (host) => {
   let lastResultsKey = "";
   let pendingSearchTimeoutId = 0;
   let pendingSearchValue: string | null = null;
+  let searchingTimerId = 0;
+  // Flips true once a search has been in flight longer than the grace period.
+  const searchingVisible = signal(false);
 
   function syncActiveDescendant(): void {
     if (!inputNode || !dropdownNode) return;
@@ -96,12 +114,17 @@ defineComponent("ae-search", (host) => {
     // outlive new interaction, or it closes the dropdown the user just
     // reopened by typing the next query. See search-blur-guard.ts.
     const blurGuard = createBlurCloseGuard({
-      close: () => tryUseAppContext()?.search.setOpen(false),
+      close: () => {
+        tryUseAppContext()?.search.setOpen(false);
+        endSearchSession();
+      },
       isFocused: () => document.activeElement === input
     });
 
     input.addEventListener("focus", () => {
       blurGuard.cancel();
+      // On the mobile bottom sheet this lifts the sheet so results have room.
+      beginSearchSession();
     });
     input.addEventListener("input", () => {
       const liveCtx = tryUseAppContext();
@@ -159,6 +182,7 @@ defineComponent("ae-search", (host) => {
           city_name: picked.name
         });
         liveCtx.search.onSelectResult(picked.id);
+        endSearchSession(true);
         activeIndex = -1;
         return;
       }
@@ -167,6 +191,7 @@ defineComponent("ae-search", (host) => {
         activeIndex = -1;
         syncActiveDescendant();
         input.blur();
+        endSearchSession(true);
       }
     });
 
@@ -188,27 +213,60 @@ defineComponent("ae-search", (host) => {
       if (cityId === null) return;
       diagnostics.info("selected search result", { city_id: cityId });
       liveCtx.search.onSelectResult(cityId);
+      endSearchSession(true);
     });
 
-    wrapper.append(input, dropdown);
+    // Explanatory panel for the "searching" and "nothing found" states. It is
+    // positioned exactly like the listbox but is not part of it (a listbox may
+    // only contain options). Announced via the sr-only live region below.
+    const note = document.createElement("div");
+    note.className = "sr-note";
+    note.id = "sr-note";
+    note.style.display = "none";
+
+    const live = document.createElement("div");
+    live.className = "sr-only";
+    live.setAttribute("role", "status");
+    live.setAttribute("aria-live", "polite");
+    live.setAttribute("aria-atomic", "true");
+    live.id = "sr-live";
+
+    wrapper.append(input, dropdown, note, live);
     host.replaceChildren(wrapper);
     inputNode = input;
     dropdownNode = dropdown;
+    noteNode = note;
+    liveNode = live;
     initialized = true;
     void ctx;
+  }
+
+  function setSearchingTimer(active: boolean): void {
+    if (!active) {
+      window.clearTimeout(searchingTimerId);
+      searchingTimerId = 0;
+      searchingVisible.set(false);
+      return;
+    }
+    if (searchingTimerId !== 0 || searchingVisible.peek()) return;
+    searchingTimerId = window.setTimeout(() => {
+      searchingTimerId = 0;
+      searchingVisible.set(true);
+    }, SEARCHING_NOTE_DELAY_MS);
   }
 
   return {
     render() {
       ensureScaffolding();
       const ctx = tryUseAppContext();
-      if (!ctx || !inputNode || !dropdownNode) {
+      if (!ctx || !inputNode || !dropdownNode || !noteNode || !liveNode) {
         return null;
       }
 
       const state = ctx.state();
       const isOpen = ctx.search.isOpen();
       const insertAt = ctx.search.pendingInsertAt();
+      const searchingNoteAllowed = searchingVisible();
 
       // When the user clicks "Insert stop here" between two trip stops
       // we open the search panel and ask the input to take focus. The
@@ -233,12 +291,13 @@ defineComponent("ae-search", (host) => {
       }
 
       const matches = state.searchResults;
-      const showDropdown =
-        isOpen && state.searchQuery.trim().length >= 1 && matches.length > 0;
+      const query = state.searchQuery.trim();
+      const wantOpen = isOpen && query.length >= 1;
+      const showDropdown = wantOpen && matches.length > 0;
 
       // Reset the highlighted option whenever the result set actually
       // changes (otherwise activeIndex can dangle past the new count).
-      const resultsKey = matches.map((city) => city.name).join(" ");
+      const resultsKey = matches.map((city) => city.name).join(" ");
       if (resultsKey !== lastResultsKey) {
         lastResultsKey = resultsKey;
         if (activeIndex >= matches.length) {
@@ -249,12 +308,43 @@ defineComponent("ae-search", (host) => {
       // Replace dropdown contents.
       dropdownNode.replaceChildren(
         ...matches.map((city, index) =>
-          renderResult(city, state.trip.includes(city.id), index)
+          renderResult(city, state.trip.includes(city.id), index, ctx.showInterest)
         )
       );
       dropdownNode.style.display = showDropdown ? "block" : "none";
       inputNode.setAttribute("aria-expanded", showDropdown ? "true" : "false");
       syncActiveDescendant();
+
+      // Explanatory note when there is nothing to list.
+      const waiting = wantOpen && matches.length === 0 && (state.searchPending || state.searchSettledQuery !== query);
+      const answeredEmpty =
+        wantOpen && matches.length === 0 && !state.searchPending && state.searchSettledQuery === query;
+      setSearchingTimer(waiting);
+
+      let liveText = "";
+      if (answeredEmpty) {
+        const explanation = explainNoResult(query, ctx.coveredCountries);
+        noteNode.replaceChildren(
+          html`
+            <p class="sr-note-title">${explanation.message}</p>
+            <p class="sr-note-hint">Covered today: ${formatCountryList(ctx.coveredCountries)}.</p>
+          `
+        );
+        noteNode.style.display = "block";
+        liveText = `${explanation.message} Covered today: ${formatCountryList(ctx.coveredCountries)}.`;
+      } else if (waiting && searchingNoteAllowed) {
+        noteNode.replaceChildren(html`<p class="sr-note-title">Searching…</p>`);
+        noteNode.style.display = "block";
+        liveText = "Searching";
+      } else {
+        noteNode.style.display = "none";
+        if (showDropdown) {
+          liveText = `${matches.length} ${matches.length === 1 ? "result" : "results"} available`;
+        }
+      }
+      if (liveNode.textContent !== liveText) {
+        liveNode.textContent = liveText;
+      }
 
       return null;
     }
@@ -264,14 +354,20 @@ defineComponent("ae-search", (host) => {
 function renderResult(
   city: PlannerCity,
   isActive: boolean,
-  index: number
+  index: number,
+  showInterest: boolean
 ): DocumentFragment {
   const dots: DocumentFragment[] = [];
-  const filled = Math.ceil(city.interest / 2);
-  for (let i = 0; i < 5; i += 1) {
-    const on = i < filled;
-    dots.push(html`<i class=${on ? "on" : ""}></i>`);
+  if (showInterest) {
+    const filled = Math.ceil(city.interest / 2);
+    for (let i = 0; i < 5; i += 1) {
+      const on = i < filled;
+      dots.push(html`<i class=${on ? "on" : ""}></i>`);
+    }
   }
+  // Only real population data is shown; derived estimates are hidden.
+  const population = populationFact(city);
+  const detail = population ? `${city.country} · ${population}` : city.country;
 
   return html`
     <div
@@ -283,7 +379,7 @@ function renderResult(
       data-city-id=${city.id}
     >
       <span class="sn">${city.name}</span>
-      <span class="sc">${`${city.country} · ${formatPopulation(city.pop)}`}</span>
+      <span class="sc">${detail}</span>
       <span class="sq" aria-hidden="true">${dots}</span>
     </div>
   `;

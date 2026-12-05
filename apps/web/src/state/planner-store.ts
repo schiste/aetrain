@@ -26,6 +26,14 @@ export interface PlannerState {
   legMin: number;
   searchQuery: string;
   searchResults: PlannerCity[];
+  /** True while a search request for `searchQuery` is awaiting the engine. */
+  searchPending: boolean;
+  /**
+   * The (trimmed) query `searchResults` answers. Lets the UI tell "no
+   * station matches this query" (settled === query, zero results) apart from
+   * "results not back yet" (pending) and from stale results of an older query.
+   */
+  searchSettledQuery: string;
   segments: (PlannerSegment | null)[];
   suggestions: PlannerSuggestion[];
   /** Ordered canonical city ids. Resolve display data via the city map. */
@@ -115,6 +123,8 @@ export function createPlannerStore({
     legMin: 0,
     searchQuery: "",
     searchResults: [],
+    searchPending: false,
+    searchSettledQuery: "",
     segments: [],
     suggestions: [],
     trip: []
@@ -229,6 +239,8 @@ export function createPlannerStore({
 
     if (query.length < 1) {
       state.searchResults = [];
+      state.searchPending = false;
+      state.searchSettledQuery = "";
       diagnostics.debug("cleared search results for empty query", {
         search_version: version
       });
@@ -236,10 +248,24 @@ export function createPlannerStore({
       return true;
     }
 
-    const results = await planner.searchCities({
-      query,
-      limit: 14
-    });
+    // Surface "in flight" so the UI can say "Searching…" instead of showing
+    // an empty/hidden dropdown while the engine is busy.
+    state.searchPending = true;
+    emitStateChange();
+
+    let results: PlannerCity[];
+    try {
+      results = await planner.searchCities({
+        query,
+        limit: 14
+      });
+    } catch (error) {
+      if (searchVersion === version) {
+        state.searchPending = false;
+        emitStateChange();
+      }
+      throw error;
+    }
     if (searchVersion !== version) {
       diagnostics.warn("discarded stale search results", {
         requested_version: version,
@@ -250,6 +276,8 @@ export function createPlannerStore({
     }
 
     state.searchResults = results;
+    state.searchPending = false;
+    state.searchSettledQuery = query;
     diagnostics.info("updated search results", {
       search_version: version,
       query,

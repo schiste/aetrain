@@ -216,3 +216,33 @@ test("buildProductionPlannerData rejects duplicate city ids", () => {
     /duplicates an earlier city/
   );
 });
+
+test("buildProductionPlannerData flags derived population and interest values", () => {
+  const dataset = buildProductionPlannerData({
+    meta: { dataset_version: "v", generated_at: "2026-05-08T18:00:00Z", schema_version: 1 },
+    rawCities: [
+      {
+        city_id: "paris-fr",
+        country_code: "FR",
+        display_name: "Paris",
+        interest_score: 9,
+        location: { lat: 48.8566, lon: 2.3522 },
+        population: 2_100_000
+      },
+      {
+        city_id: "lyon-fr",
+        country_code: "FR",
+        display_name: "Lyon",
+        location: { lat: 45.764, lon: 4.8357 }
+      }
+    ],
+    rawEdges: [{ duration_min: 120, from_city_id: "paris-fr", to_city_id: "lyon-fr" }],
+    rawEdgeGeometries: { geometries: [] }
+  });
+  const paris = dataset.cities.find((city) => city.id === "paris-fr")!;
+  const lyon = dataset.cities.find((city) => city.id === "lyon-fr")!;
+  assert.equal(paris.popDerived, false);
+  assert.equal(paris.interestDerived, false);
+  assert.equal(lyon.popDerived, true);
+  assert.equal(lyon.interestDerived, true);
+});

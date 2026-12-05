@@ -50,7 +50,10 @@ export interface AppContext {
     pendingInsertAt: Signal<number | null>;
     requestInsertAt(index: number): void;
   };
+  /** Copy a readable trip summary (stops, times, link) to the clipboard. */
   onShareTrip(): Promise<void>;
+  /** Copy (or natively share, on mobile) a link that reopens this trip. */
+  onShareLink(): Promise<void>;
   onClearTrip(): void;
   /**
    * Reset map filters to defaults. Lives on the context (not directly
@@ -60,6 +63,17 @@ export interface AppContext {
    */
   onResetFilters(): void;
   copyButtonLabel: Signal<string>;
+  shareButtonLabel: Signal<string>;
+  /** Polite live-region text for action results ("Link copied"). */
+  announcement: Signal<string>;
+  /** Country labels present in the dataset (sorted). */
+  coveredCountries: readonly string[];
+  /**
+   * Whether interest scores discriminate enough to show as stars. See
+   * ui/runtime/city-facts.ts; false hides stars rather than presenting a
+   * near-constant heuristic as a fact.
+   */
+  showInterest: boolean;
 }
 
 const contextSignal = signal<AppContext | null>(null);
