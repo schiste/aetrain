@@ -6,7 +6,8 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-aetrain-dataset = { path = "../aetrain-dataset" }
+aetrain-cif = { path = "../aetrain-cif" }
+aetrain-dataset ={ path = "../aetrain-dataset" }
 aetrain-domain = { path = "../aetrain-domain" }
 aetrain-netex = { path = "../aetrain-netex" }
 aetrain-registry = { path = "../aetrain-registry" }

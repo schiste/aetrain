@@ -5,10 +5,10 @@ use std::{
 };
 
 use aetrain_normalize::{
-    DEFAULT_LOCK_FILE, FetchOptions, FetchStatus, FetchedSource, ManualOverrideRegistry,
-    PipelineArtifactManifest, SourceManifest, TargetDefinition, build_pipeline_target,
-    fetch_sources_with_options, resolve_cached_sources, sync_web_debug_artifacts,
-    verify_cached_sources,
+    DEFAULT_ENV_FILE, DEFAULT_LOCK_FILE, FetchOptions, FetchStatus, FetchedSource,
+    ManualOverrideRegistry, PipelineArtifactManifest, PipelineEnv, SourceManifest,
+    TargetDefinition, build_pipeline_target, fetch_sources_with_options, resolve_cached_sources,
+    sync_web_debug_artifacts, verify_cached_sources,
 };
 use anyhow::{Context, Result, bail};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -113,6 +113,12 @@ impl Args {
 
 fn run(args: Args) -> Result<()> {
     let manifest = SourceManifest::load(&args.manifest_path)?;
+    // Credentials come from the process environment, optionally seeded by the
+    // gitignored `.env.pipeline`. Sources with missing credentials or unaccepted
+    // licences are skipped with a warning (an error with --locked).
+    let env_file = env::var("AETRAIN_ENV_FILE").unwrap_or_else(|_| DEFAULT_ENV_FILE.to_string());
+    let pipeline_env = PipelineEnv::from_process(Path::new(&env_file))?;
+    let (manifest, _skipped) = manifest.without_unavailable_sources(&pipeline_env, args.locked)?;
 
     match args.command {
         Command::Fetch => {
@@ -120,7 +126,7 @@ fn run(args: Args) -> Result<()> {
             let fetched = fetch_sources_with_options(
                 &scoped_manifest,
                 &args.cache_root,
-                &fetch_options(&args),
+                &fetch_options(&args, &pipeline_env),
             )?;
             print_fetch_summary(&args.manifest_path, &fetched);
             Ok(())
@@ -148,7 +154,7 @@ fn run(args: Args) -> Result<()> {
             let fetched = fetch_sources_with_options(
                 &scoped_manifest,
                 &args.cache_root,
-                &fetch_options(&args),
+                &fetch_options(&args, &pipeline_env),
             )?;
             let artifacts = build_targets(&manifest, &args, &fetched)?;
             print_fetch_summary(&args.manifest_path, &fetched);
@@ -159,10 +165,11 @@ fn run(args: Args) -> Result<()> {
 }
 
 /// Options for fetching; `--locked` makes the fetch verify pins and the lock file.
-fn fetch_options(args: &Args) -> FetchOptions {
+fn fetch_options(args: &Args, env: &PipelineEnv) -> FetchOptions {
     FetchOptions {
         force: args.force,
         locked: args.locked,
+        env: env.clone(),
         ..Default::default()
     }
 }
@@ -458,10 +465,10 @@ mod tests {
     fn locked_flag_feeds_fetch_options() {
         let args = parse_args(&["fetch", "--locked"]);
         assert!(args.locked);
-        let options = fetch_options(&args);
+        let options = fetch_options(&args, &PipelineEnv::default());
         assert!(options.locked);
         assert!(!options.force);
-        assert!(!fetch_options(&parse_args(&["fetch"])).locked);
+        assert!(!fetch_options(&parse_args(&["fetch"]), &PipelineEnv::default()).locked);
         assert!(help_text().contains("--locked"));
     }
 

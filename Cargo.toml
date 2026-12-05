@@ -1,5 +1,6 @@
 [workspace]
 members = [
+  "packages/rust/aetrain-cif",
   "packages/rust/aetrain-dataset",
   "packages/rust/aetrain-domain",
   "packages/rust/aetrain-netex",

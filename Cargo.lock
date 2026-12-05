@@ -3,6 +3,18 @@
 version = 4
 
 [[package]]
+name = "aetrain-cif"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "csv",
+ "hex",
+ "sha2",
+ "time",
+ "zip",
+]
+
+[[package]]
 name = "aetrain-dataset"
 version = "0.1.0"
 dependencies = [
@@ -33,6 +45,7 @@ dependencies = [
 name = "aetrain-normalize"
 version = "0.1.0"
 dependencies = [
+ "aetrain-cif",
  "aetrain-dataset",
  "aetrain-domain",
  "aetrain-netex",

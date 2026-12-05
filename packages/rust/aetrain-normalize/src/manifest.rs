@@ -1,8 +1,14 @@
-use std::{collections::HashSet, fs, path::Path};
+use std::{
+    collections::{BTreeMap, HashSet},
+    fs,
+    path::Path,
+};
 
 use aetrain_domain::{CityId, ServiceClass, SourceRef};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
+
+use crate::credentials::{LicenceAcceptance, SourceAuth};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -76,6 +82,35 @@ pub struct SourceDefinition {
     /// when fetching in locked mode.
     #[serde(default)]
     pub sha256: Option<String>,
+    /// Credentials supplied only via environment variables; see
+    /// `credentials.rs`. Missing variables skip the source.
+    #[serde(default)]
+    pub auth: Option<SourceAuth>,
+    /// Terms the operator must accept (via an environment variable) before the
+    /// source is fetched.
+    #[serde(default)]
+    pub licence_acceptance: Option<LicenceAcceptance>,
+    /// Environment variable holding the real download URL or `file://` path
+    /// (for products with no stable public URL). `url` stays a documentation
+    /// placeholder and `file_name` becomes mandatory.
+    #[serde(default)]
+    pub url_env: Option<String>,
+    /// Extra static, non-secret request headers (e.g. `Accept-Encoding`).
+    #[serde(default)]
+    pub request_headers: BTreeMap<String, String>,
+    /// Post-download conversion to GTFS for non-GTFS payloads.
+    #[serde(default)]
+    pub converter: Option<SourceConverter>,
+}
+
+/// Converts a downloaded non-GTFS payload into a GTFS archive that the normal
+/// `gtfs_basic` adapter ingests.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SourceConverter {
+    /// Great Britain timetable CIF (RSPS5046) to GTFS, with station
+    /// coordinates from a NaPTAN access-node CSV at `stations_url`.
+    CifGtfs { stations_url: String },
 }
 
 impl SourceDefinition {
@@ -491,6 +526,11 @@ mod tests {
             ],
             notes: Some("Fastest-travel-time only".to_string()),
             sha256: None,
+            auth: None,
+            licence_acceptance: None,
+            url_env: None,
+            request_headers: Default::default(),
+            converter: None,
         };
 
         assert!(source.is_stage_one_compatible());
@@ -517,6 +557,11 @@ mod tests {
             include_service_classes: vec![ServiceClass::Regional],
             notes: None,
             sha256: None,
+            auth: None,
+            licence_acceptance: None,
+            url_env: None,
+            request_headers: Default::default(),
+            converter: None,
         };
 
         assert_eq!(source.resolved_file_name(), "from-manifest.zip");
@@ -544,6 +589,11 @@ mod tests {
             include_service_classes: Vec::new(),
             notes: None,
             sha256: None,
+            auth: None,
+            licence_acceptance: None,
+            url_env: None,
+            request_headers: Default::default(),
+            converter: None,
         };
 
         assert!(source.is_stage_one_compatible());
@@ -570,6 +620,11 @@ mod tests {
             include_service_classes: vec![ServiceClass::Regional],
             notes: None,
             sha256: None,
+            auth: None,
+            licence_acceptance: None,
+            url_env: None,
+            request_headers: Default::default(),
+            converter: None,
         };
 
         assert_eq!(

@@ -13,7 +13,11 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
-use crate::{DirectoryListingStep, SourceDefinition, SourceKind, SourceManifest, SourceResolver};
+use crate::{
+    DirectoryListingStep, SourceConverter, SourceDefinition, SourceKind, SourceManifest,
+    SourceResolver,
+    credentials::{PipelineEnv, ResolvedAuth, ResolvedSourceAccess, redact, resolve_source_access},
+};
 
 const SOURCE_STATE_FILE: &str = "source-state.json";
 
@@ -41,6 +45,8 @@ pub struct FetchOptions {
     pub lock_path: Option<PathBuf>,
     /// Base delay for retry backoff (doubles per retry).
     pub retry_backoff: Duration,
+    /// Where credentials and licence acceptances are read from.
+    pub env: PipelineEnv,
 }
 
 impl Default for FetchOptions {
@@ -51,6 +57,7 @@ impl Default for FetchOptions {
             max_download_bytes: DEFAULT_MAX_DOWNLOAD_BYTES,
             lock_path: Some(PathBuf::from(DEFAULT_LOCK_FILE)),
             retry_backoff: DEFAULT_RETRY_BACKOFF,
+            env: PipelineEnv::default(),
         }
     }
 }
@@ -394,16 +401,36 @@ pub fn fetch_sources_with_options(
 
     let mut fetched_sources = Vec::new();
     for definition in manifest.active_sources() {
+        let access = match resolve_source_access(definition, &options.env) {
+            Ok(access) => access,
+            Err(unavailable) if options.locked => {
+                bail!(
+                    "locked mode: source {} is unavailable: {}",
+                    unavailable.source_id,
+                    unavailable.reason
+                );
+            }
+            Err(unavailable) => {
+                eprintln!(
+                    "warning: skipping source {}: {}",
+                    unavailable.source_id, unavailable.reason
+                );
+                continue;
+            }
+        };
         let current = fetch_one(
             &client,
             definition,
+            &access,
             cache_root,
             registry
                 .sources
                 .iter()
                 .find(|state| state.source_id == definition.id),
             options,
-        )?;
+        )
+        // Errors can embed request URLs; scrub every secret before they surface.
+        .map_err(|error| anyhow!(redact(&format!("{error:#}"), &access.secrets)))?;
         upsert_registry_state(&mut registry.sources, current.to_state_record());
         if refresh_lock && let Some(path) = lock_path {
             lock.upsert(current.to_lock_entry());
@@ -498,18 +525,60 @@ impl FetchedSource {
 fn fetch_one(
     client: &Client,
     definition: &SourceDefinition,
+    access: &ResolvedSourceAccess,
     cache_root: &Path,
     existing_state: Option<&SourceStateRecord>,
     options: &FetchOptions,
 ) -> Result<FetchedSource> {
-    let resolved = resolve_download_source(client, definition)?;
-    let resolved_file_name = definition.resolved_file_name_for_url(&resolved.download_url);
-    let local_path = cache_root
+    let resolved = match &access.url_override {
+        Some(url) => {
+            if definition.file_name.is_none() {
+                bail!(
+                    "source {} uses url_env and must set file_name",
+                    definition.id
+                );
+            }
+            ResolvedRemoteSource {
+                download_url: url.clone(),
+                resolver_version: None,
+            }
+        }
+        None => resolve_download_source(client, definition)?,
+    };
+    // What we persist and print: never the secret-bearing `url_env` value. For
+    // query-parameter auth the URL stays secret-free because the credential is
+    // attached to the request only.
+    let display_url = match &definition.url_env {
+        Some(name) => format!("env:{name}"),
+        None => resolved.download_url.clone(),
+    };
+    let resolved_file_name = definition.resolved_file_name_for_url(&display_url);
+    let raw_path = cache_root
         .join("raw")
         .join(&definition.id)
         .join(&resolved_file_name);
+    // Converted sources expose the converted GTFS archive; the raw download
+    // stays alongside it.
+    let local_path = match &definition.converter {
+        Some(_) => cache_root
+            .join("raw")
+            .join(&definition.id)
+            .join("converted")
+            .join(format!("{}.gtfs.zip", definition.id)),
+        None => raw_path.clone(),
+    };
+    let local_file_url = resolved.download_url.starts_with("file://");
 
-    let mut remote_state = probe_remote_state(client, &resolved.download_url)?;
+    let mut remote_state = if local_file_url {
+        RemoteSourceState::default()
+    } else {
+        probe_remote_state(
+            client,
+            &resolved.download_url,
+            &definition.request_headers,
+            access.auth.as_ref(),
+        )?
+    };
     if let Some(probe_url) = definition.version_probe_url.as_deref() {
         remote_state.probe_version = probe_source_version(client, probe_url)?;
     } else if resolved.resolver_version.is_some() {
@@ -528,7 +597,7 @@ fn fetch_one(
                 state,
                 &remote_state,
                 definition,
-                &resolved.download_url,
+                &display_url,
                 &resolved_file_name,
             )
     });
@@ -536,7 +605,7 @@ fn fetch_one(
         return Ok(FetchedSource {
             definition: definition.clone(),
             resolved_url: if state.resolved_url.is_empty() {
-                resolved.download_url.clone()
+                display_url.clone()
             } else {
                 state.resolved_url.clone()
             },
@@ -551,38 +620,57 @@ fn fetch_one(
         });
     }
 
-    let parent = local_path
+    let parent = raw_path
         .parent()
-        .ok_or_else(|| anyhow!("invalid local cache path {}", local_path.display()))?;
+        .ok_or_else(|| anyhow!("invalid local cache path {}", raw_path.display()))?;
     fs::create_dir_all(parent).with_context(|| format!("failed to create {}", parent.display()))?;
-    let tmp_path = local_path.with_extension("tmp");
+    let tmp_path = raw_path.with_extension("tmp");
 
-    let (sha256, response_headers) = retry_with_backoff(
-        MAX_DOWNLOAD_ATTEMPTS,
-        options.retry_backoff,
-        &definition.id,
-        || {
-            download_attempt(
-                client,
-                definition,
-                &resolved.download_url,
-                &resolved_file_name,
-                &tmp_path,
-                options.max_download_bytes,
-            )
-        },
-    )?;
+    let (mut sha256, response_headers) =
+        if let Some(path) = resolved.download_url.strip_prefix("file://") {
+            copy_local_file(definition, path, &tmp_path)?
+        } else {
+            retry_with_backoff(
+                MAX_DOWNLOAD_ATTEMPTS,
+                options.retry_backoff,
+                &definition.id,
+                || {
+                    download_attempt(
+                        client,
+                        definition,
+                        access.auth.as_ref(),
+                        &resolved.download_url,
+                        &resolved_file_name,
+                        &tmp_path,
+                        options.max_download_bytes,
+                    )
+                },
+            )?
+        };
 
-    if let Err(error) = verify_pin(definition, &sha256) {
+    if definition.converter.is_none()
+        && let Err(error) = verify_pin(definition, &sha256)
+    {
         let _ = fs::remove_file(&tmp_path);
         return Err(error);
     }
-    fs::rename(&tmp_path, &local_path)
-        .with_context(|| format!("failed to move {} into place", local_path.display()))?;
+    fs::rename(&tmp_path, &raw_path)
+        .with_context(|| format!("failed to move {} into place", raw_path.display()))?;
+
+    if let Some(converter) = &definition.converter {
+        // The pin and lock entry describe the converted archive the pipeline
+        // actually ingests; conversion is deterministic.
+        sha256 = convert_source(client, converter, &raw_path, &local_path, options)
+            .with_context(|| format!("failed to convert source {}", definition.id))?;
+        if let Err(error) = verify_pin(definition, &sha256) {
+            let _ = fs::remove_file(&local_path);
+            return Err(error);
+        }
+    }
 
     Ok(FetchedSource {
         definition: definition.clone(),
-        resolved_url: resolved.download_url,
+        resolved_url: display_url,
         local_path,
         fetched_at: now_utc_rfc3339()?,
         probe_version: remote_state.probe_version,
@@ -595,6 +683,101 @@ fn fetch_one(
         sha256,
         status: FetchStatus::Downloaded,
     })
+}
+
+/// Copies a `file://` source into the cache, hashing and validating it like a download.
+fn copy_local_file(
+    definition: &SourceDefinition,
+    path: &str,
+    tmp_path: &Path,
+) -> Result<(String, header::HeaderMap)> {
+    let mut input =
+        File::open(path).with_context(|| format!("failed to open local source file {path}"))?;
+    let mut output = File::create(tmp_path)
+        .with_context(|| format!("failed to create {}", tmp_path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut prefix = Vec::with_capacity(8);
+    let mut buffer = [0u8; 1024 * 1024];
+    loop {
+        let read = input
+            .read(&mut buffer)
+            .context("failed to read local source file")?;
+        if read == 0 {
+            break;
+        }
+        if prefix.len() < 8 {
+            let take = read.min(8 - prefix.len());
+            prefix.extend_from_slice(&buffer[..take]);
+        }
+        hasher.update(&buffer[..read]);
+        output.write_all(&buffer[..read])?;
+    }
+    output.flush()?;
+    if let Err(error) = validate_downloaded_payload(definition, path, path, &prefix) {
+        let _ = fs::remove_file(tmp_path);
+        return Err(error);
+    }
+    Ok((hex::encode(hasher.finalize()), header::HeaderMap::new()))
+}
+
+/// Runs the configured converter and returns the SHA-256 of the produced GTFS zip.
+fn convert_source(
+    client: &Client,
+    converter: &SourceConverter,
+    raw_path: &Path,
+    output_path: &Path,
+    options: &FetchOptions,
+) -> Result<String> {
+    match converter {
+        SourceConverter::CifGtfs { stations_url } => {
+            let stations_path = raw_path.with_file_name("stations-reference.csv");
+            let tmp = stations_path.with_extension("tmp");
+            retry_with_backoff(
+                MAX_DOWNLOAD_ATTEMPTS,
+                options.retry_backoff,
+                "cif-stations-reference",
+                || plain_download_attempt(client, stations_url, &tmp),
+            )?;
+            fs::rename(&tmp, &stations_path)?;
+            if let Some(parent) = output_path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            let summary = aetrain_cif::convert_cif_to_gtfs(
+                raw_path,
+                &stations_path,
+                output_path,
+                &aetrain_cif::ConvertOptions::default(),
+            )?;
+            eprintln!("cif conversion: {summary}");
+            sha256_of_file(output_path)
+        }
+    }
+}
+
+/// Unauthenticated download of a small reference file.
+fn plain_download_attempt(
+    client: &Client,
+    url: &str,
+    tmp_path: &Path,
+) -> std::result::Result<(), AttemptError> {
+    let mut response = client
+        .get(url)
+        .send()
+        .map_err(|error| AttemptError::Transient(anyhow!(error.without_url())))?;
+    let status = response.status();
+    if !status.is_success() {
+        let error = anyhow!("received error response {status} for {url}");
+        return Err(if is_transient_status(status) {
+            AttemptError::Transient(error)
+        } else {
+            AttemptError::Permanent(error)
+        });
+    }
+    let mut file =
+        File::create(tmp_path).map_err(|error| AttemptError::Permanent(anyhow!(error)))?;
+    std::io::copy(&mut response, &mut file)
+        .map_err(|error| AttemptError::Transient(anyhow!(error)))?;
+    Ok(())
 }
 
 /// Outcome of one failed attempt: transient errors are retried, permanent ones are not.
@@ -639,14 +822,15 @@ fn is_transient_status(status: StatusCode) -> bool {
 fn download_attempt(
     client: &Client,
     definition: &SourceDefinition,
+    auth: Option<&ResolvedAuth>,
     download_url: &str,
     resolved_file_name: &str,
     tmp_path: &Path,
     max_bytes: u64,
 ) -> std::result::Result<(String, header::HeaderMap), AttemptError> {
-    let mut response = client
-        .get(download_url)
+    let mut response = build_request(client.get(download_url), definition, auth)
         .send()
+        .map_err(|error| error.without_url())
         .with_context(|| format!("failed to download {download_url}"))
         .map_err(AttemptError::Transient)?;
     let status = response.status();
@@ -760,10 +944,37 @@ fn stream_download_to_file(
     Ok(hex::encode(hasher.finalize()))
 }
 
-fn probe_remote_state(client: &Client, url: &str) -> Result<RemoteSourceState> {
-    let response = client
-        .head(url)
+/// Applies static request headers and credentials to a request.
+fn build_request(
+    mut request: reqwest::blocking::RequestBuilder,
+    definition: &SourceDefinition,
+    auth: Option<&ResolvedAuth>,
+) -> reqwest::blocking::RequestBuilder {
+    for (name, value) in &definition.request_headers {
+        request = request.header(name.as_str(), value.as_str());
+    }
+    match auth {
+        Some(auth) => auth.apply(request),
+        None => request,
+    }
+}
+
+fn probe_remote_state(
+    client: &Client,
+    url: &str,
+    request_headers: &std::collections::BTreeMap<String, String>,
+    auth: Option<&ResolvedAuth>,
+) -> Result<RemoteSourceState> {
+    let mut request = client.head(url);
+    for (name, value) in request_headers {
+        request = request.header(name.as_str(), value.as_str());
+    }
+    if let Some(auth) = auth {
+        request = auth.apply(request);
+    }
+    let response = request
         .send()
+        .map_err(|error| error.without_url())
         .with_context(|| format!("failed to probe {}", url))?;
     if response.status() != StatusCode::OK {
         return Ok(RemoteSourceState::default());
@@ -1198,6 +1409,11 @@ mod tests {
             include_service_classes: vec![ServiceClass::Regional],
             notes: None,
             sha256: None,
+            auth: None,
+            licence_acceptance: None,
+            url_env: None,
+            request_headers: Default::default(),
+            converter: None,
         }
     }
 
@@ -1480,5 +1696,252 @@ mod tests {
         });
         assert!(result.is_err());
         assert_eq!(calls, 1);
+    }
+}
+
+#[cfg(test)]
+mod auth_tests {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+        sync::{Arc, Mutex},
+    };
+
+    use super::*;
+    use crate::SourceAuth;
+
+    const SECRET: &str = "s3cr3t-key-value";
+
+    fn gtfs_source(id: &str, url: &str) -> SourceDefinition {
+        SourceDefinition {
+            id: id.to_string(),
+            kind: SourceKind::Gtfs,
+            country_code: "XX".to_string(),
+            adapter: "gtfs_basic".to_string(),
+            url: url.to_string(),
+            file_name: Some(format!("{id}.zip")),
+            version_probe_url: None,
+            active: true,
+            resolver: None,
+            role: Some("schedule".to_string()),
+            include_service_classes: Vec::new(),
+            notes: None,
+            sha256: None,
+            auth: None,
+            licence_acceptance: None,
+            url_env: None,
+            request_headers: Default::default(),
+            converter: None,
+        }
+    }
+
+    fn manifest(source: SourceDefinition) -> SourceManifest {
+        SourceManifest {
+            dataset_id: "test".to_string(),
+            schema_version: 1,
+            description: String::new(),
+            default_target_id: None,
+            sources: vec![source],
+            targets: Vec::new(),
+        }
+    }
+
+    fn options(env: PipelineEnv) -> FetchOptions {
+        FetchOptions {
+            lock_path: None,
+            retry_backoff: Duration::from_millis(1),
+            env,
+            ..FetchOptions::default()
+        }
+    }
+
+    /// Serves `body` with `status` to every connection; records request heads.
+    fn serve(status: &'static str, body: Vec<u8>) -> (String, Arc<Mutex<Vec<String>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let address = listener.local_addr().expect("addr");
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen_thread = Arc::clone(&seen);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                let mut head = String::new();
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    head.push_str(&line);
+                }
+                seen_thread.lock().unwrap().push(head.clone());
+                let is_head = head.starts_with("HEAD");
+                let response = format!(
+                    "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+                if !is_head {
+                    let _ = stream.write_all(&body);
+                }
+            }
+        });
+        (format!("http://{address}"), seen)
+    }
+
+    fn tiny_zip() -> Vec<u8> {
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        {
+            let mut writer = zip::ZipWriter::new(&mut cursor);
+            writer
+                .start_file("a.txt", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(b"hello").unwrap();
+            writer.finish().unwrap();
+        }
+        cursor.into_inner()
+    }
+
+    #[test]
+    fn query_credential_is_sent_but_never_persisted() {
+        let (base, seen) = serve("200 OK", tiny_zip());
+        let mut source = gtfs_source("q", &format!("{base}/feed.zip"));
+        source.auth = Some(SourceAuth::Query {
+            param: "key".to_string(),
+            env: "TEST_KEY".to_string(),
+        });
+        let cache = crate::test_util::unique_temp_path("aetrain-auth-cache");
+        let lock = cache.join("lock.toml");
+        let mut opts = options(PipelineEnv::from_pairs(&[("TEST_KEY", SECRET)]));
+        opts.lock_path = Some(lock.clone());
+        fs::create_dir_all(&cache).unwrap();
+        let fetched = fetch_sources_with_options(&manifest(source), &cache, &opts).unwrap();
+        assert_eq!(fetched.len(), 1);
+        assert!(
+            seen.lock()
+                .unwrap()
+                .iter()
+                .any(|head| head.contains(&format!("key={SECRET}"))),
+            "credential must reach the server"
+        );
+        assert!(!fetched[0].resolved_url.contains(SECRET));
+        for file in [lock, cache.join(SOURCE_STATE_FILE)] {
+            let text = fs::read_to_string(&file).unwrap();
+            assert!(
+                !text.contains(SECRET),
+                "{} leaked the secret",
+                file.display()
+            );
+        }
+        let _ = fs::remove_dir_all(cache);
+    }
+
+    #[test]
+    fn header_credential_and_static_headers_are_sent() {
+        let (base, seen) = serve("200 OK", tiny_zip());
+        let mut source = gtfs_source("h", &format!("{base}/feed.zip"));
+        source.auth = Some(SourceAuth::Header {
+            header: "Ocp-Apim-Subscription-Key".to_string(),
+            env: "TEST_KEY".to_string(),
+        });
+        source
+            .request_headers
+            .insert("Accept-Encoding".to_string(), "gzip".to_string());
+        let cache = crate::test_util::unique_temp_path("aetrain-header-cache");
+        fetch_sources_with_options(
+            &manifest(source),
+            &cache,
+            &options(PipelineEnv::from_pairs(&[("TEST_KEY", SECRET)])),
+        )
+        .unwrap();
+        let heads = seen.lock().unwrap().join("\n").to_ascii_lowercase();
+        assert!(heads.contains(&format!("ocp-apim-subscription-key: {SECRET}")));
+        assert!(heads.contains("accept-encoding: gzip"));
+        let _ = fs::remove_dir_all(cache);
+    }
+
+    #[test]
+    fn http_errors_are_redacted() {
+        let (base, _seen) = serve("403 Forbidden", Vec::new());
+        let mut source = gtfs_source("e", &format!("{base}/feed.zip"));
+        source.auth = Some(SourceAuth::Query {
+            param: "key".to_string(),
+            env: "TEST_KEY".to_string(),
+        });
+        let cache = crate::test_util::unique_temp_path("aetrain-err-cache");
+        let error = fetch_sources_with_options(
+            &manifest(source),
+            &cache,
+            &options(PipelineEnv::from_pairs(&[("TEST_KEY", SECRET)])),
+        )
+        .unwrap_err();
+        let text = format!("{error:#}");
+        assert!(text.contains("403"), "{text}");
+        assert!(!text.contains(SECRET), "error leaked secret: {text}");
+        let _ = fs::remove_dir_all(cache);
+    }
+
+    #[test]
+    fn unreachable_host_error_is_redacted() {
+        let mut source = gtfs_source("u", "http://127.0.0.1:9/feed.zip");
+        source.auth = Some(SourceAuth::Query {
+            param: "key".to_string(),
+            env: "TEST_KEY".to_string(),
+        });
+        let cache = crate::test_util::unique_temp_path("aetrain-unreach-cache");
+        let error = fetch_sources_with_options(
+            &manifest(source),
+            &cache,
+            &options(PipelineEnv::from_pairs(&[("TEST_KEY", SECRET)])),
+        )
+        .unwrap_err();
+        assert!(!format!("{error:#}").contains(SECRET));
+        let _ = fs::remove_dir_all(cache);
+    }
+
+    #[test]
+    fn missing_credentials_skip_the_source_unless_locked() {
+        let mut source = gtfs_source("m", "http://127.0.0.1:9/feed.zip");
+        source.auth = Some(SourceAuth::Query {
+            param: "key".to_string(),
+            env: "TEST_KEY".to_string(),
+        });
+        let manifest = manifest(source);
+        let cache = crate::test_util::unique_temp_path("aetrain-skip-cache");
+        let fetched =
+            fetch_sources_with_options(&manifest, &cache, &options(PipelineEnv::from_pairs(&[])))
+                .unwrap();
+        assert!(fetched.is_empty());
+
+        let mut locked = options(PipelineEnv::from_pairs(&[]));
+        locked.locked = true;
+        locked.lock_path = Some(cache.join("lock.toml"));
+        let mut pinned = manifest.clone();
+        pinned.sources[0].sha256 = Some("0".repeat(64));
+        let error = fetch_sources_with_options(&pinned, &cache, &locked)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("TEST_KEY"), "{error}");
+        let _ = fs::remove_dir_all(cache);
+    }
+
+    #[test]
+    fn url_env_file_source_is_copied_and_recorded_without_the_path() {
+        let dir = crate::test_util::unique_temp_path("aetrain-urlenv");
+        fs::create_dir_all(&dir).unwrap();
+        let local = dir.join("input.zip");
+        fs::write(&local, tiny_zip()).unwrap();
+        let mut source = gtfs_source("f", "https://placeholder.invalid/");
+        source.url_env = Some("TEST_LOCATION".to_string());
+        let location = format!("file://{}", local.display());
+        let lock = dir.join("lock.toml");
+        let mut opts = options(PipelineEnv::from_pairs(&[("TEST_LOCATION", &location)]));
+        opts.lock_path = Some(lock.clone());
+        let fetched = fetch_sources_with_options(&manifest(source), &dir, &opts).unwrap();
+        assert_eq!(fetched[0].resolved_url, "env:TEST_LOCATION");
+        assert!(fetched[0].local_path.exists());
+        let lock_text = fs::read_to_string(&lock).unwrap();
+        assert!(lock_text.contains("env:TEST_LOCATION"));
+        assert!(!lock_text.contains(&local.display().to_string()));
+        let _ = fs::remove_dir_all(dir);
     }
 }
