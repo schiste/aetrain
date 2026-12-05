@@ -29,6 +29,7 @@ input_target_ids = [
   "se-national",
   "ie-national",
   "fi-national",
+  "no-national",
 ]
 active = true
 canonical_export = true
@@ -158,7 +159,7 @@ source_ids = ["no-entur-netex"]
 active = true
 canonical_export = true
 web_debug_export = false
-notes = "Norway national timetable from Entur's aggregated NeTEx (Nordic profile), converted to GTFS in the cache by aetrain-netex. Validated 2026-12-05. Not yet listed in europe-validated: the aggregate has not been rebuilt with Norway."
+notes = "Norway national timetable from Entur's aggregated NeTEx (Nordic profile), converted to GTFS in the cache by aetrain-netex. Validated 2026-12-05. Listed in europe-validated."
 
 [[target]]
 id = "es-renfe-mainline"
