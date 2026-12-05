@@ -17,6 +17,14 @@
 
 const ATTR_PLACEHOLDER_PREFIX = "__aetrain_attr_";
 const NODE_PLACEHOLDER_PREFIX = "__aetrain_node_";
+// Event bindings (`onclick=${fn}`) are compiled under this attribute name
+// instead of `on*`. The HTML parser checks inline-handler attributes against
+// the CSP's script-src-attr even inside an inert <template>, so a literal
+// `onclick="__aetrain_attr_0"` in the compiled markup logs a CSP violation
+// on every render, although the placeholder is removed before insertion
+// and the real listener is attached with addEventListener.
+const EVENT_ATTR_PREFIX = "data-aetrain-on-";
+const EVENT_ATTR_PATTERN = /(\s)on([a-z][a-z0-9-]*)=$/i;
 
 const templateCache = new WeakMap<TemplateStringsArray, HTMLTemplateElement>();
 
@@ -43,6 +51,7 @@ function compileTemplate(strings: TemplateStringsArray): HTMLTemplateElement {
     if (i < strings.length - 1) {
       const inAttribute = isInsideOpenTag(markup);
       if (inAttribute) {
+        markup = markup.replace(EVENT_ATTR_PATTERN, `$1${EVENT_ATTR_PREFIX}$2=`);
         markup += `"${ATTR_PLACEHOLDER_PREFIX}${i}"`;
       } else {
         markup += `<!--${NODE_PLACEHOLDER_PREFIX}${i}-->`;
@@ -87,9 +96,12 @@ function applyBindings(root: DocumentFragment, values: unknown[]): void {
           const index = Number.parseInt(indexStr, 10);
           if (!Number.isNaN(index)) {
             const interp = values[index];
-            bindAttribute(element, attr.name, interp);
+            const bindingName = attr.name.startsWith(EVENT_ATTR_PREFIX)
+              ? `on${attr.name.slice(EVENT_ATTR_PREFIX.length)}`
+              : attr.name;
+            bindAttribute(element, bindingName, interp);
             if (
-              attr.name.startsWith("on") ||
+              bindingName.startsWith("on") ||
               attr.name.startsWith(".") ||
               attr.name.startsWith("?")
             ) {
