@@ -691,6 +691,11 @@ pub struct PipelineQualityReport {
     pub rejected_shape_plausibility_routes: Vec<PipelineRouteGeometryAnomalyRecord>,
     pub foreign_cross_border_leakage_routes: Vec<PipelineRouteGeometryAnomalyRecord>,
     pub impossible_edge_speed_routes: Vec<PipelineRouteGeometryAnomalyRecord>,
+    /// Drawn geometries (feed shape or railway path) longer than 3 km whose
+    /// polyline is too sparse to follow track: straight lines passed off as
+    /// real geometry. The `degenerate_route_geometry_count_zero` gate.
+    #[serde(default)]
+    pub degenerate_route_geometries: Vec<PipelineRouteGeometryAnomalyRecord>,
     pub country_geometry_authorities: Vec<PipelineCountryGeometryAuthorityRecord>,
     pub corridor_geometry_authorities: Vec<PipelineCorridorGeometryAuthorityRecord>,
     pub rail_authority_defect_details: Vec<PipelineRailAuthorityDefectRecord>,
@@ -844,6 +849,10 @@ impl PipelineQualityReportSummary {
                 quality_detail_artifact(
                     "impossible-edge-speed-routes.json",
                     report.impossible_edge_speed_routes.len(),
+                ),
+                quality_detail_artifact(
+                    "degenerate-route-geometries.json",
+                    report.degenerate_route_geometries.len(),
                 ),
                 quality_detail_artifact(
                     "country-geometry-authorities.json",

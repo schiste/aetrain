@@ -88,6 +88,62 @@ pub fn try_round_i32(value: f64) -> Option<i32> {
         .then_some(rounded as i32)
 }
 
+/// Polylines up to this length are never judged degenerate: a two-point hop
+/// between stations a couple of kilometres apart is indistinguishable from
+/// short straight track, and the map cannot show the difference.
+pub const DEGENERATE_POLYLINE_MIN_LENGTH_METERS: f64 = 3_000.0;
+
+/// Highest mean vertex spacing (polyline length / segment count) a polyline
+/// longer than [`DEGENERATE_POLYLINE_MIN_LENGTH_METERS`] may have and still
+/// count as drawn along track: fewer than one vertex per kilometre.
+///
+/// Chosen from the 2026-12-06 europe-validated build (geometries > 3 km):
+/// the 99th percentile of mean spacing is 325 m for railway-graph paths
+/// (densified to 500 m), 362 m for Irish Rail shapes, 637 m for Digitraffic,
+/// 679 m for OeBB and under 100 m for the Luxembourg and Renfe shapes, while
+/// the DELFI "shapes" (one vertex per stop) have a median of 3.6 km and
+/// 11,114 of 11,245 lie above 1 km.
+pub const DEGENERATE_POLYLINE_MAX_MEAN_SPACING_METERS: f64 = 1_000.0;
+
+/// Longest single straight segment a polyline may contain, however dense the
+/// rest of it is. Real shapes are often Douglas-Peucker simplified, so
+/// straight track becomes one long chord: the longest in an otherwise dense
+/// real shape are 11.6-13.7 km (Digitraffic, Ostrobothnia), and
+/// railway-graph paths never exceed 5 km (the router's station snap
+/// distance; the track itself is densified to 500 m). The chords of fake
+/// shapes start at 33 km: the OVapi international shapes are dense in the
+/// Netherlands and then cross Germany in 33-501 km chords (Arnhem-Berlin).
+pub const DEGENERATE_POLYLINE_MAX_SEGMENT_METERS: f64 = 15_000.0;
+
+/// Whether a polyline, given as its consecutive segment lengths in metres,
+/// is too sparse for its length to follow real track: longer than
+/// [`DEGENERATE_POLYLINE_MIN_LENGTH_METERS`] and either fewer than one vertex
+/// per kilometre on average or containing one straight segment longer than
+/// [`DEGENERATE_POLYLINE_MAX_SEGMENT_METERS`].
+///
+/// Such a polyline is a straight line, or a chain of straight lines, between
+/// stops: it must not be passed off as a feed shape or railway path.
+pub fn polyline_segments_are_degenerate(segment_meters: impl IntoIterator<Item = f64>) -> bool {
+    let (count, total, longest) = segment_meters.into_iter().fold(
+        (0usize, 0.0f64, 0.0f64),
+        |(count, total, longest), meters| (count + 1, total + meters, longest.max(meters)),
+    );
+    if count == 0 || total <= DEGENERATE_POLYLINE_MIN_LENGTH_METERS {
+        return false;
+    }
+    total / count as f64 > DEGENERATE_POLYLINE_MAX_MEAN_SPACING_METERS
+        || longest > DEGENERATE_POLYLINE_MAX_SEGMENT_METERS
+}
+
+/// [`polyline_segments_are_degenerate`] for a point sequence.
+pub fn polyline_is_degenerate(points: &[GeoPoint]) -> bool {
+    polyline_segments_are_degenerate(
+        points
+            .windows(2)
+            .map(|window| haversine_meters(window[0], window[1])),
+    )
+}
+
 /// Counters for rows silently skipped while ingesting GTFS stop tables and
 /// station reference files. Surfaced in build summaries and quality reports.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -146,6 +202,69 @@ mod tests {
         assert_eq!(try_round_u32(1e12), None);
         assert_eq!(try_round_i32(-12.6), Some(-13));
         assert_eq!(try_round_i32(1e12), None);
+    }
+
+    fn pt(lat: f64, lon: f64) -> GeoPoint {
+        GeoPoint::new(lat, lon).unwrap()
+    }
+
+    #[test]
+    fn stop_to_stop_shapes_are_degenerate() {
+        // DELFI shape 25268 (Hamburg-Altona - Loerrach) lists one vertex per
+        // stop: the Hamburg Hbf - Karlsruhe Hbf hop is a 519 km chord, with
+        // the city point inserted in front of the stop.
+        let hamburg_karlsruhe = [
+            pt(53.5511, 9.9937),
+            pt(53.552736, 10.006909),
+            pt(48.993515, 8.402181),
+        ];
+        assert!(polyline_is_degenerate(&hamburg_karlsruhe));
+        // A two-point "shape" just over the length floor (3.2 km).
+        assert!(polyline_is_degenerate(&[pt(50.0, 8.0), pt(50.0, 8.0447)]));
+    }
+
+    #[test]
+    fn dense_shape_with_one_long_chord_is_degenerate() {
+        // 20 km of 200 m vertices, then one 20 km chord: dense on average,
+        // but the chord is a straight line across the map.
+        let mut points = (0..=100)
+            .map(|index| pt(46.0, 7.0 + f64::from(index) * 0.0026))
+            .collect::<Vec<_>>();
+        points.push(pt(46.0, 7.26 + 0.26));
+        assert!(polyline_is_degenerate(&points));
+    }
+
+    #[test]
+    fn short_two_point_hop_is_not_degenerate() {
+        // 2.6 km between two stations: under the 3 km floor, a straight
+        // segment is as good as track at map scale.
+        assert!(!polyline_is_degenerate(&[pt(50.0, 8.0), pt(50.0, 8.0363)]));
+        assert!(!polyline_is_degenerate(&[pt(50.0, 8.0)]));
+        assert!(!polyline_is_degenerate(&[]));
+    }
+
+    #[test]
+    fn real_shapes_are_not_degenerate() {
+        // A dense 50 km shape (vertex every ~150 m) that curves.
+        let dense = (0..=330)
+            .map(|index| {
+                let t = f64::from(index) / 330.0;
+                pt(46.0 + 0.05 * (t * 6.0).sin(), 7.0 + 0.65 * t)
+            })
+            .collect::<Vec<_>>();
+        assert!(!polyline_is_degenerate(&dense));
+        // Near misses: 3.5 km over four segments (875 m mean spacing), and a
+        // 100 km shape with a 14 km chord (Digitraffic simplifies straight
+        // track in Ostrobothnia to 11-14 km chords).
+        let sparse_but_short = (0..=4)
+            .map(|index| pt(50.0, 8.0 + f64::from(index) * 0.0122))
+            .collect::<Vec<_>>();
+        assert!(!polyline_is_degenerate(&sparse_but_short));
+        let mut long_straight = (0..=450)
+            .map(|index| pt(46.0, 7.0 + f64::from(index) * 0.0026))
+            .collect::<Vec<_>>();
+        long_straight.push(pt(46.0, 7.0 + 450.0 * 0.0026 + 0.181));
+        assert!(!polyline_is_degenerate(&long_straight));
     }
 
     #[test]

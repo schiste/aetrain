@@ -6,6 +6,7 @@ pub(super) const QUALITY_GATE_MAX_UNRESOLVED_ROUTE_LIKE_CITIES: u64 = 10;
 
 pub(super) const CUSTOMER_FACING_HARD_GATE_METRICS: &[&str] = &[
     "domestic_straight_line_fallback_count",
+    "degenerate_route_geometry_count",
     "foreign_domestic_feed_leakage_count",
     "foreign_cross_border_feed_leakage_count",
     "rejected_rail_authority_count",
@@ -35,6 +36,17 @@ pub(super) const INVALID_GTFS_SHAPE_GEOMETRY_REJECTED_PROVENANCE: &str =
     "geometry:invalid-gtfs-shape-rejected";
 
 pub(super) const REJECTED_RAIL_METRICS_PROVENANCE_PREFIX: &str = "geometry:rejected-rail-metrics:";
+
+/// Anomaly type and resolution status of a drawn edge geometry whose polyline
+/// is degenerate for its length (see `crate::geo::polyline_is_degenerate`).
+pub(super) const DEGENERATE_ROUTE_GEOMETRY_ANOMALY: &str = "degenerate_route_geometry";
+
+/// Marks an aggregate geometry downgraded to a straight line because its
+/// polyline was degenerate. Deliberately not one of the "invalid ... rejected"
+/// markers: the result is an ordinary straight-line fallback, counted by the
+/// straight-line gates (`domestic_straight_line_fallback_count`).
+pub(super) const DEGENERATE_ROUTE_GEOMETRY_REJECTED_PROVENANCE: &str =
+    "geometry:degenerate-polyline-rejected";
 
 pub(super) const REJECTED_SHAPE_METRICS_PROVENANCE_PREFIX: &str =
     "geometry:rejected-shape-metrics:";

@@ -17,6 +17,10 @@
 //        gate_ceilings   gate id -> { max }  ratchet: pass while actual <= max
 //                        (used for residual_* gates that the roadmap targets
 //                        but the current dataset does not meet yet)
+//        required_gates  gate ids that must be present in gate_results (a
+//                        missing one is a hard failure, so a gate cannot
+//                        disappear silently) and that advisory_gates and
+//                        gate_ceilings cannot relax
 //   2. timetable freshness: for every service source, the latest
 //      `last_service_date` over its patterns must be >= today +
 //      min_service_horizon_days (default 14). Sources listed in
@@ -55,6 +59,7 @@ export const DEFAULT_POLICY = {
   service_horizon_exempt_sources: [],
   advisory_gates: [],
   gate_ceilings: {},
+  required_gates: [],
   max_total_city_drop_pct: 10,
   max_country_city_drop_pct: 25,
   country_drop_min_previous_cities: 20,
@@ -106,12 +111,21 @@ export function loadPolicy(path) {
 export function evaluatePipelineGates(gateResults, policy) {
   const advisory = new Set(policy.advisory_gates ?? []);
   const ceilings = policy.gate_ceilings ?? {};
-  return gateResults.map((gate) => {
+  const required = new Set(policy.required_gates ?? []);
+  const present = new Set(gateResults.map((gate) => gate.gate_id));
+  const missing = [...required]
+    .filter((gateId) => !present.has(gateId))
+    .sort()
+    .map((gateId) => result(`pipeline:${gateId}`, "fail", `required gate ${gateId} is missing from gate_results`));
+  const checks = gateResults.map((gate) => {
     const id = `pipeline:${gate.gate_id}`;
     const base = { metric: gate.metric, actual: gate.actual, target: gate.target };
     if (gate.status === "pass") return result(id, "pass", `${gate.metric}=${gate.actual} (${gate.target})`, base);
     // The pipeline's own "warn" (e.g. cross-border gate in warn mode) is non-blocking by design.
     if (gate.status === "warn") return result(id, "warn", `${gate.metric}=${gate.actual} violates ${gate.target} (pipeline warn)`, base);
+    if (required.has(gate.gate_id)) {
+      return result(id, "fail", `${gate.metric}=${gate.actual} violates ${gate.target} (required gate)`, base);
+    }
     if (advisory.has(gate.gate_id)) {
       return result(id, "warn", `${gate.metric}=${gate.actual} violates ${gate.target} (advisory)`, base);
     }
@@ -134,6 +148,7 @@ export function evaluatePipelineGates(gateResults, policy) {
     }
     return result(id, "fail", `${gate.metric}=${gate.actual} violates ${gate.target}`, base);
   });
+  return [...checks, ...missing];
 }
 
 // ---------------------------------------------------- 2. timetable freshness

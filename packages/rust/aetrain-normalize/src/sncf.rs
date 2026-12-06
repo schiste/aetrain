@@ -20,8 +20,8 @@ use serde::{Deserialize, Serialize};
 use zip::ZipArchive;
 
 use crate::geo::{
-    IngestDropStats, derived_point, haversine_meters, try_round_i32, try_round_u32,
-    validate_lat_lon,
+    IngestDropStats, derived_point, haversine_meters, polyline_is_degenerate, try_round_i32,
+    try_round_u32, validate_lat_lon,
 };
 use crate::stable_id::stable_hash;
 
@@ -1902,7 +1902,8 @@ fn build_city_edges(
 /// True when no rail geometry tier knows a railway path between the two
 /// stations: neither the primary authority nor the fallback networks have a
 /// path within the plausible length for the station distance, and the trip's
-/// own shape has no segment between them.
+/// own shape has no segment between them that is dense enough to follow
+/// track (a stop-to-stop "shape" is no evidence of a railway).
 /// Without any rail network there is no evidence either way, so false.
 fn hop_has_no_railway_in_any_tier(
     from_location: GeoPoint,
@@ -1914,10 +1915,10 @@ fn hop_has_no_railway_in_any_tier(
     if ctx.primary.is_none() && ctx.fallback.is_none() {
         return false;
     }
-    if ctx
-        .shape_points
-        .is_some_and(|shape| extract_shape_segment(shape, from_location, to_location).is_some())
-    {
+    if ctx.shape_points.is_some_and(|shape| {
+        extract_shape_segment(shape, from_location, to_location)
+            .is_some_and(|segment| !polyline_is_degenerate(&segment))
+    }) {
         return false;
     }
     [ctx.primary.as_deref_mut(), ctx.fallback.as_deref_mut()]
@@ -2054,6 +2055,7 @@ impl<'a> RailGeometryRouter<'a> {
                 );
                 if local_route.as_ref().is_some_and(|points| {
                     route_geometry_distance_is_plausible(points, from_location, to_location)
+                        && !polyline_is_degenerate(points)
                 }) {
                     local_route
                 } else {
@@ -2089,7 +2091,8 @@ pub(crate) const OUT_OF_SERVICE_RAIL_GEOMETRY_TIER_PROVENANCE: &str =
 pub(crate) const REJECTED_PRIMARY_AUTHORITY_PROVENANCE_PREFIX: &str =
     "geometry:rejected-primary-authority:";
 
-/// Geometry fallback order for one edge:
+/// Geometry fallback order for one edge (each candidate must pass
+/// [`rail_path_is_plausible`], which also rejects degenerate polylines):
 /// 1. primary rail authority (infrastructure graph),
 /// 2. the feed's own GTFS shape,
 /// 3. the fallback network tier (primary merged with OpenStreetMap networks),
@@ -2245,15 +2248,24 @@ fn build_rejected_geometry_metrics_provenance(metrics: &RouteGeometryMetrics) ->
 /// for the timetable falls through to the next geometry tier instead.
 const MAX_PLAUSIBLE_IMPLIED_SPEED_KMH: u32 = 380;
 
-/// Distance plausibility plus the physical speed check against the
+/// Distance plausibility, a polyline dense enough to follow track (see
+/// [`polyline_is_degenerate`]), plus the physical speed check against the
 /// scheduled duration (skipped when the duration is unknown or zero).
+///
+/// Every geometry tier goes through this check, so a degenerate candidate
+/// (a feed "shape" that only lists its stops, as DELFI publishes, or a
+/// railway path made mostly of station snap connectors) falls through to the
+/// next tier like a missing one, and ends as an honest straight-line
+/// fallback when no tier has real track.
 fn rail_path_is_plausible(
     points: &[GeoPoint],
     from_location: GeoPoint,
     to_location: GeoPoint,
     duration_min: u32,
 ) -> bool {
-    if !route_geometry_distance_is_plausible(points, from_location, to_location) {
+    if !route_geometry_distance_is_plausible(points, from_location, to_location)
+        || polyline_is_degenerate(points)
+    {
         return false;
     }
     route_geometry_metrics(points, from_location, to_location, Some(duration_min))
@@ -5133,11 +5145,14 @@ mod tests {
     fn edge_geometry_prefers_feed_shape_over_fallback_tier() {
         let fixture = tier_fixture();
         let fallback = test_rail_network(&[&[(7.0, 46.0), (7.2, 46.0)]]);
-        let shape = vec![
-            crate::test_util::point(46.0, 6.99),
-            crate::test_util::point(46.005, 7.1),
-            crate::test_util::point(46.0, 7.21),
-        ];
+        let shape = crate::test_util::densified(
+            &[
+                crate::test_util::point(46.0, 6.99),
+                crate::test_util::point(46.005, 7.1),
+                crate::test_util::point(46.0, 7.21),
+            ],
+            200.0,
+        );
         let (_, source, provenance) = run_tiers(
             &fixture,
             Some(&shape),
@@ -5149,6 +5164,100 @@ mod tests {
         );
         assert_eq!(source, EdgeGeometrySource::GtfsShapeSegment);
         assert!(provenance.is_empty());
+    }
+
+    #[test]
+    fn stop_to_stop_shape_falls_through_to_the_fallback_tier() {
+        let fixture = tier_fixture();
+        // A DELFI-style "shape": one vertex per stop, 15 km between them.
+        let stops_only_shape = vec![
+            crate::test_util::point(46.0, 6.999),
+            crate::test_util::point(46.0, 7.201),
+        ];
+        let fallback = test_rail_network(&[&[(7.0, 46.0), (7.1, 46.005), (7.2, 46.0)]]);
+        let (points, source, provenance) = run_tiers(
+            &fixture,
+            Some(&stops_only_shape),
+            None,
+            Some(RailGeometryTier {
+                network: &fallback,
+                source_id: Some("fallback-src"),
+            }),
+        );
+        assert_eq!(source, EdgeGeometrySource::InfrastructureGraphFallback);
+        assert!(provenance.contains(&FALLBACK_RAIL_GEOMETRY_TIER_PROVENANCE.to_string()));
+        assert!(!polyline_is_degenerate(&points));
+    }
+
+    #[test]
+    fn stop_to_stop_shape_without_any_track_is_an_honest_straight_line() {
+        let fixture = tier_fixture();
+        let stops_only_shape = vec![
+            crate::test_util::point(46.0, 6.999),
+            crate::test_util::point(46.003, 7.1),
+            crate::test_util::point(46.0, 7.201),
+        ];
+        let (points, source, provenance) = run_tiers(&fixture, Some(&stops_only_shape), None, None);
+        assert_eq!(source, EdgeGeometrySource::StraightLineFallback);
+        assert_eq!(points, vec![fixture.from, fixture.to]);
+        // Not a rejected authority path: the straight-line gate counts it.
+        assert!(provenance.is_empty());
+    }
+
+    #[test]
+    fn short_two_point_shape_segment_is_still_a_shape() {
+        // Two stations 2.3 km apart, joined by a two-point shape segment.
+        let from = crate::test_util::point(46.0, 7.0);
+        let to = crate::test_util::point(46.0, 7.03);
+        let shape = vec![from, to];
+        let mut ctx = EdgeGeometryContext {
+            shape_points: Some(&shape),
+            primary: None,
+            fallback: None,
+            out_of_service: None,
+        };
+        let (points, source, _) = build_edge_geometry(from, to, "a", "b", 3, &mut ctx);
+        assert_eq!(source, EdgeGeometrySource::GtfsShapeSegment);
+        assert_eq!(points.len(), 2);
+    }
+
+    #[test]
+    fn degenerate_primary_path_falls_through_to_the_fallback_tier() {
+        // Stations 6.2 km apart; the primary graph only knows a 300 m stub
+        // midway, so its "route" is two ~3 km station snap connectors.
+        let fixture = TierFixture {
+            from: crate::test_util::point(46.0, 7.0),
+            to: crate::test_util::point(46.0, 7.08),
+            stations: HashMap::from([
+                ("a".to_string(), crate::test_util::point(46.0, 7.0)),
+                ("b".to_string(), crate::test_util::point(46.0, 7.08)),
+            ]),
+        };
+        let primary = test_rail_network(&[&[(7.038, 46.0), (7.042, 46.0)]]);
+        let fallback = test_rail_network(&[&[(7.0, 46.0), (7.04, 46.002), (7.08, 46.0)]]);
+        let primary_tier = || RailGeometryTier {
+            network: &primary,
+            source_id: Some("primary-src"),
+        };
+        // On its own the primary path is drawn... as a straight line.
+        let (points, source, _) = run_tiers(&fixture, None, Some(primary_tier()), None);
+        assert_eq!(source, EdgeGeometrySource::StraightLineFallback);
+        assert_eq!(points.len(), 2);
+        let (points, source, provenance) = run_tiers(
+            &fixture,
+            None,
+            Some(primary_tier()),
+            Some(RailGeometryTier {
+                network: &fallback,
+                source_id: Some("fallback-src"),
+            }),
+        );
+        assert_eq!(source, EdgeGeometrySource::InfrastructureGraphFallback);
+        assert!(provenance.contains(&FALLBACK_RAIL_GEOMETRY_TIER_PROVENANCE.to_string()));
+        assert!(provenance.contains(&format!(
+            "{REJECTED_PRIMARY_AUTHORITY_PROVENANCE_PREFIX}primary-src"
+        )));
+        assert!(!polyline_is_degenerate(&points));
     }
 
     fn raw_stop(station_key: &str, sequence: u32) -> RawServiceStop {
@@ -5261,9 +5370,15 @@ mod tests {
         };
         assert!(unroutable(&disconnected, None));
         assert!(!unroutable(&connected, None));
-        // The feed's own shape is evidence of track.
-        let shape = vec![fixture.from, crate::test_util::point(46.0, 7.1), fixture.to];
+        // The feed's own shape is evidence of track...
+        let shape = crate::test_util::densified(
+            &[fixture.from, crate::test_util::point(46.0, 7.1), fixture.to],
+            200.0,
+        );
         assert!(!unroutable(&disconnected, Some(&shape)));
+        // ...but a shape that only lists the stops is not.
+        let stops_only_shape = vec![fixture.from, crate::test_util::point(46.0, 7.1), fixture.to];
+        assert!(unroutable(&disconnected, Some(&stops_only_shape)));
         // Without any rail network there is no evidence either way.
         let mut ctx = EdgeGeometryContext {
             shape_points: None,
@@ -5316,11 +5431,14 @@ mod tests {
         assert!(provenance.contains(&OUT_OF_SERVICE_RAIL_GEOMETRY_TIER_PROVENANCE.to_string()));
 
         // A feed shape that fits is preferred over out-of-service track.
-        let shape = vec![
-            crate::test_util::point(46.0, 6.99),
-            crate::test_util::point(46.005, 7.1),
-            crate::test_util::point(46.0, 7.21),
-        ];
+        let shape = crate::test_util::densified(
+            &[
+                crate::test_util::point(46.0, 6.99),
+                crate::test_util::point(46.005, 7.1),
+                crate::test_util::point(46.0, 7.21),
+            ],
+            200.0,
+        );
         ctx.shape_points = Some(&shape);
         let (_, source, _) = build_edge_geometry(fixture.from, fixture.to, "a", "b", 20, &mut ctx);
         assert_eq!(source, EdgeGeometrySource::GtfsShapeSegment);
@@ -5386,11 +5504,14 @@ mod tests {
         let fixture = tier_fixture();
         // The feed attached the reverse-direction shape to the trip: the
         // stops appear from `to` to `from` along it (Renfe Cádiz tram-train).
-        let reversed_shape = vec![
-            crate::test_util::point(46.0, 7.21),
-            crate::test_util::point(46.005, 7.1),
-            crate::test_util::point(46.0, 6.99),
-        ];
+        let reversed_shape = crate::test_util::densified(
+            &[
+                crate::test_util::point(46.0, 7.21),
+                crate::test_util::point(46.005, 7.1),
+                crate::test_util::point(46.0, 6.99),
+            ],
+            200.0,
+        );
         let (points, source, _) = run_tiers(&fixture, Some(&reversed_shape), None, None);
         assert_eq!(source, EdgeGeometrySource::GtfsShapeSegment);
         assert_eq!(points.first(), Some(&fixture.from));
@@ -7198,6 +7319,22 @@ T1,09:05:00,09:05:00,S2,2\n",
 
     #[test]
     fn sncf_dataset_exports_shape_segment_geometry() {
+        let shape = crate::test_util::densified(
+            &[
+                crate::test_util::point(48.8809, 2.3553),
+                crate::test_util::point(48.3000, 2.9000),
+                crate::test_util::point(47.3000, 3.7000),
+                crate::test_util::point(46.4000, 4.3000),
+                crate::test_util::point(45.7604, 4.8599),
+            ],
+            500.0,
+        );
+        let shapes_txt =
+            std::iter::once("shape_id,shape_pt_lat,shape_pt_lon,shape_pt_sequence\n".to_string())
+                .chain(shape.iter().enumerate().map(|(index, point)| {
+                    format!("S1,{:.6},{:.6},{}\n", point.lat(), point.lon(), index + 1)
+                }))
+                .collect::<String>();
         let zip_path = write_test_gtfs_zip(
             "aetrain-shapes-test.zip",
             &[
@@ -7215,15 +7352,7 @@ StopArea:OCE8772319,Lyon Part Dieu,45.7604,4.8599,1,\n",
 T1,08:00:00,08:05:00,StopArea:OCE8727100,1\n\
 T1,10:00:00,10:05:00,StopArea:OCE8772319,2\n",
                 ),
-                (
-                    "shapes.txt",
-                    "shape_id,shape_pt_lat,shape_pt_lon,shape_pt_sequence\n\
-S1,48.8809,2.3553,1\n\
-S1,48.3000,2.9000,2\n\
-S1,47.3000,3.7000,3\n\
-S1,46.4000,4.3000,4\n\
-S1,45.7604,4.8599,5\n",
-                ),
+                ("shapes.txt", shapes_txt.as_str()),
             ],
         )
         .expect("test GTFS zip should be created");
