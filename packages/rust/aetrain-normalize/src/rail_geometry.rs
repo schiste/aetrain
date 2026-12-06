@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use zip::ZipArchive;
 
+use crate::GeometryAuthorityLoader;
 use crate::geo::{derived_point, haversine_meters, try_round_i32, try_round_u32, validate_lat_lon};
 
 const ROUTE_SNAP_DISTANCE_METERS: f64 = 5_000.0;
@@ -414,6 +415,35 @@ impl RailGeometryNetwork {
         }
 
         Ok(build_network_from_polylines(&polylines))
+    }
+
+    /// Out-of-service railway track (under works or disused, track still in
+    /// place) from a Geofabrik `.osm.pbf` extract. See
+    /// [`crate::osm_pbf::is_out_of_service_railway_track`].
+    pub fn load_geofabrik_out_of_service_railways_pbf(path: &Path) -> Result<Self> {
+        let polylines = crate::osm_pbf::read_out_of_service_railway_lines(path)?
+            .into_iter()
+            .map(|line| {
+                line.into_iter()
+                    .filter_map(|(lat, lon)| validate_lat_lon(lat, lon).ok())
+                    .collect::<Vec<_>>()
+            })
+            .filter(|line| line.len() >= 2)
+            .collect::<Vec<_>>();
+        Ok(build_network_from_polylines(&polylines))
+    }
+
+    /// Loads a rail geometry source with its registry loader.
+    pub fn load_with_loader(path: &Path, loader: &GeometryAuthorityLoader) -> Result<Self> {
+        match loader {
+            GeometryAuthorityLoader::SncfRfnGeojson => Self::load_sncf_rfn_geojson(path),
+            GeometryAuthorityLoader::GeofabrikRailwaysGpkg => {
+                Self::load_geofabrik_railways_gpkg(path)
+            }
+            GeometryAuthorityLoader::GeofabrikOutOfServiceRailwaysPbf => {
+                Self::load_geofabrik_out_of_service_railways_pbf(path)
+            }
+        }
     }
 
     pub fn route_polyline(&self, from: GeoPoint, to: GeoPoint) -> Option<Vec<GeoPoint>> {

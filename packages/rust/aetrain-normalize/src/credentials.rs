@@ -617,6 +617,7 @@ mod tests {
             complete_registry_country_codes: Vec::new(),
             geometry_authority_registry_path: None,
             fallback_rail_geometry_source_ids: Vec::new(),
+            out_of_service_rail_geometry_source_ids: Vec::new(),
             cross_border_corridor_gate: Default::default(),
             expected_cross_border_corridors: Vec::new(),
             notes: None,

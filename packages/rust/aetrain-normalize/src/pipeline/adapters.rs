@@ -56,6 +56,8 @@ fn schedule_gtfs_path(source: &crate::FetchedSource) -> Result<std::path::PathBu
 struct TargetRailGeometry {
     primary: Option<(String, RailGeometryNetwork)>,
     fallback: Option<(String, RailGeometryNetwork)>,
+    /// Primary merged with the target's out-of-service track sources.
+    out_of_service: Option<(String, RailGeometryNetwork)>,
 }
 
 impl TargetRailGeometry {
@@ -70,6 +72,15 @@ impl TargetRailGeometry {
 
     fn fallback_tier(&self) -> Option<RailGeometryTier<'_>> {
         self.fallback
+            .as_ref()
+            .map(|(source_id, network)| RailGeometryTier {
+                network,
+                source_id: Some(source_id.as_str()),
+            })
+    }
+
+    fn out_of_service_tier(&self) -> Option<RailGeometryTier<'_>> {
+        self.out_of_service
             .as_ref()
             .map(|(source_id, network)| RailGeometryTier {
                 network,
@@ -101,15 +112,7 @@ fn load_rail_geometry_source(
                 target.id, source.definition.id
             )
         })?;
-    match loader {
-        GeometryAuthorityLoader::SncfRfnGeojson => {
-            RailGeometryNetwork::load_sncf_rfn_geojson(&source.local_path)
-        }
-        GeometryAuthorityLoader::GeofabrikRailwaysGpkg => {
-            RailGeometryNetwork::load_geofabrik_railways_gpkg(&source.local_path)
-        }
-    }
-    .with_context(|| {
+    RailGeometryNetwork::load_with_loader(&source.local_path, &loader).with_context(|| {
         format!(
             "failed to load rail geometry authority {} for target {}",
             source.definition.id, target.id
@@ -127,8 +130,12 @@ fn load_target_rail_geometry(
     primary_override: Option<(String, RailGeometryNetwork)>,
 ) -> Result<TargetRailGeometry> {
     let fallback_ids = &request.target.fallback_rail_geometry_source_ids;
-    let (fallback_sources, primary_sources): (Vec<_>, Vec<_>) = request
+    let out_of_service_ids = &request.target.out_of_service_rail_geometry_source_ids;
+    let (out_of_service_sources, operating_sources): (Vec<_>, Vec<_>) = request
         .sources_by_role("rail_geometry")
+        .into_iter()
+        .partition(|source| out_of_service_ids.contains(&source.definition.id));
+    let (fallback_sources, primary_sources): (Vec<_>, Vec<_>) = operating_sources
         .into_iter()
         .partition(|source| fallback_ids.contains(&source.definition.id));
 
@@ -176,10 +183,34 @@ fn load_target_rail_geometry(
         rail_geometry_network_id(&all_ids).map(|source_id| (source_id, merged))
     };
 
+    let mut out_of_service_networks = Vec::new();
+    let mut out_of_service_source_ids = Vec::new();
+    for source in &out_of_service_sources {
+        out_of_service_networks.push(load_rail_geometry_source(
+            authority_registry,
+            request.target,
+            source,
+        )?);
+        out_of_service_source_ids.push(source.definition.id.clone());
+    }
+    let out_of_service = if out_of_service_networks.is_empty() {
+        None
+    } else {
+        // Merged with the primary authority only (not the fallback tier):
+        // out-of-service sections connect to the operating track around them.
+        let mut refs = primary_network.iter().collect::<Vec<_>>();
+        refs.extend(out_of_service_networks.iter());
+        let mut all_ids = primary_ids.clone();
+        all_ids.extend(out_of_service_source_ids);
+        let merged = RailGeometryNetwork::merge(&refs);
+        rail_geometry_network_id(&all_ids).map(|source_id| (source_id, merged))
+    };
+
     Ok(TargetRailGeometry {
         primary: primary_network
             .and_then(|network| rail_geometry_network_id(&primary_ids).map(|id| (id, network))),
         fallback,
+        out_of_service,
     })
 }
 
@@ -195,10 +226,14 @@ impl PipelineAdapter for SncfAdapter {
         // The primary SNCF authority is the RFN line geometry: the first
         // rail_geometry source that is not declared as a fallback.
         let fallback_ids = &request.target.fallback_rail_geometry_source_ids;
+        let out_of_service_ids = &request.target.out_of_service_rail_geometry_source_ids;
         let rail_geometry = request
             .sources_by_role("rail_geometry")
             .into_iter()
-            .find(|source| !fallback_ids.contains(&source.definition.id));
+            .find(|source| {
+                !fallback_ids.contains(&source.definition.id)
+                    && !out_of_service_ids.contains(&source.definition.id)
+            });
         let primary = rail_geometry
             .map(|source| {
                 RailGeometryNetwork::load_sncf_rfn_geojson(&source.local_path)
@@ -350,8 +385,11 @@ impl PipelineAdapter for GtfsBasicAdapter {
                     .definition
                     .unroutable_hops_are_road_replacement,
             },
-            rail_geometry.primary_tier(),
-            rail_geometry.fallback_tier(),
+            RailGeometryTiers {
+                primary: rail_geometry.primary_tier(),
+                fallback: rail_geometry.fallback_tier(),
+                out_of_service: rail_geometry.out_of_service_tier(),
+            },
         )?;
 
         let counters = BTreeMap::from([

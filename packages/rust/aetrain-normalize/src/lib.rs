@@ -6,6 +6,7 @@ mod fetch;
 mod geo;
 mod gtfs_calendar;
 mod manifest;
+mod osm_pbf;
 mod pipeline;
 mod rail_geometry;
 mod service_rules;

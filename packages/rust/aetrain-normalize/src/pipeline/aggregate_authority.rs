@@ -166,17 +166,11 @@ pub(super) fn load_aggregate_rail_geometry_network(
         };
         let path =
             resolve_pipeline_source_artifact_path(artifact, &input.manifest.outputs.target_root);
-        let network = match authority_loader_for_source_id(authority_registry, &artifact.source_id)
-        {
-            Some(GeometryAuthorityLoader::SncfRfnGeojson) => {
-                RailGeometryNetwork::load_sncf_rfn_geojson(&path)
-            }
-            Some(GeometryAuthorityLoader::GeofabrikRailwaysGpkg) => {
-                RailGeometryNetwork::load_geofabrik_railways_gpkg(&path)
-            }
-            None => continue,
-        }
-        .with_context(|| {
+        let Some(loader) = authority_loader_for_source_id(authority_registry, &artifact.source_id)
+        else {
+            continue;
+        };
+        let network = RailGeometryNetwork::load_with_loader(&path, &loader).with_context(|| {
             format!(
                 "failed to load aggregate rail geometry authority {} from {}",
                 artifact.source_id,
@@ -232,15 +226,7 @@ pub(super) fn load_aggregate_promoted_country_authority_networks(
         };
         let path =
             resolve_pipeline_source_artifact_path(artifact, &input.manifest.outputs.target_root);
-        let network = match loader {
-            GeometryAuthorityLoader::SncfRfnGeojson => {
-                RailGeometryNetwork::load_sncf_rfn_geojson(&path)
-            }
-            GeometryAuthorityLoader::GeofabrikRailwaysGpkg => {
-                RailGeometryNetwork::load_geofabrik_railways_gpkg(&path)
-            }
-        }
-        .with_context(|| {
+        let network = RailGeometryNetwork::load_with_loader(&path, loader).with_context(|| {
             format!(
                 "failed to load aggregate promoted authority {} from {}",
                 artifact.source_id,

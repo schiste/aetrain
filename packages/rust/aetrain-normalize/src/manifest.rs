@@ -235,6 +235,15 @@ pub struct TargetDefinition {
     /// still follow real track instead of a straight line.
     #[serde(default)]
     pub fallback_rail_geometry_source_ids: Vec<String>,
+    /// `rail_geometry` sources (also listed in `source_ids`) carrying railway
+    /// track that is in place but out of service in OpenStreetMap (closed
+    /// for works or disused). They form the last geometry tier, merged with
+    /// the primary authority, consulted only when no operating railway
+    /// fits: timetables can run trains over a line before OpenStreetMap
+    /// marks it reopened. Never set for feeds whose unroutable hops are
+    /// road replacements (`unroutable_hops_are_road_replacement`).
+    #[serde(default)]
+    pub out_of_service_rail_geometry_source_ids: Vec<String>,
     /// How the expected-cross-border-corridor quality gate reacts when both
     /// countries of an expected corridor are present but no edge crosses it.
     #[serde(default)]
@@ -292,6 +301,10 @@ impl GeometryAuthorityStatus {
 pub enum GeometryAuthorityLoader {
     SncfRfnGeojson,
     GeofabrikRailwaysGpkg,
+    /// Out-of-service track (`railway=construction|disused`) from a full
+    /// Geofabrik `.osm.pbf` extract; only meaningful as an
+    /// out-of-service rail geometry tier.
+    GeofabrikOutOfServiceRailwaysPbf,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -447,7 +460,22 @@ impl SourceManifest {
     /// like any other input and can never be mistaken for a schedule.
     pub fn validate_fallback_rail_geometry_sources(&self) -> Result<()> {
         for target in &self.targets {
-            for source_id in &target.fallback_rail_geometry_source_ids {
+            for source_id in target
+                .fallback_rail_geometry_source_ids
+                .iter()
+                .chain(&target.out_of_service_rail_geometry_source_ids)
+            {
+                if target.fallback_rail_geometry_source_ids.contains(source_id)
+                    && target
+                        .out_of_service_rail_geometry_source_ids
+                        .contains(source_id)
+                {
+                    bail!(
+                        "target {} lists rail geometry source {} as both fallback and out-of-service",
+                        target.id,
+                        source_id
+                    );
+                }
                 if !target.source_ids.contains(source_id) {
                     bail!(
                         "target {} lists fallback rail geometry source {} that is not in its source_ids",
@@ -741,6 +769,33 @@ active = true
     }
 
     #[test]
+    fn out_of_service_rail_geometry_sources_validate_like_fallbacks() {
+        let manifest = fallback_manifest(
+            r#"out_of_service_rail_geometry_source_ids = ["osm"]"#,
+            "rail_geometry",
+        );
+        assert_eq!(
+            manifest.targets[0].out_of_service_rail_geometry_source_ids,
+            vec!["osm".to_string()]
+        );
+        manifest
+            .validate_fallback_rail_geometry_sources()
+            .expect("declared out-of-service source is valid");
+
+        let schedule = fallback_manifest(
+            r#"out_of_service_rail_geometry_source_ids = ["feed"]"#,
+            "rail_geometry",
+        );
+        assert!(schedule.validate_fallback_rail_geometry_sources().is_err());
+
+        let both = fallback_manifest(
+            "fallback_rail_geometry_source_ids = [\"osm\"]\nout_of_service_rail_geometry_source_ids = [\"osm\"]",
+            "rail_geometry",
+        );
+        assert!(both.validate_fallback_rail_geometry_sources().is_err());
+    }
+
+    #[test]
     fn stage_one_source_can_include_ferry() {
         let source = SourceDefinition {
             id: "sncf-fr".to_string(),
@@ -912,6 +967,7 @@ active = true
                     complete_registry_country_codes: Vec::new(),
                     geometry_authority_registry_path: None,
                     fallback_rail_geometry_source_ids: Vec::new(),
+                    out_of_service_rail_geometry_source_ids: Vec::new(),
                     cross_border_corridor_gate: Default::default(),
                     expected_cross_border_corridors: Vec::new(),
                     notes: None,
@@ -930,6 +986,7 @@ active = true
                     complete_registry_country_codes: Vec::new(),
                     geometry_authority_registry_path: None,
                     fallback_rail_geometry_source_ids: Vec::new(),
+                    out_of_service_rail_geometry_source_ids: Vec::new(),
                     cross_border_corridor_gate: Default::default(),
                     expected_cross_border_corridors: Vec::new(),
                     notes: None,
@@ -967,6 +1024,7 @@ active = true
                     complete_registry_country_codes: Vec::new(),
                     geometry_authority_registry_path: None,
                     fallback_rail_geometry_source_ids: Vec::new(),
+                    out_of_service_rail_geometry_source_ids: Vec::new(),
                     cross_border_corridor_gate: Default::default(),
                     expected_cross_border_corridors: Vec::new(),
                     notes: None,
@@ -985,6 +1043,7 @@ active = true
                     complete_registry_country_codes: Vec::new(),
                     geometry_authority_registry_path: None,
                     fallback_rail_geometry_source_ids: Vec::new(),
+                    out_of_service_rail_geometry_source_ids: Vec::new(),
                     cross_border_corridor_gate: Default::default(),
                     expected_cross_border_corridors: Vec::new(),
                     notes: None,
@@ -1003,6 +1062,7 @@ active = true
                     complete_registry_country_codes: Vec::new(),
                     geometry_authority_registry_path: None,
                     fallback_rail_geometry_source_ids: Vec::new(),
+                    out_of_service_rail_geometry_source_ids: Vec::new(),
                     cross_border_corridor_gate: Default::default(),
                     expected_cross_border_corridors: Vec::new(),
                     notes: None,

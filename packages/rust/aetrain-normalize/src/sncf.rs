@@ -522,6 +522,7 @@ pub(crate) fn build_sncf_dataset_with_rail_geometry_tiers(
             shapes_by_id: &shapes_by_id,
             primary_rail_geometry,
             fallback_rail_geometry,
+            out_of_service_rail_geometry: None,
             stop_to_station_key: &stop_to_station_key,
             station_locations: &station_locations,
             station_key_to_city: &station_key_to_city,
@@ -644,14 +645,7 @@ pub fn build_gtfs_basic_dataset_with_rail_geometry(
 ) -> Result<BasicGtfsBuildOutput> {
     let rail_geometry_network = rail_geometry_path
         .zip(rail_geometry_loader.as_ref())
-        .map(|(path, loader)| match loader {
-            GeometryAuthorityLoader::SncfRfnGeojson => {
-                RailGeometryNetwork::load_sncf_rfn_geojson(path)
-            }
-            GeometryAuthorityLoader::GeofabrikRailwaysGpkg => {
-                RailGeometryNetwork::load_geofabrik_railways_gpkg(path)
-            }
-        })
+        .map(|(path, loader)| RailGeometryNetwork::load_with_loader(path, loader))
         .transpose()?;
     build_gtfs_basic_dataset_with_loaded_rail_geometry(
         inputs,
@@ -667,21 +661,39 @@ pub fn build_gtfs_basic_dataset_with_loaded_rail_geometry(
 ) -> Result<BasicGtfsBuildOutput> {
     build_gtfs_basic_dataset_with_rail_geometry_tiers(
         inputs,
-        rail_geometry_network.map(|network| RailGeometryTier {
-            network,
-            source_id: rail_geometry_source_id,
-        }),
-        None,
+        RailGeometryTiers {
+            primary: rail_geometry_network.map(|network| RailGeometryTier {
+                network,
+                source_id: rail_geometry_source_id,
+            }),
+            fallback: None,
+            out_of_service: None,
+        },
     )
 }
 
+/// The rail geometry tiers of a target, in fallback order (the feed's own
+/// shape is tried between the primary and the fallback tier).
+pub(crate) struct RailGeometryTiers<'a> {
+    pub(crate) primary: Option<RailGeometryTier<'a>>,
+    pub(crate) fallback: Option<RailGeometryTier<'a>>,
+    /// Primary merged with out-of-service track (closed for works or
+    /// disused): the last tier before a straight line.
+    pub(crate) out_of_service: Option<RailGeometryTier<'a>>,
+}
+
 /// GTFS build with an explicit geometry fallback order: primary authority,
-/// then GTFS shapes, then the fallback network, and only then a straight line.
+/// then GTFS shapes, then the fallback network, then out-of-service track,
+/// and only then a straight line.
 pub(crate) fn build_gtfs_basic_dataset_with_rail_geometry_tiers(
     inputs: GtfsBasicBuildInputs<'_>,
-    primary_rail_geometry: Option<RailGeometryTier<'_>>,
-    fallback_rail_geometry: Option<RailGeometryTier<'_>>,
+    tiers: RailGeometryTiers<'_>,
 ) -> Result<BasicGtfsBuildOutput> {
+    let RailGeometryTiers {
+        primary: primary_rail_geometry,
+        fallback: fallback_rail_geometry,
+        out_of_service: out_of_service_rail_geometry,
+    } = tiers;
     let GtfsBasicBuildInputs {
         gtfs_path,
         gtfs_source_id,
@@ -740,6 +752,7 @@ pub(crate) fn build_gtfs_basic_dataset_with_rail_geometry_tiers(
             shapes_by_id: &shapes_by_id,
             primary_rail_geometry,
             fallback_rail_geometry,
+            out_of_service_rail_geometry,
             stop_to_station_key: &stop_to_station_key,
             station_locations: &station_locations,
             station_key_to_city: &station_key_to_city,
@@ -1351,6 +1364,9 @@ struct BuildCityEdgesInputs<'a> {
     shapes_by_id: &'a HashMap<String, Vec<GeoPoint>>,
     primary_rail_geometry: Option<RailGeometryTier<'a>>,
     fallback_rail_geometry: Option<RailGeometryTier<'a>>,
+    /// Never consulted for feeds whose unroutable hops are road
+    /// replacements: for them, no operating railway means no train.
+    out_of_service_rail_geometry: Option<RailGeometryTier<'a>>,
     stop_to_station_key: &'a HashMap<String, String>,
     station_locations: &'a HashMap<String, GeoPoint>,
     station_key_to_city: &'a HashMap<String, CityId>,
@@ -1382,6 +1398,7 @@ fn build_city_edges(
         shapes_by_id,
         primary_rail_geometry,
         fallback_rail_geometry,
+        out_of_service_rail_geometry,
         stop_to_station_key,
         station_locations,
         station_key_to_city,
@@ -1405,6 +1422,9 @@ fn build_city_edges(
         primary_rail_geometry.map(|tier| RailGeometryRouter::new(tier, station_locations));
     let mut fallback_router =
         fallback_rail_geometry.map(|tier| RailGeometryRouter::new(tier, station_locations));
+    let mut out_of_service_router = out_of_service_rail_geometry
+        .filter(|_| !unroutable_hops_are_road_replacement)
+        .map(|tier| RailGeometryRouter::new(tier, station_locations));
     let mut missing_stop_mappings = 0usize;
     let mut road_replacement_hops = BTreeSet::<StationHop>::new();
 
@@ -1520,6 +1540,7 @@ fn build_city_edges(
                     .and_then(|shape_id| shapes_by_id.get(shape_id)),
                 primary: primary_router.as_mut(),
                 fallback: fallback_router.as_mut(),
+                out_of_service: out_of_service_router.as_mut(),
             };
             let (geometry_points, geometry_source, geometry_provenance) = build_edge_geometry(
                 previous.location,
@@ -1792,12 +1813,18 @@ struct EdgeGeometryContext<'a, 'r> {
     shape_points: Option<&'a Vec<GeoPoint>>,
     primary: Option<&'a mut RailGeometryRouter<'r>>,
     fallback: Option<&'a mut RailGeometryRouter<'r>>,
+    out_of_service: Option<&'a mut RailGeometryRouter<'r>>,
 }
 
 const INVALID_RAILWAY_GEOMETRY_REJECTED_PROVENANCE: &str = "geometry:invalid-railway-path-rejected";
 const REJECTED_RAIL_METRICS_PROVENANCE_PREFIX: &str = "geometry:rejected-rail-metrics:";
 /// Marks a geometry produced by the fallback (OpenStreetMap) network tier.
 pub(crate) const FALLBACK_RAIL_GEOMETRY_TIER_PROVENANCE: &str = "geometry:fallback-tier";
+/// Marks a geometry drawn over railway track that OpenStreetMap shows as
+/// out of service (closed for works or disused) while the timetable runs
+/// trains on it.
+pub(crate) const OUT_OF_SERVICE_RAIL_GEOMETRY_TIER_PROVENANCE: &str =
+    "geometry:out-of-service-track-tier";
 /// Records that the primary authority produced an implausible path for an
 /// edge that the fallback tier then resolved (`<prefix><source_id>`).
 pub(crate) const REJECTED_PRIMARY_AUTHORITY_PROVENANCE_PREFIX: &str =
@@ -1807,7 +1834,9 @@ pub(crate) const REJECTED_PRIMARY_AUTHORITY_PROVENANCE_PREFIX: &str =
 /// 1. primary rail authority (infrastructure graph),
 /// 2. the feed's own GTFS shape,
 /// 3. the fallback network tier (primary merged with OpenStreetMap networks),
-/// 4. a straight line, only when no plausible railway path exists anywhere.
+/// 4. the out-of-service track tier (primary merged with track that
+///    OpenStreetMap shows as closed for works or disused),
+/// 5. a straight line, only when no plausible railway path exists anywhere.
 fn build_edge_geometry(
     from_location: GeoPoint,
     to_location: GeoPoint,
@@ -1860,6 +1889,28 @@ fn build_edge_geometry(
             provenance.push(format!("geometry:{source_id}"));
         }
         provenance.push(FALLBACK_RAIL_GEOMETRY_TIER_PROVENANCE.to_string());
+        if let Some(source_id) = rejected_primary_source_id {
+            provenance.push(format!(
+                "{REJECTED_PRIMARY_AUTHORITY_PROVENANCE_PREFIX}{source_id}"
+            ));
+        }
+        return (
+            points,
+            EdgeGeometrySource::InfrastructureGraphFallback,
+            provenance,
+        );
+    }
+
+    if let Some(router) = ctx.out_of_service.as_deref_mut()
+        && let Some(points) =
+            router.route(from_location, to_location, from_station_key, to_station_key)
+        && rail_path_is_plausible(&points, from_location, to_location, duration_min)
+    {
+        let mut provenance = Vec::new();
+        if let Some(source_id) = router.tier.source_id {
+            provenance.push(format!("geometry:{source_id}"));
+        }
+        provenance.push(OUT_OF_SERVICE_RAIL_GEOMETRY_TIER_PROVENANCE.to_string());
         if let Some(source_id) = rejected_primary_source_id {
             provenance.push(format!(
                 "{REJECTED_PRIMARY_AUTHORITY_PROVENANCE_PREFIX}{source_id}"
@@ -4709,6 +4760,7 @@ mod tests {
             shape_points: shape,
             primary: primary.as_mut(),
             fallback: fallback.as_mut(),
+            out_of_service: None,
         };
         build_edge_geometry(fixture.from, fixture.to, "a", "b", 20, &mut ctx)
     }
@@ -4893,6 +4945,7 @@ mod tests {
                 shape_points: shape,
                 primary: Some(&mut router),
                 fallback: None,
+                out_of_service: None,
             };
             hop_has_no_railway_in_any_tier(fixture.from, fixture.to, "a", "b", &mut ctx)
         };
@@ -4906,6 +4959,7 @@ mod tests {
             shape_points: None,
             primary: None,
             fallback: None,
+            out_of_service: None,
         };
         assert!(!hop_has_no_railway_in_any_tier(
             fixture.from,
@@ -4914,6 +4968,52 @@ mod tests {
             "b",
             &mut ctx
         ));
+    }
+
+    #[test]
+    fn edge_geometry_uses_out_of_service_track_only_as_the_last_tier() {
+        let fixture = tier_fixture();
+        // Operating track stops short of the second station; the section
+        // between is closed for works (railway=construction) in OSM.
+        let primary = test_rail_network(&[&[(7.0, 46.0), (7.08, 46.0)]]);
+        let closed_section = test_rail_network(&[&[(7.08, 46.0), (7.2, 46.0)]]);
+        let merged = RailGeometryNetwork::merge(&[&primary, &closed_section]);
+        let mut primary_router = RailGeometryRouter::new(
+            RailGeometryTier {
+                network: &primary,
+                source_id: Some("primary-src"),
+            },
+            &fixture.stations,
+        );
+        let mut out_of_service_router = RailGeometryRouter::new(
+            RailGeometryTier {
+                network: &merged,
+                source_id: Some("closed-src"),
+            },
+            &fixture.stations,
+        );
+        let mut ctx = EdgeGeometryContext {
+            shape_points: None,
+            primary: Some(&mut primary_router),
+            fallback: None,
+            out_of_service: Some(&mut out_of_service_router),
+        };
+        let (points, source, provenance) =
+            build_edge_geometry(fixture.from, fixture.to, "a", "b", 20, &mut ctx);
+        assert_eq!(source, EdgeGeometrySource::InfrastructureGraphFallback);
+        assert!(points.len() > 2);
+        assert_eq!(provenance[0], "geometry:closed-src");
+        assert!(provenance.contains(&OUT_OF_SERVICE_RAIL_GEOMETRY_TIER_PROVENANCE.to_string()));
+
+        // A feed shape that fits is preferred over out-of-service track.
+        let shape = vec![
+            crate::test_util::point(46.0, 6.99),
+            crate::test_util::point(46.005, 7.1),
+            crate::test_util::point(46.0, 7.21),
+        ];
+        ctx.shape_points = Some(&shape);
+        let (_, source, _) = build_edge_geometry(fixture.from, fixture.to, "a", "b", 20, &mut ctx);
+        assert_eq!(source, EdgeGeometrySource::GtfsShapeSegment);
     }
 
     #[test]
@@ -5004,6 +5104,7 @@ mod tests {
             shape_points: None,
             primary: Some(&mut primary),
             fallback: Some(&mut fallback),
+            out_of_service: None,
         };
         let (_, source, provenance) =
             build_edge_geometry(fixture.from, fixture.to, "a", "b", 20, &mut ctx);
@@ -5041,6 +5142,7 @@ mod tests {
             shape_points: None,
             primary: Some(&mut primary),
             fallback: Some(&mut fallback),
+            out_of_service: None,
         };
         let (_, source, provenance) =
             build_edge_geometry(fixture.from, fixture.to, "a", "b", 3, &mut ctx);

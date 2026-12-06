@@ -53,6 +53,7 @@ dependencies = [
  "anyhow",
  "csv",
  "deunicode",
+ "flate2",
  "hex",
  "regex",
  "reqwest",

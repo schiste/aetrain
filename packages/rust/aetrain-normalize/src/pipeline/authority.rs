@@ -619,14 +619,7 @@ pub(super) fn load_pipeline_authority_network_from_source(
     loader: &GeometryAuthorityLoader,
 ) -> Result<RailGeometryNetwork> {
     let path = resolve_pipeline_source_artifact_path(artifact, &target_root.display().to_string());
-    match loader {
-        GeometryAuthorityLoader::SncfRfnGeojson => {
-            RailGeometryNetwork::load_sncf_rfn_geojson(&path)
-        }
-        GeometryAuthorityLoader::GeofabrikRailwaysGpkg => {
-            RailGeometryNetwork::load_geofabrik_railways_gpkg(&path)
-        }
-    }
+    RailGeometryNetwork::load_with_loader(&path, loader)
 }
 
 pub(super) fn safe_artifact_file_name(value: &str) -> String {
