@@ -66,7 +66,7 @@ pub(super) fn build_non_railway_route_geometry_records(
         })
         .collect::<BTreeMap<_, _>>();
 
-    let covered = covered_feed_country_codes(edges);
+    let coverage = FeedCityCoverage::from_edges(edges, cities);
     edge_geometries
         .geometries
         .iter()
@@ -87,12 +87,12 @@ pub(super) fn build_non_railway_route_geometry_records(
                 geometry_source: geometry.source.clone(),
                 point_count: geometry.points.len(),
                 geometry_resolution_status: classify_geometry_resolution_status(
-                    from_city.country_code.as_str(),
-                    to_city.country_code.as_str(),
+                    from_city,
+                    to_city,
                     &geometry.source,
                     &geometry.provenance,
                     None,
-                    &covered,
+                    &coverage,
                 )
                 .to_string(),
                 provenance: geometry.provenance.clone(),
@@ -114,7 +114,7 @@ pub(super) fn build_route_geometry_anomaly_records(
         .iter()
         .map(|edge| ((edge.from_city_id.clone(), edge.to_city_id.clone()), edge))
         .collect::<BTreeMap<_, _>>();
-    let covered = covered_feed_country_codes(edges);
+    let coverage = FeedCityCoverage::from_edges(edges, cities);
 
     edge_geometries
         .geometries
@@ -145,12 +145,12 @@ pub(super) fn build_route_geometry_anomaly_records(
                 detour_ratio_x100: metrics.detour_ratio_x100,
                 implied_speed_kmh: metrics.implied_speed_kmh,
                 geometry_resolution_status: classify_geometry_resolution_status(
-                    from_city.country_code.as_str(),
-                    to_city.country_code.as_str(),
+                    from_city,
+                    to_city,
                     &geometry.source,
                     &geometry.provenance,
                     Some(anomaly_type.as_str()),
-                    &covered,
+                    &coverage,
                 )
                 .to_string(),
                 anomaly_type,
@@ -359,24 +359,107 @@ pub(super) fn infer_home_country_codes_from_provenance(
         .collect()
 }
 
-/// Countries that have their own (domestic) timetable feed in this build:
-/// the home country of every feed that contributed at least one edge. The
-/// leakage rules only defer to a domestic feed where one exists; in a country
-/// without one (PL, IT, CZ, ... in `europe-validated`) a foreign feed's
-/// services are the only evidence and are kept.
-pub(super) fn covered_feed_country_codes(
-    edges: &[aetrain_domain::TravelEdge],
-) -> BTreeSet<&'static str> {
-    edges
-        .iter()
-        .flat_map(|edge| infer_home_country_codes_from_provenance(&edge.provenance))
-        .collect()
+/// Which cities the build's own-country feeds actually serve: for every city,
+/// the home countries of the feeds that have an edge touching it *as a feed of
+/// one of that edge's own countries* (a domestic hop, or a feed's own border
+/// hop). A foreign feed's hop is only deferred to the feeds of its endpoint
+/// countries (the leakage rules) when those feeds really serve both endpoints:
+///
+/// - a country without its own feed in the build (PL, IT, CZ, GB ... in
+///   `europe-validated`) has no served city, so a foreign feed's services
+///   there are the only evidence and are kept;
+/// - a stop that the domestic feed does not serve (a station only foreign
+///   trains call at, or a stop the domestic feed maps to another city) would
+///   otherwise lose every edge: its hops are kept too.
+///
+/// Edges of a feed that is foreign to both endpoints never count, so the
+/// coverage is the same before and after the leakage rules remove them (the
+/// audit and the quality gates recompute it from the published edges).
+#[derive(Clone, Debug, Default)]
+pub(super) struct FeedCityCoverage {
+    own_feed_countries_by_city: BTreeMap<aetrain_domain::CityId, BTreeSet<&'static str>>,
 }
 
-pub(super) fn country_is_covered(covered: &BTreeSet<&'static str>, country_code: &str) -> bool {
-    covered
-        .iter()
-        .any(|covered_country_code| covered_country_code.eq_ignore_ascii_case(country_code))
+impl FeedCityCoverage {
+    pub(super) fn from_edges(edges: &[aetrain_domain::TravelEdge], cities: &[City]) -> Self {
+        let country_by_city = cities
+            .iter()
+            .map(|city| (&city.city_id, city.country_code.as_str()))
+            .collect::<BTreeMap<_, _>>();
+        let mut own_feed_countries_by_city =
+            BTreeMap::<aetrain_domain::CityId, BTreeSet<&'static str>>::new();
+        for edge in edges {
+            let (Some(from_country), Some(to_country)) = (
+                country_by_city.get(&edge.from_city_id),
+                country_by_city.get(&edge.to_city_id),
+            ) else {
+                continue;
+            };
+            let own_homes = infer_home_country_codes_from_provenance(&edge.provenance)
+                .into_iter()
+                .filter(|home| {
+                    home.eq_ignore_ascii_case(from_country) || home.eq_ignore_ascii_case(to_country)
+                })
+                .collect::<Vec<_>>();
+            if own_homes.is_empty() {
+                continue;
+            }
+            for city_id in [&edge.from_city_id, &edge.to_city_id] {
+                own_feed_countries_by_city
+                    .entry(city_id.clone())
+                    .or_default()
+                    .extend(own_homes.iter().copied());
+            }
+        }
+        Self {
+            own_feed_countries_by_city,
+        }
+    }
+
+    /// True when a feed of one of `country_codes` serves `city_id`.
+    pub(super) fn city_is_served_by_any(
+        &self,
+        city_id: &aetrain_domain::CityId,
+        country_codes: &[&str],
+    ) -> bool {
+        self.own_feed_countries_by_city
+            .get(city_id)
+            .is_some_and(|homes| {
+                homes.iter().any(|home| {
+                    country_codes
+                        .iter()
+                        .any(|country_code| home.eq_ignore_ascii_case(country_code))
+                })
+            })
+    }
+}
+
+/// A hop of a feed foreign to both endpoint countries, while the feeds of the
+/// endpoint countries serve both endpoint cities: the hop is left to those
+/// feeds (see [`FeedCityCoverage`]).
+fn is_deferred_foreign_feed_hop(
+    provenance: &[String],
+    from_city: &City,
+    to_city: &City,
+    coverage: &FeedCityCoverage,
+) -> bool {
+    let from_country_code = from_city.country_code.as_str();
+    let to_country_code = to_city.country_code.as_str();
+    if from_country_code == "ZZ" || to_country_code == "ZZ" {
+        return false;
+    }
+    let home_country_codes = infer_home_country_codes_from_provenance(provenance);
+    if home_country_codes.is_empty()
+        || home_country_codes.iter().any(|home_country_code| {
+            home_country_code.eq_ignore_ascii_case(from_country_code)
+                || home_country_code.eq_ignore_ascii_case(to_country_code)
+        })
+    {
+        return false;
+    }
+    let endpoint_countries = [from_country_code, to_country_code];
+    coverage.city_is_served_by_any(&from_city.city_id, &endpoint_countries)
+        && coverage.city_is_served_by_any(&to_city.city_id, &endpoint_countries)
 }
 
 pub(super) fn infer_home_country_codes_label_from_provenance(
@@ -398,59 +481,36 @@ pub(super) fn provenance_has_home_country(provenance: &[String], country_code: &
 
 pub(super) fn is_foreign_domestic_feed_leakage_from_provenance(
     provenance: &[String],
-    from_country_code: &str,
-    to_country_code: &str,
-    covered: &BTreeSet<&'static str>,
+    from_city: &City,
+    to_city: &City,
+    coverage: &FeedCityCoverage,
 ) -> bool {
-    if from_country_code != to_country_code || from_country_code == "ZZ" {
-        return false;
-    }
-
-    if !country_is_covered(covered, from_country_code) {
-        return false;
-    }
-
-    let home_country_codes = infer_home_country_codes_from_provenance(provenance);
-    !home_country_codes.is_empty()
-        && !home_country_codes
-            .iter()
-            .any(|home_country_code| home_country_code.eq_ignore_ascii_case(from_country_code))
+    from_city.country_code == to_city.country_code
+        && is_deferred_foreign_feed_hop(provenance, from_city, to_city, coverage)
 }
 
 pub(super) fn is_foreign_cross_border_feed_leakage_from_provenance(
     provenance: &[String],
-    from_country_code: &str,
-    to_country_code: &str,
-    covered: &BTreeSet<&'static str>,
+    from_city: &City,
+    to_city: &City,
+    coverage: &FeedCityCoverage,
 ) -> bool {
-    if from_country_code == "ZZ"
-        || to_country_code == "ZZ"
-        || from_country_code.eq_ignore_ascii_case(to_country_code)
-    {
-        return false;
-    }
-    if !country_is_covered(covered, from_country_code)
-        && !country_is_covered(covered, to_country_code)
-    {
-        return false;
-    }
-
-    let home_country_codes = infer_home_country_codes_from_provenance(provenance);
-    !home_country_codes.is_empty()
-        && !home_country_codes.iter().any(|home_country_code| {
-            home_country_code.eq_ignore_ascii_case(from_country_code)
-                || home_country_code.eq_ignore_ascii_case(to_country_code)
-        })
+    !from_city
+        .country_code
+        .eq_ignore_ascii_case(&to_city.country_code)
+        && is_deferred_foreign_feed_hop(provenance, from_city, to_city, coverage)
 }
 
 pub(super) fn classify_geometry_resolution_status(
-    from_country_code: &str,
-    to_country_code: &str,
+    from_city: &City,
+    to_city: &City,
     geometry_source: &EdgeGeometrySource,
     provenance: &[String],
     anomaly_type: Option<&str>,
-    covered: &BTreeSet<&'static str>,
+    coverage: &FeedCityCoverage,
 ) -> &'static str {
+    let from_country_code = from_city.country_code.as_str();
+    let to_country_code = to_city.country_code.as_str();
     match anomaly_type {
         Some("rejected_invalid_railway_geometry") => return "rejected_rail_authority",
         Some("rejected_invalid_gtfs_shape_geometry") => return "rejected_shape_plausibility",
@@ -476,11 +536,14 @@ pub(super) fn classify_geometry_resolution_status(
 
     if from_country_code == to_country_code {
         if provenance_has_home_country(provenance, from_country_code)
-            || !country_is_covered(covered, from_country_code)
+            || !is_foreign_domestic_feed_leakage_from_provenance(
+                provenance, from_city, to_city, coverage,
+            )
         {
-            // Either the domestic feed itself, or the only feed serving a
-            // country that has no domestic feed in this build: the gap is
-            // the missing domestic geometry authority, not leakage.
+            // Either the domestic feed itself, or the only feed serving these
+            // stops (no domestic feed in this build, or one that does not
+            // call there): the gap is the missing domestic geometry
+            // authority, not leakage.
             return "missing_domestic_authority";
         }
         return "foreign_domestic_leakage";
@@ -488,19 +551,11 @@ pub(super) fn classify_geometry_resolution_status(
 
     if provenance_has_home_country(provenance, from_country_code)
         || provenance_has_home_country(provenance, to_country_code)
-        || (!country_is_covered(covered, from_country_code)
-            && !country_is_covered(covered, to_country_code))
+        || !is_foreign_cross_border_feed_leakage_from_provenance(
+            provenance, from_city, to_city, coverage,
+        )
     {
         return "cross_border_unresolved";
-    }
-
-    if is_foreign_cross_border_feed_leakage_from_provenance(
-        provenance,
-        from_country_code,
-        to_country_code,
-        covered,
-    ) {
-        return "foreign_cross_border_leakage";
     }
 
     "foreign_cross_border_leakage"
@@ -568,11 +623,45 @@ mod tests {
     use super::*;
     use aetrain_dataset::EdgeGeometrySource;
 
-    fn all_covered() -> BTreeSet<&'static str> {
-        FEED_HOME_COUNTRY_CODES
-            .iter()
-            .map(|(_, country_code)| *country_code)
-            .collect()
+    fn city(id: &str, country_code: &str) -> City {
+        City {
+            city_id: aetrain_domain::CityId::new(id).expect("valid city id"),
+            slug: id.to_string(),
+            display_name: id.to_string(),
+            country_code: country_code.to_string(),
+            location: crate::test_util::point(48.0, 8.0),
+            wikidata_qid: None,
+            population: None,
+            interest_score: None,
+            station_ids: Vec::new(),
+            aliases: Vec::new(),
+        }
+    }
+
+    fn edge(from: &City, to: &City, provenance: &str) -> aetrain_domain::TravelEdge {
+        let mut edge =
+            crate::pipeline::test_support::test_edge(from.city_id.as_str(), to.city_id.as_str());
+        edge.provenance = vec![provenance.to_string()];
+        edge
+    }
+
+    fn straight_line_status(
+        from: &City,
+        to: &City,
+        provenance: &[&str],
+        coverage: &FeedCityCoverage,
+    ) -> &'static str {
+        classify_geometry_resolution_status(
+            from,
+            to,
+            &EdgeGeometrySource::StraightLineFallback,
+            &provenance
+                .iter()
+                .map(|entry| entry.to_string())
+                .collect::<Vec<_>>(),
+            Some("straight_line_fallback"),
+            coverage,
+        )
     }
 
     #[test]
@@ -592,62 +681,53 @@ mod tests {
 
     #[test]
     fn geometry_resolution_status_classifies_straight_line_cases() {
+        let bern = city("bern-ch", "CH");
+        let thun = city("thun-ch", "CH");
+        let freiburg = city("freiburg-de", "DE");
+        let offenburg = city("offenburg-de", "DE");
+        let nogent = city("nogent-fr", "FR");
+        let romilly = city("romilly-fr", "FR");
+        let venlo = city("venlo-nl", "NL");
+        let cities = vec![
+            bern.clone(),
+            thun.clone(),
+            freiburg.clone(),
+            offenburg.clone(),
+            nogent.clone(),
+            romilly.clone(),
+            venlo.clone(),
+        ];
+        let edges = vec![
+            edge(&bern, &thun, "ch-gtfs:IC"),
+            edge(&bern, &freiburg, "ch-gtfs:EC"),
+            edge(&freiburg, &offenburg, "de-delfi-gtfs:RE"),
+            edge(&nogent, &romilly, "sncf-fr-gtfs:TER"),
+            edge(&venlo, &offenburg, "nl-ovapi-gtfs:IC"),
+        ];
+        let coverage = FeedCityCoverage::from_edges(&edges, &cities);
         assert_eq!(
-            classify_geometry_resolution_status(
-                "CH",
-                "CH",
-                &EdgeGeometrySource::StraightLineFallback,
-                &["ch-gtfs:91-1-D-j26-1".to_string()],
-                Some("straight_line_fallback"),
-                &all_covered(),
-            ),
+            straight_line_status(&bern, &thun, &["ch-gtfs:91-1-D-j26-1"], &coverage),
             "missing_domestic_authority"
         );
         assert_eq!(
-            classify_geometry_resolution_status(
-                "DE",
-                "DE",
-                &EdgeGeometrySource::StraightLineFallback,
-                &["ch-gtfs:91-50-C-j26-1".to_string()],
-                Some("straight_line_fallback"),
-                &all_covered(),
-            ),
+            straight_line_status(&freiburg, &offenburg, &["ch-gtfs:91-50-C-j26-1"], &coverage),
             "foreign_domestic_leakage"
         );
         assert_eq!(
-            classify_geometry_resolution_status(
-                "FR",
-                "FR",
-                &EdgeGeometrySource::StraightLineFallback,
-                &[
-                    "ch-gtfs:91-50-C-j26-1".to_string(),
-                    "sncf-fr-gtfs:OCESN87118158".to_string(),
-                ],
-                Some("straight_line_fallback"),
-                &all_covered(),
+            straight_line_status(
+                &nogent,
+                &romilly,
+                &["ch-gtfs:91-50-C-j26-1", "sncf-fr-gtfs:OCESN87118158"],
+                &coverage
             ),
             "missing_domestic_authority"
         );
         assert_eq!(
-            classify_geometry_resolution_status(
-                "CH",
-                "DE",
-                &EdgeGeometrySource::StraightLineFallback,
-                &["ch-gtfs:91-72-G-j26-1".to_string()],
-                Some("straight_line_fallback"),
-                &all_covered(),
-            ),
+            straight_line_status(&bern, &freiburg, &["ch-gtfs:91-72-G-j26-1"], &coverage),
             "cross_border_unresolved"
         );
         assert_eq!(
-            classify_geometry_resolution_status(
-                "NL",
-                "DE",
-                &EdgeGeometrySource::StraightLineFallback,
-                &["ch-gtfs:91-66-Y-j26-1".to_string()],
-                Some("straight_line_fallback"),
-                &all_covered(),
-            ),
+            straight_line_status(&venlo, &offenburg, &["ch-gtfs:91-66-Y-j26-1"], &coverage),
             "foreign_cross_border_leakage"
         );
     }
@@ -656,50 +736,115 @@ mod tests {
     fn foreign_feed_in_country_without_domestic_feed_is_not_leakage() {
         // DELFI runs the EC Berlin - Warszawa through Poland; no Polish feed is
         // in the build, so its Polish hops are the only evidence and are kept.
-        let covered = BTreeSet::from(["DE", "CH"]);
+        let poznan = city("poznan-pl", "PL");
+        let warszawa = city("warszawa-pl", "PL");
+        let praha = city("praha-cz", "CZ");
+        let freiburg = city("freiburg-de", "DE");
+        let offenburg = city("offenburg-de", "DE");
+        let chiasso = city("chiasso-ch", "CH");
+        let como = city("como-it", "IT");
+        let cities = vec![
+            poznan.clone(),
+            warszawa.clone(),
+            praha.clone(),
+            freiburg.clone(),
+            offenburg.clone(),
+            chiasso.clone(),
+            como.clone(),
+        ];
+        let edges = vec![
+            edge(&freiburg, &offenburg, "de-delfi-gtfs:RE"),
+            edge(&chiasso, &como, "ch-gtfs:S10"),
+        ];
+        let coverage = FeedCityCoverage::from_edges(&edges, &cities);
         let delfi = ["de-delfi-gtfs:EC45".to_string()];
         assert!(!is_foreign_domestic_feed_leakage_from_provenance(
-            &delfi, "PL", "PL", &covered
+            &delfi, &poznan, &warszawa, &coverage
         ));
         assert!(is_foreign_domestic_feed_leakage_from_provenance(
             &["ch-gtfs:R1".to_string()],
-            "DE",
-            "DE",
-            &covered
+            &freiburg,
+            &offenburg,
+            &coverage
         ));
-        // Third-country border hop with neither side covered is kept, but is
-        // leakage as soon as one side has its own feed.
+        // A third-country border hop is kept unless the feeds of the two
+        // endpoint countries serve both stops: the CH feed runs Chiasso - Como
+        // itself, so DELFI's EC hop is left to it.
         assert!(!is_foreign_cross_border_feed_leakage_from_provenance(
-            &delfi, "PL", "CZ", &covered
+            &delfi, &poznan, &praha, &coverage
         ));
         assert!(is_foreign_cross_border_feed_leakage_from_provenance(
             &["de-delfi-gtfs:EC".to_string()],
-            "CH",
-            "IT",
-            &covered
+            &chiasso,
+            &como,
+            &coverage
         ));
         assert_eq!(
-            classify_geometry_resolution_status(
-                "PL",
-                "PL",
-                &EdgeGeometrySource::StraightLineFallback,
-                &delfi,
-                Some("straight_line_fallback"),
-                &covered,
-            ),
+            straight_line_status(&poznan, &warszawa, &["de-delfi-gtfs:EC45"], &coverage),
             "missing_domestic_authority"
         );
         assert_eq!(
-            classify_geometry_resolution_status(
-                "PL",
-                "CZ",
-                &EdgeGeometrySource::StraightLineFallback,
-                &delfi,
-                Some("straight_line_fallback"),
-                &covered,
-            ),
+            straight_line_status(&poznan, &praha, &["de-delfi-gtfs:EC45"], &coverage),
             "cross_border_unresolved"
         );
+    }
+
+    #[test]
+    fn foreign_feed_hop_to_a_stop_the_domestic_feed_does_not_serve_is_kept() {
+        // SBB runs Basel Bad Bf - Lahr (Schwarzw) with its own stop identity;
+        // DELFI serves Basel Bad Bf but maps nothing to that Lahr city, so the
+        // SBB hop is the only edge that reaches it.
+        let basel_bad = city("basel-bad-de", "DE");
+        let freiburg = city("freiburg-de", "DE");
+        let lahr = city("lahr-schwarzw-de", "DE");
+        let cities = vec![basel_bad.clone(), freiburg.clone(), lahr.clone()];
+        let ch_hop = ["ch-gtfs:EC".to_string()];
+        let mut edges = vec![
+            edge(&basel_bad, &freiburg, "de-delfi-gtfs:RE"),
+            edge(&basel_bad, &lahr, "ch-gtfs:EC"),
+        ];
+        let coverage = FeedCityCoverage::from_edges(&edges, &cities);
+        assert!(!is_foreign_domestic_feed_leakage_from_provenance(
+            &ch_hop, &basel_bad, &lahr, &coverage
+        ));
+        assert!(is_foreign_domestic_feed_leakage_from_provenance(
+            &ch_hop, &basel_bad, &freiburg, &coverage
+        ));
+        assert_eq!(
+            straight_line_status(&basel_bad, &lahr, &["ch-gtfs:EC"], &coverage),
+            "missing_domestic_authority"
+        );
+        // As soon as DELFI serves Lahr, the hop is left to DELFI again.
+        edges.push(edge(&freiburg, &lahr, "de-delfi-gtfs:RE"));
+        let coverage = FeedCityCoverage::from_edges(&edges, &cities);
+        assert!(is_foreign_domestic_feed_leakage_from_provenance(
+            &ch_hop, &basel_bad, &lahr, &coverage
+        ));
+    }
+
+    #[test]
+    fn foreign_feed_border_hop_to_an_uncovered_country_is_kept() {
+        // Eurostar Bruxelles - London is only in the Dutch feed: SNCB serves
+        // Bruxelles, but no feed of the two endpoint countries serves London.
+        let bruxelles = city("bruxelles-be", "BE");
+        let antwerpen = city("antwerpen-be", "BE");
+        let london = city("london-gb", "GB");
+        let cities = vec![bruxelles.clone(), antwerpen.clone(), london.clone()];
+        let edges = vec![
+            edge(&bruxelles, &antwerpen, "be-sncb-gtfs:IC"),
+            edge(&bruxelles, &london, "nl-ovapi-gtfs:EST"),
+        ];
+        let coverage = FeedCityCoverage::from_edges(&edges, &cities);
+        assert!(!is_foreign_cross_border_feed_leakage_from_provenance(
+            &["nl-ovapi-gtfs:EST".to_string()],
+            &bruxelles,
+            &london,
+            &coverage
+        ));
+        // A feed foreign to both endpoints of an edge never counts as serving
+        // them, so the coverage does not change when leakage is removed.
+        assert!(!coverage.city_is_served_by_any(&london.city_id, &["BE", "GB", "NL"]));
+        assert!(coverage.city_is_served_by_any(&bruxelles.city_id, &["BE"]));
     }
 
     #[test]
@@ -740,15 +885,15 @@ mod tests {
     fn geometry_resolution_status_classifies_rejected_gtfs_shape() {
         assert_eq!(
             classify_geometry_resolution_status(
-                "ES",
-                "ES",
+                &city("madrid-es", "ES"),
+                &city("leon-es", "ES"),
                 &EdgeGeometrySource::StraightLineFallback,
                 &[
                     "es-renfe-mainline-gtfs:test".to_string(),
                     INVALID_GTFS_SHAPE_GEOMETRY_REJECTED_PROVENANCE.to_string(),
                 ],
                 Some("rejected_invalid_gtfs_shape_geometry"),
-                &all_covered(),
+                &FeedCityCoverage::default(),
             ),
             "rejected_shape_plausibility"
         );

@@ -487,6 +487,7 @@ pub(super) fn build_aggregate_bundle(
             edge_geometries: &mut edge_geometries,
             station_mappings: &mut station_mappings,
         },
+        &services,
         request.target.id.as_str(),
         &mut merged_cities.issues,
     );
@@ -518,6 +519,7 @@ pub(super) fn build_aggregate_bundle(
                 edge_geometries: &mut edge_geometries,
                 station_mappings: &mut station_mappings,
             },
+            &services,
             authority_registry.as_ref(),
             &aggregate_promoted_authority_networks,
             request.target.id.as_str(),

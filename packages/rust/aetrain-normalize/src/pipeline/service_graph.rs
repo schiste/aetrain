@@ -78,7 +78,7 @@ pub(super) fn build_service_graph_audit_records(
         );
     }
 
-    let covered = covered_feed_country_codes(edges);
+    let coverage = FeedCityCoverage::from_edges(edges, cities);
     let mut reachability_cache =
         BTreeMap::<(aetrain_domain::CityId, aetrain_domain::CityId), bool>::new();
     let mut records = Vec::new();
@@ -101,22 +101,22 @@ pub(super) fn build_service_graph_audit_records(
                     if directed_edges.contains(&key) {
                         continue;
                     }
-                    // A foreign feed's hop inside (or between) countries whose
-                    // own feeds are in the build is deliberately not turned
-                    // into an edge (leakage policy, aggregate_reject.rs); the
-                    // domestic feed is authoritative, so only connectivity is
+                    // A foreign feed's hop between stops that the feeds of the
+                    // endpoint countries serve is deliberately not turned into
+                    // an edge (leakage policy, aggregate_reject.rs); those
+                    // feeds are authoritative, so only connectivity is
                     // required there, not this particular edge.
                     let deferred_to_domestic_feed = is_foreign_domestic_feed_leakage_from_provenance(
                         &pattern_provenance,
-                        &from_city.country_code,
-                        &to_city.country_code,
-                        &covered,
+                        from_city,
+                        to_city,
+                        &coverage,
                     )
                         || is_foreign_cross_border_feed_leakage_from_provenance(
                             &pattern_provenance,
-                            &from_city.country_code,
-                            &to_city.country_code,
-                            &covered,
+                            from_city,
+                            to_city,
+                            &coverage,
                         );
                     let is_adjacent_stop_pair = link.to_stop_index == link.from_stop_index + 1;
                     if is_adjacent_stop_pair && !deferred_to_domestic_feed {
@@ -395,6 +395,237 @@ pub(super) fn plausible_service_link_durations(
         }
     }
     durations
+}
+
+/// A rail service that runs X -> (removed cities) -> Y, with the edges of the
+/// whole chain through the removed cities.
+struct RemovedCityBridge {
+    chain: Vec<aetrain_domain::CityId>,
+    duration_min: Option<u32>,
+    route_provenance: BTreeSet<String>,
+}
+
+/// Before `removed_city_ids` and their edges leave the graph (quarantined
+/// pseudo-cities such as "Halte de Fontanil - Lycée de Drap"), joins the edges
+/// of every rail service that calls there into one edge between the kept
+/// cities on either side, so the line stays connected (Drap - Peillon,
+/// Montréjeau - Luchon). Only chains whose every hop is an existing edge are
+/// bridged; the bridged edge takes the fastest observed service time (the sum
+/// of the hops when the pattern has no usable times) and the concatenated hop
+/// geometries.
+pub(super) fn bridge_service_links_through_removed_cities(
+    removed_city_ids: &BTreeSet<aetrain_domain::CityId>,
+    services: &ServicePatternArtifact,
+    cities: &[City],
+    edges: &mut Vec<aetrain_domain::TravelEdge>,
+    edge_geometries: &mut EdgeGeometryArtifact,
+    aggregate_source_id: &str,
+    issues: &mut Vec<NormalizationIssue>,
+) -> u64 {
+    if removed_city_ids.is_empty() {
+        return 0;
+    }
+    let edge_index = edges
+        .iter()
+        .enumerate()
+        .map(|(index, edge)| ((edge.from_city_id.clone(), edge.to_city_id.clone()), index))
+        .collect::<BTreeMap<_, _>>();
+    let mut bridges =
+        BTreeMap::<(aetrain_domain::CityId, aetrain_domain::CityId), RemovedCityBridge>::new();
+    for pattern in &services.patterns {
+        if pattern.mode != ServicePatternMode::Rail {
+            continue;
+        }
+        let route_provenance = format!("{}:{}", pattern.source_id, pattern.route_id);
+        let mut anchor: Option<&ServicePatternStopRecord> = None;
+        let mut via = Vec::<aetrain_domain::CityId>::new();
+        for stop in &pattern.stops {
+            let Some(city_id) = stop.city_id.as_ref() else {
+                continue;
+            };
+            if removed_city_ids.contains(city_id) {
+                if anchor.is_some() && via.last() != Some(city_id) {
+                    via.push(city_id.clone());
+                }
+                continue;
+            }
+            if let Some(from) = anchor
+                && let Some(from_city_id) = from.city_id.as_ref()
+                && from_city_id != city_id
+                && !via.is_empty()
+                && !edge_index.contains_key(&(from_city_id.clone(), city_id.clone()))
+            {
+                let mut chain = Vec::with_capacity(via.len() + 2);
+                chain.push(from_city_id.clone());
+                chain.extend(via.iter().cloned());
+                chain.push(city_id.clone());
+                let chain_is_connected = chain
+                    .windows(2)
+                    .all(|hop| edge_index.contains_key(&(hop[0].clone(), hop[1].clone())));
+                if chain_is_connected {
+                    let observed = from
+                        .departure_seconds
+                        .zip(stop.arrival_seconds)
+                        .filter(|(departure, arrival)| arrival >= departure)
+                        .map(|(departure, arrival)| {
+                            crate::sncf::gtfs_hop_duration_min(arrival - departure)
+                        });
+                    let bridge = bridges
+                        .entry((from_city_id.clone(), city_id.clone()))
+                        .or_insert_with(|| RemovedCityBridge {
+                            chain,
+                            duration_min: None,
+                            route_provenance: BTreeSet::new(),
+                        });
+                    if let Some(observed) = observed {
+                        bridge.duration_min = Some(
+                            bridge
+                                .duration_min
+                                .map_or(observed, |current| current.min(observed)),
+                        );
+                    }
+                    bridge.route_provenance.insert(route_provenance.clone());
+                }
+            }
+            anchor = Some(stop);
+            via.clear();
+        }
+    }
+    if bridges.is_empty() {
+        return 0;
+    }
+
+    let location_by_city = cities
+        .iter()
+        .map(|city| (&city.city_id, (city.location, city.display_name.as_str())))
+        .collect::<BTreeMap<_, _>>();
+    let geometry_index = edge_geometries
+        .geometries
+        .iter()
+        .enumerate()
+        .map(|(index, geometry)| {
+            (
+                (geometry.from_city_id.clone(), geometry.to_city_id.clone()),
+                index,
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    let mut new_edges = Vec::new();
+    let mut new_geometries = Vec::new();
+    for ((from_city_id, to_city_id), bridge) in bridges {
+        let (Some((from_location, from_name)), Some((to_location, to_name))) = (
+            location_by_city.get(&from_city_id).copied(),
+            location_by_city.get(&to_city_id).copied(),
+        ) else {
+            continue;
+        };
+        let hops = bridge
+            .chain
+            .windows(2)
+            .map(|hop| &edges[edge_index[&(hop[0].clone(), hop[1].clone())]])
+            .collect::<Vec<_>>();
+        let chain_duration_min = hops.iter().map(|edge| edge.duration_min).sum::<u32>();
+        let plausible = |minutes: u32| {
+            !route_geometry_speed_is_physically_impossible(&route_geometry_metrics_from_distances(
+                geo_distance_meters(from_location, to_location),
+                geo_distance_meters(from_location, to_location),
+                Some(minutes),
+            ))
+        };
+        let Some(duration_min) = bridge
+            .duration_min
+            .filter(|minutes| plausible(*minutes))
+            .or_else(|| plausible(chain_duration_min).then_some(chain_duration_min))
+        else {
+            continue;
+        };
+        // Service routes first, then the geometry sources of the joined hops,
+        // like the provenance of an edge built from one feed.
+        let mut provenance = bridge.route_provenance.into_iter().collect::<Vec<_>>();
+        for entry in hops
+            .iter()
+            .flat_map(|hop| hop.provenance.iter())
+            .filter(|entry| entry.starts_with("geometry:"))
+        {
+            if !provenance.contains(entry) {
+                provenance.push(entry.clone());
+            }
+        }
+        let first_hop = hops[0];
+        new_edges.push(aetrain_domain::TravelEdge {
+            from_city_id: from_city_id.clone(),
+            to_city_id: to_city_id.clone(),
+            duration_min,
+            service_kind: first_hop.service_kind.clone(),
+            service_class: first_hop.service_class,
+            change_count_estimate: Some(0),
+            source_confidence: hops
+                .iter()
+                .map(|edge| edge.source_confidence)
+                .min()
+                .unwrap_or(first_hop.source_confidence),
+            provenance,
+            itinerary: Default::default(),
+        });
+        let hop_geometries = bridge
+            .chain
+            .windows(2)
+            .map(|hop| {
+                geometry_index
+                    .get(&(hop[0].clone(), hop[1].clone()))
+                    .map(|index| &edge_geometries.geometries[*index])
+            })
+            .collect::<Option<Vec<_>>>();
+        if let Some(hop_geometries) = hop_geometries {
+            let mut points = Vec::<PolylinePointE5>::new();
+            let mut geometry_provenance = Vec::new();
+            for geometry in &hop_geometries {
+                for point in &geometry.points {
+                    if points.last() != Some(point) {
+                        points.push(point.clone());
+                    }
+                }
+                merge_string_vec(&mut geometry_provenance, &geometry.provenance);
+            }
+            let source = if hop_geometries
+                .iter()
+                .all(|geometry| geometry.source == hop_geometries[0].source)
+            {
+                hop_geometries[0].source.clone()
+            } else if hop_geometries
+                .iter()
+                .any(|geometry| geometry.source == EdgeGeometrySource::StraightLineFallback)
+            {
+                EdgeGeometrySource::StraightLineFallback
+            } else {
+                EdgeGeometrySource::InfrastructureGraphFallback
+            };
+            new_geometries.push(EdgeGeometryRecord {
+                from_city_id: from_city_id.clone(),
+                to_city_id: to_city_id.clone(),
+                points,
+                source,
+                provenance: geometry_provenance,
+            });
+        }
+        issues.push(NormalizationIssue {
+            severity: crate::IssueSeverity::Info,
+            source_id: aggregate_source_id.to_string(),
+            entity_ref: format!("{from_city_id}->{to_city_id}"),
+            message: format!(
+                "bridged rail service link {from_name} -> {to_name} through removed cities {} ({duration_min}min)",
+                bridge.chain[1..bridge.chain.len() - 1]
+                    .iter()
+                    .map(|city_id| city_id.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        });
+    }
+    let bridged_count = new_edges.len() as u64;
+    edges.extend(new_edges);
+    edge_geometries.geometries.extend(new_geometries);
+    bridged_count
 }
 
 pub(super) fn adjacent_service_pairs(
@@ -734,11 +965,22 @@ mod tests {
         // Without the domestic connection it is still reported, as unreachable.
         let disconnected = vec![
             audit_edge(&basel, &mid, "de-delfi-gtfs:RB"),
+            audit_edge(&rheinfelden, &mid, "de-delfi-gtfs:RB"),
             audit_edge(&zurich, &basel, "ch-gtfs:IR"),
         ];
         let records = build_service_graph_audit_records(&cities, &disconnected, &services);
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].issue_kind, "rail_service_pair_unreachable");
+
+        // When DELFI does not serve Rheinfelden at all, nothing is deferred:
+        // the CH hop is the only evidence and its edge is required.
+        let unserved = vec![
+            audit_edge(&basel, &mid, "de-delfi-gtfs:RB"),
+            audit_edge(&zurich, &basel, "ch-gtfs:IR"),
+        ];
+        let records = build_service_graph_audit_records(&cities, &unserved, &services);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].issue_kind, "rail_adjacent_stop_edge_missing");
     }
 
     #[test]
@@ -782,5 +1024,159 @@ mod tests {
         let key = (berlin.city_id.clone(), ahrensfelde.city_id.clone());
         assert!(durations.city_level.is_empty());
         assert_eq!(durations.best(&key), Some(1));
+    }
+
+    fn geometry(from: &City, to: &City, source: EdgeGeometrySource) -> EdgeGeometryRecord {
+        EdgeGeometryRecord {
+            from_city_id: from.city_id.clone(),
+            to_city_id: to.city_id.clone(),
+            points: vec![
+                scale_geo_point_e5_for_pipeline(from.location),
+                scale_geo_point_e5_for_pipeline(to.location),
+            ],
+            source,
+            provenance: vec!["geometry:sncf-fr-rfn-lines".to_string()],
+        }
+    }
+
+    #[test]
+    fn bridge_joins_service_links_through_removed_cities() {
+        // TER Nice - Breil: Drap, Halte de Fontanil (quarantined pseudo-city),
+        // Peillon. Removing Fontanil with its edges used to cut the line.
+        let drap = audit_city("drap-fr", "FR", 43.7599, 7.3170);
+        let fontanil = audit_city("fontanil-zz", "FR", 43.7641, 7.3389);
+        let peillon = audit_city("peillon-fr", "FR", 43.7679, 7.3668);
+        let peille = audit_city("peille-fr", "FR", 43.7919, 7.3799);
+        let cities = vec![
+            drap.clone(),
+            fontanil.clone(),
+            peillon.clone(),
+            peille.clone(),
+        ];
+        let mut pattern = audit_pattern(
+            "sncf-fr-gtfs",
+            &[(&drap, 0), (&fontanil, 4), (&peillon, 9), (&peille, 15)],
+        );
+        pattern.route_id = "TER-NB".to_string();
+        let services = ServicePatternArtifact {
+            schema_version: aetrain_domain::DATASET_SCHEMA_VERSION,
+            patterns: vec![pattern],
+        };
+        let mut edges = vec![
+            audit_edge(&drap, &fontanil, "sncf-fr-gtfs:TER-NB"),
+            audit_edge(&fontanil, &peillon, "sncf-fr-gtfs:TER-NB"),
+            audit_edge(&peillon, &peille, "sncf-fr-gtfs:TER-NB"),
+        ];
+        edges[0].duration_min = 4;
+        edges[1].duration_min = 5;
+        edges[0]
+            .provenance
+            .push("geometry:sncf-fr-rfn-lines".to_string());
+        let mut edge_geometries = EdgeGeometryArtifact {
+            geometries: vec![
+                geometry(
+                    &drap,
+                    &fontanil,
+                    EdgeGeometrySource::InfrastructureGraphFallback,
+                ),
+                geometry(
+                    &fontanil,
+                    &peillon,
+                    EdgeGeometrySource::InfrastructureGraphFallback,
+                ),
+            ],
+        };
+        let mut issues = Vec::new();
+        let removed = BTreeSet::from([fontanil.city_id.clone()]);
+
+        let bridged = bridge_service_links_through_removed_cities(
+            &removed,
+            &services,
+            &cities,
+            &mut edges,
+            &mut edge_geometries,
+            "europe-validated",
+            &mut issues,
+        );
+
+        assert_eq!(bridged, 1);
+        let edge = edges
+            .iter()
+            .find(|edge| edge.from_city_id == drap.city_id && edge.to_city_id == peillon.city_id)
+            .expect("bridged edge");
+        assert_eq!(edge.duration_min, 9);
+        assert_eq!(edge.change_count_estimate, Some(0));
+        assert_eq!(
+            edge.provenance,
+            vec![
+                "sncf-fr-gtfs:TER-NB".to_string(),
+                "geometry:sncf-fr-rfn-lines".to_string()
+            ]
+        );
+        let bridged_geometry = edge_geometries
+            .geometries
+            .iter()
+            .find(|geometry| {
+                geometry.from_city_id == drap.city_id && geometry.to_city_id == peillon.city_id
+            })
+            .expect("bridged geometry");
+        assert_eq!(bridged_geometry.points.len(), 3);
+        assert_eq!(
+            bridged_geometry.source,
+            EdgeGeometrySource::InfrastructureGraphFallback
+        );
+        assert_eq!(issues.len(), 1);
+
+        // Once removed, the audit sees the Drap - Peillon link as connected.
+        edges.retain(|edge| {
+            edge.from_city_id != fontanil.city_id && edge.to_city_id != fontanil.city_id
+        });
+        let mut filtered = services.clone();
+        filtered.patterns[0].stops[1].city_id = None;
+        let kept = vec![drap.clone(), peillon.clone(), peille.clone()];
+        assert!(build_service_graph_audit_records(&kept, &edges, &filtered).is_empty());
+    }
+
+    #[test]
+    fn bridge_skips_chains_with_a_missing_hop_and_existing_links() {
+        let a = audit_city("a-fr", "FR", 48.0, 2.0);
+        let q = audit_city("q-zz", "FR", 48.05, 2.0);
+        let b = audit_city("b-fr", "FR", 48.1, 2.0);
+        let cities = vec![a.clone(), q.clone(), b.clone()];
+        let services = ServicePatternArtifact {
+            schema_version: aetrain_domain::DATASET_SCHEMA_VERSION,
+            patterns: vec![audit_pattern("sncf-fr-gtfs", &[(&a, 0), (&q, 5), (&b, 10)])],
+        };
+        let removed = BTreeSet::from([q.city_id.clone()]);
+        // Q -> B has no edge: nothing to join.
+        let mut edges = vec![audit_edge(&a, &q, "sncf-fr-gtfs:R")];
+        let bridged = bridge_service_links_through_removed_cities(
+            &removed,
+            &services,
+            &cities,
+            &mut edges,
+            &mut EdgeGeometryArtifact::default(),
+            "europe-validated",
+            &mut Vec::new(),
+        );
+        assert_eq!(bridged, 0);
+        assert_eq!(edges.len(), 1);
+        // A -> B already exists: nothing to add.
+        let mut edges = vec![
+            audit_edge(&a, &q, "sncf-fr-gtfs:R"),
+            audit_edge(&q, &b, "sncf-fr-gtfs:R"),
+            audit_edge(&a, &b, "sncf-fr-gtfs:IC"),
+        ];
+        let bridged = bridge_service_links_through_removed_cities(
+            &removed,
+            &services,
+            &cities,
+            &mut edges,
+            &mut EdgeGeometryArtifact::default(),
+            "europe-validated",
+            &mut Vec::new(),
+        );
+        assert_eq!(bridged, 0);
+        assert_eq!(edges.len(), 3);
     }
 }
