@@ -394,50 +394,7 @@ impl RailGeometryNetwork {
     /// never joins the main network: it only feeds the guarded
     /// light-rail-tagged track tier.
     pub fn load_geofabrik_railways_gpkg_layers(path: &Path) -> Result<GeofabrikRailwayLayers> {
-        let (connection, extracted_path) = open_gpkg_connection(path)?;
-        let railways_table = resolve_geofabrik_railways_table(&connection).with_context(|| {
-            format!(
-                "failed to resolve railways table from GeoPackage {}",
-                path.display()
-            )
-        })?;
-        let mut statement = connection
-            .prepare(&format!("SELECT geom, fclass FROM {railways_table}"))
-            .with_context(|| {
-                format!(
-                    "failed to prepare railways query against GeoPackage {}",
-                    path.display()
-                )
-            })?;
-        let mut rows = statement.query([]).with_context(|| {
-            format!(
-                "failed to query railways layer from GeoPackage {}",
-                path.display()
-            )
-        })?;
-        let mut polylines = Vec::<Vec<GeoPoint>>::new();
-        let mut light_rail_polylines = Vec::<Vec<GeoPoint>>::new();
-
-        while let Some(row) = rows.next()? {
-            let fclass = row.get::<_, Option<String>>(1)?.unwrap_or_default();
-            let target = if geofabrik_fclass_is_supported_railway(&fclass) {
-                &mut polylines
-            } else if geofabrik_fclass_is_light_rail_tagged_track(&fclass) {
-                &mut light_rail_polylines
-            } else {
-                continue;
-            };
-            let geom = row.get::<_, Vec<u8>>(0)?;
-            target.extend(parse_gpkg_lines(&geom)?);
-        }
-
-        drop(rows);
-        drop(statement);
-        drop(connection);
-        if let Some(extracted_path) = extracted_path {
-            let _ = fs::remove_file(extracted_path);
-        }
-
+        let (polylines, light_rail_polylines) = read_geofabrik_railway_polylines(path)?;
         Ok(GeofabrikRailwayLayers {
             railways: build_network_from_polylines(&polylines),
             light_rail: (!light_rail_polylines.is_empty())
@@ -865,12 +822,54 @@ impl RailGeometryNetwork {
     }
 }
 
-fn open_gpkg_connection(path: &Path) -> Result<(Connection, Option<std::path::PathBuf>)> {
-    if path
+/// Railway polylines of one Geofabrik GeoPackage, split into the supported
+/// network and the light-rail-tagged layer.
+type GeofabrikRailwayPolylines = (Vec<Vec<GeoPoint>>, Vec<Vec<GeoPoint>>);
+
+/// Reads the railway polylines of a Geofabrik GeoPackage (`.gpkg` or the
+/// downloaded `.gpkg.zip`).
+///
+/// A zipped GeoPackage holds the whole regional OSM extract (roads,
+/// buildings, ...), of which only the railways table is used. Its railway
+/// lines are cached next to the zip in a compact sidecar
+/// ([`railway_sidecar_path`]) that is reused while it is newer than the zip.
+/// The GeoPackage is extracted only to build that sidecar and is deleted
+/// right after, together with any extracted copy an older build left behind,
+/// so the cache keeps the zip and a few MB of track instead of the full
+/// extract.
+fn read_geofabrik_railway_polylines(path: &Path) -> Result<GeofabrikRailwayPolylines> {
+    let is_zip = path
         .extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"))
-    {
-        let extracted_path = extract_first_gpkg_from_zip(path)?;
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"));
+    if !is_zip {
+        let connection = Connection::open(path)
+            .with_context(|| format!("failed to open GeoPackage {}", path.display()))?;
+        return query_geofabrik_railway_polylines(&connection, path);
+    }
+
+    let sidecar_path = railway_sidecar_path(path);
+    if file_is_at_least_as_new(&sidecar_path, path)? {
+        match read_railway_sidecar(&sidecar_path) {
+            Ok(polylines) => {
+                // Reclaim a full extract an older build left next to the zip.
+                let leftover = path.with_extension("");
+                if leftover
+                    .extension()
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("gpkg"))
+                {
+                    let _ = fs::remove_file(leftover);
+                }
+                return Ok(polylines);
+            }
+            // A truncated or outdated sidecar is rebuilt from the zip.
+            Err(_) => {
+                let _ = fs::remove_file(&sidecar_path);
+            }
+        }
+    }
+
+    let extracted_path = extract_first_gpkg_from_zip(path)?;
+    let polylines = {
         let connection = Connection::open(&extracted_path).with_context(|| {
             format!(
                 "failed to open extracted GeoPackage {} from {}",
@@ -878,12 +877,150 @@ fn open_gpkg_connection(path: &Path) -> Result<(Connection, Option<std::path::Pa
                 path.display()
             )
         })?;
-        Ok((connection, None))
-    } else {
-        let connection = Connection::open(path)
-            .with_context(|| format!("failed to open GeoPackage {}", path.display()))?;
-        Ok((connection, None))
+        query_geofabrik_railway_polylines(&connection, path)?
+    };
+    write_railway_sidecar(&sidecar_path, &polylines)?;
+    fs::remove_file(&extracted_path).with_context(|| {
+        format!(
+            "failed to remove extracted GeoPackage {}",
+            extracted_path.display()
+        )
+    })?;
+    Ok(polylines)
+}
+
+fn query_geofabrik_railway_polylines(
+    connection: &Connection,
+    path: &Path,
+) -> Result<GeofabrikRailwayPolylines> {
+    let railways_table = resolve_geofabrik_railways_table(connection).with_context(|| {
+        format!(
+            "failed to resolve railways table from GeoPackage {}",
+            path.display()
+        )
+    })?;
+    let mut statement = connection
+        .prepare(&format!("SELECT geom, fclass FROM {railways_table}"))
+        .with_context(|| {
+            format!(
+                "failed to prepare railways query against GeoPackage {}",
+                path.display()
+            )
+        })?;
+    let mut rows = statement.query([]).with_context(|| {
+        format!(
+            "failed to query railways layer from GeoPackage {}",
+            path.display()
+        )
+    })?;
+    let mut polylines = Vec::<Vec<GeoPoint>>::new();
+    let mut light_rail_polylines = Vec::<Vec<GeoPoint>>::new();
+    while let Some(row) = rows.next()? {
+        let fclass = row.get::<_, Option<String>>(1)?.unwrap_or_default();
+        let target = if geofabrik_fclass_is_supported_railway(&fclass) {
+            &mut polylines
+        } else if geofabrik_fclass_is_light_rail_tagged_track(&fclass) {
+            &mut light_rail_polylines
+        } else {
+            continue;
+        };
+        let geom = row.get::<_, Vec<u8>>(0)?;
+        target.extend(parse_gpkg_lines(&geom)?);
     }
+    Ok((polylines, light_rail_polylines))
+}
+
+/// Bump when the sidecar layout or the fclass split changes: a sidecar with
+/// another magic is rebuilt from the zip.
+const RAILWAY_SIDECAR_MAGIC: &[u8; 8] = b"AETRWY02";
+
+fn railway_sidecar_path(zip_path: &Path) -> std::path::PathBuf {
+    let mut name = zip_path.as_os_str().to_os_string();
+    name.push(".railways.bin.gz");
+    std::path::PathBuf::from(name)
+}
+
+fn file_is_at_least_as_new(candidate: &Path, reference: &Path) -> Result<bool> {
+    let Ok(candidate_metadata) = fs::metadata(candidate) else {
+        return Ok(false);
+    };
+    let reference_modified = fs::metadata(reference)
+        .with_context(|| format!("failed to stat {}", reference.display()))?
+        .modified()
+        .with_context(|| format!("failed to read mtime for {}", reference.display()))?;
+    Ok(candidate_metadata.modified()? >= reference_modified)
+}
+
+/// Sidecar layout (gzip): magic, then per layer (supported network, then
+/// light rail) a `u32` line count, and per line a `u32` point count followed
+/// by `f64` latitude/longitude pairs, all little-endian.
+fn write_railway_sidecar(path: &Path, polylines: &GeofabrikRailwayPolylines) -> Result<()> {
+    use flate2::{Compression, write::GzEncoder};
+
+    let partial_path = path.with_extension("gz.partial");
+    let file = File::create(&partial_path)
+        .with_context(|| format!("failed to create {}", partial_path.display()))?;
+    let mut encoder = GzEncoder::new(std::io::BufWriter::new(file), Compression::fast());
+    encoder.write_all(RAILWAY_SIDECAR_MAGIC)?;
+    for layer in [&polylines.0, &polylines.1] {
+        encoder.write_all(&u32::try_from(layer.len())?.to_le_bytes())?;
+        for line in layer {
+            encoder.write_all(&u32::try_from(line.len())?.to_le_bytes())?;
+            for point in line {
+                encoder.write_all(&point.lat().to_le_bytes())?;
+                encoder.write_all(&point.lon().to_le_bytes())?;
+            }
+        }
+    }
+    encoder
+        .finish()?
+        .into_inner()
+        .map_err(|error| error.into_error())?
+        .sync_all()?;
+    fs::rename(&partial_path, path).with_context(|| {
+        format!(
+            "failed to move railway sidecar from {} to {}",
+            partial_path.display(),
+            path.display()
+        )
+    })?;
+    Ok(())
+}
+
+fn read_railway_sidecar(path: &Path) -> Result<GeofabrikRailwayPolylines> {
+    use flate2::read::GzDecoder;
+    use std::io::Read;
+
+    let file = File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
+    let mut decoder = GzDecoder::new(std::io::BufReader::new(file));
+    let mut magic = [0u8; 8];
+    decoder.read_exact(&mut magic)?;
+    if &magic != RAILWAY_SIDECAR_MAGIC {
+        bail!("railway sidecar {} has an unknown layout", path.display());
+    }
+    let read_u32 = |decoder: &mut GzDecoder<_>| -> Result<u32> {
+        let mut bytes = [0u8; 4];
+        decoder.read_exact(&mut bytes)?;
+        Ok(u32::from_le_bytes(bytes))
+    };
+    let mut layers = [Vec::new(), Vec::new()];
+    for layer in &mut layers {
+        let line_count = read_u32(&mut decoder)?;
+        for _ in 0..line_count {
+            let point_count = read_u32(&mut decoder)?;
+            let mut line = Vec::with_capacity(point_count as usize);
+            for _ in 0..point_count {
+                let mut bytes = [0u8; 16];
+                decoder.read_exact(&mut bytes)?;
+                let lat = f64::from_le_bytes(bytes[..8].try_into()?);
+                let lon = f64::from_le_bytes(bytes[8..].try_into()?);
+                line.push(validate_lat_lon(lat, lon)?);
+            }
+            layer.push(line);
+        }
+    }
+    let [polylines, light_rail_polylines] = layers;
+    Ok((polylines, light_rail_polylines))
 }
 
 fn resolve_geofabrik_railways_table(connection: &Connection) -> Result<String> {
@@ -2159,6 +2296,49 @@ mod tests {
         );
 
         let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn zipped_gpkg_is_read_once_into_a_railway_sidecar_and_not_kept_extracted() {
+        let gpkg = write_test_gpkg().expect("gpkg should be created");
+        let zip_path =
+            crate::test_util::unique_temp_path("aetrain-rail-zip").with_extension("gpkg.zip");
+        {
+            let mut writer = zip::ZipWriter::new(File::create(&zip_path).expect("zip file"));
+            writer
+                .start_file(
+                    "region-latest-free.gpkg",
+                    zip::write::SimpleFileOptions::default(),
+                )
+                .expect("zip member");
+            writer
+                .write_all(&fs::read(&gpkg).expect("gpkg bytes"))
+                .expect("zip write");
+            writer.finish().expect("zip finish");
+        }
+        let extracted = zip_path.with_extension("");
+        let sidecar = railway_sidecar_path(&zip_path);
+
+        let first = read_geofabrik_railway_polylines(&zip_path).expect("first read");
+        assert!(sidecar.exists(), "the railway sidecar is written");
+        assert!(!extracted.exists(), "the full extract is not kept");
+        assert_eq!(first.0.len(), 1, "only the rail line, not the tram");
+
+        // A leftover full extract from an older build is reclaimed on the
+        // next read, which is served from the sidecar.
+        fs::copy(&gpkg, &extracted).expect("leftover extract");
+        let second = read_geofabrik_railway_polylines(&zip_path).expect("second read");
+        assert_eq!(second, first);
+        assert!(!extracted.exists(), "a leftover extract is removed");
+
+        // A corrupt sidecar is rebuilt from the zip.
+        fs::write(&sidecar, b"not a sidecar").expect("corrupt sidecar");
+        let third = read_geofabrik_railway_polylines(&zip_path).expect("third read");
+        assert_eq!(third, first);
+
+        for path in [gpkg, zip_path, sidecar] {
+            let _ = fs::remove_file(path);
+        }
     }
 
     #[test]
