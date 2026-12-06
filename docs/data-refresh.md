@@ -198,6 +198,7 @@ release-blocking:
 | Check | Hard failure when |
 |---|---|
 | Pipeline gates (`pipeline:<gate id>`) | any `gate_results` entry has `status = fail`, unless relaxed by the policy (below) |
+| Required gates (`required_gates`) | a gate listed there is missing from `gate_results`, or fails; `advisory_gates` and `gate_ceilings` cannot relax it. Today: `degenerate_route_geometry_count_zero` and `domestic_straight_line_fallback_count_zero` |
 | Residual cities (`residual_station_like_city_count`, `residual_zz_city_count`) | the count exceeds the ratchet ceiling in the policy. The roadmap targets (< 100 and < 250, `docs/data-hardening-roadmap.md`) are not met by the current dataset, so the ceilings sit just above today's values (150 and 400); lower them as the data improves, never raise them without review. A value between the roadmap target and the ceiling is reported as a warning. |
 | Timetable freshness (`freshness:<source id>`) | the latest `last_service_date` over a source's service patterns is earlier than today + 14 days (`min_service_horizon_days`), or a source has no dated service. `service_horizon_exempt_sources` downgrades named sources to warnings; an entry can be `{ "source_id", "until", "reason" }` so the exemption lapses after `until`. |
 | Cross-border corridors (`corridor:<id>`) | a promoted or customer-facing corridor in `corridor-geometry-authorities.json` is not customer-facing ready or has unresolved cross-border routes; a corridor listed in `required_corridors` is missing. |
@@ -209,13 +210,60 @@ Informational only (printed in the summary): cities per country, station-like
 and ZZ counts, the ingest drop report (rows dropped during ingestion), the city
 data report counters.
 
-Policy fields (`data/manifests/refresh-gates.json`): `advisory_gates` (ids
+Policy fields (`data/manifests/refresh-gates.json`): `required_gates` (ids
+that must be present and pass), `advisory_gates` (ids
 that only warn), `gate_ceilings` (`{ "<gate id>": { "max": N } }` ratchets),
 `min_service_horizon_days`, `service_horizon_exempt_sources`,
 `max_total_city_drop_pct`, `max_country_city_drop_pct`,
 `country_drop_min_previous_cities`, `required_corridors`,
 `min_service_sources`. Changing the policy is a reviewed code change on
 purpose: relaxing a gate to get a release out should leave a trail.
+
+### Degenerate route geometries
+
+`degenerate_route_geometry_count_zero` (metric
+`degenerate_route_geometry_count`, detail file
+`quality/degenerate-route-geometries.json`) counts edge geometries that claim
+to be drawn, whatever their label (`gtfs_shape_segment`,
+`infrastructure_graph_fallback`, ...), while their polyline cannot follow
+track: longer than 3 km and either fewer than one vertex per kilometre on
+average (mean spacing > 1 km) or one straight segment longer than 15 km. The
+rule lives in `polyline_is_degenerate` (`aetrain-normalize/src/geo.rs`).
+Honest `straight_line_fallback` geometries are not counted here; the
+straight-line gates count them.
+
+The case it guards against: DELFI (de-delfi-gtfs) publishes `shapes.txt`
+with one vertex per stop, so every DE hop used to be drawn as a straight
+line labelled `gtfs_shape_segment` and escaped
+`domestic_straight_line_fallback_count`. Thresholds come from the
+2026-12-06 build: the 99th percentile of mean vertex spacing is 325 m for
+railway-graph paths and at most 680 m for every real feed shape (OeBB,
+Digitraffic, Irish Rail, Luxembourg, Renfe), against a 3.6 km median for
+DELFI. Real shapes simplify straight track to long chords (up to 13.7 km in
+Digitraffic), railway-graph paths never contain a segment over 5 km (the
+station snap distance), while the chords of fake shapes start at 33 km (the
+OVapi international shapes cross Germany in 33-501 km chords).
+
+The pipeline applies the same rule when it builds geometries: a degenerate
+shape segment or railway path is treated as missing, the hop falls through
+to the next tier (primary authority, shape, fallback OSM network,
+light-rail-tagged track, out-of-service track) and becomes a
+`straight_line_fallback` only if no tier has real track.
+
+The light-rail-tagged track tier reads the `light_rail` class of the
+target's Geofabrik GeoPackages (same pass, separate layer; the main networks
+keep `rail`, `narrow_gauge` and `rack` only), merged with the primary
+authority. OpenStreetMap tags some heavy suburban railways `light_rail`: the
+Hamburg S-Bahn is mapped that way, so the S1 hop Rissen-Wedel has no `rail`
+track. The tier is consulted only for hops of GTFS route types 2 and
+100-117 (109 is S-Bahn), never for tram, metro or light-rail route types,
+and never for road-replacement feeds; its paths go through the same
+plausibility, speed and degenerate checks (provenance
+`geometry:light-rail-tagged-track-tier`). The aggregate never lets a degenerate geometry win a merge or
+a duration re-pick, and downgrades any that remain to a straight line
+(provenance `geometry:degenerate-polyline-rejected`, counter
+`degenerate_route_geometry_rejected_count`) before the aggregate authority
+repair.
 
 Run the checker's tests with `node --test scripts/check-dataset-gates.test.mjs`
 (they also run in `ci.yml`).

@@ -297,6 +297,11 @@ pub(super) fn route_geometry_anomaly_type(
         return Some("impossible_geometry_speed".to_string());
     }
 
+    // After the detour and speed checks, which name a more specific defect.
+    if edge_geometry_is_degenerate_drawn(geometry) {
+        return Some(DEGENERATE_ROUTE_GEOMETRY_ANOMALY.to_string());
+    }
+
     if geometry.source == EdgeGeometrySource::StraightLineFallback {
         return Some("straight_line_fallback".to_string());
     }
@@ -515,6 +520,7 @@ pub(super) fn classify_geometry_resolution_status(
         Some("rejected_invalid_railway_geometry") => return "rejected_rail_authority",
         Some("rejected_invalid_gtfs_shape_geometry") => return "rejected_shape_plausibility",
         Some("railway_geometry_detour") => return "railway_geometry_detour",
+        Some(DEGENERATE_ROUTE_GEOMETRY_ANOMALY) => return DEGENERATE_ROUTE_GEOMETRY_ANOMALY,
         Some("impossible_geometry_speed") => {
             return if *geometry_source == EdgeGeometrySource::GtfsShapeSegment {
                 "rejected_shape_plausibility"
@@ -571,6 +577,25 @@ pub(super) fn edge_geometry_length_meters(points: &[PolylinePointE5]) -> f64 {
             )
         })
         .sum()
+}
+
+/// Whether an e5 polyline is too sparse for its length to follow real track
+/// (see [`crate::geo::polyline_segments_are_degenerate`]).
+pub(super) fn e5_polyline_is_degenerate(points: &[PolylinePointE5]) -> bool {
+    crate::geo::polyline_segments_are_degenerate(points.windows(2).map(|window| {
+        geo_distance_meters(
+            polyline_point_to_geo(&window[0]),
+            polyline_point_to_geo(&window[1]),
+        )
+    }))
+}
+
+/// Whether a stored edge geometry claims to be drawn (feed shape or railway
+/// path) while its polyline is degenerate. Honest straight-line fallbacks are
+/// not counted: they are reported by the straight-line gates.
+pub(super) fn edge_geometry_is_degenerate_drawn(geometry: &EdgeGeometryRecord) -> bool {
+    geometry.source != EdgeGeometrySource::StraightLineFallback
+        && e5_polyline_is_degenerate(&geometry.points)
 }
 
 pub(super) fn polyline_point_to_geo(point: &PolylinePointE5) -> GeoPoint {

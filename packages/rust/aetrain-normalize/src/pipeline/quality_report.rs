@@ -155,6 +155,11 @@ pub(super) fn build_quality_report(inputs: QualityReportInputs<'_>) -> PipelineQ
         .filter(|record| record.geometry_resolution_status == "impossible_edge_speed")
         .cloned()
         .collect::<Vec<_>>();
+    let degenerate_route_geometries = route_geometry_anomalies
+        .iter()
+        .filter(|record| record.anomaly_type == DEGENERATE_ROUTE_GEOMETRY_ANOMALY)
+        .cloned()
+        .collect::<Vec<_>>();
     let authority_networks =
         load_pipeline_authority_networks(authority_registry, source_artifacts, target_root);
     let domestic_authority_gap_details = build_domestic_authority_gap_details(
@@ -455,6 +460,12 @@ pub(super) fn build_quality_report(inputs: QualityReportInputs<'_>) -> PipelineQ
             0,
         ),
         quality_gate_equals(
+            "degenerate_route_geometry_count_zero",
+            "degenerate_route_geometry_count",
+            degenerate_route_geometries.len() as u64,
+            0,
+        ),
+        quality_gate_equals(
             "foreign_cross_border_feed_leakage_count_zero",
             "foreign_cross_border_feed_leakage_count",
             foreign_cross_border_feed_leakage_count,
@@ -666,6 +677,7 @@ pub(super) fn build_quality_report(inputs: QualityReportInputs<'_>) -> PipelineQ
         rejected_shape_plausibility_routes,
         foreign_cross_border_leakage_routes,
         impossible_edge_speed_routes,
+        degenerate_route_geometries,
         country_geometry_authorities,
         corridor_geometry_authorities,
         rail_authority_defect_details,
@@ -1291,20 +1303,17 @@ mod tests {
                 EdgeGeometryRecord {
                     from_city_id: lyon.city_id.clone(),
                     to_city_id: paris.city_id.clone(),
-                    points: vec![
-                        PolylinePointE5 {
-                            lat_e5: 4_576_400,
-                            lon_e5: 483_570,
-                        },
-                        PolylinePointE5 {
-                            lat_e5: 4_700_000,
-                            lon_e5: 360_000,
-                        },
-                        PolylinePointE5 {
-                            lat_e5: 4_885_660,
-                            lon_e5: 235_220,
-                        },
-                    ],
+                    points: crate::test_util::densified(
+                        &[
+                            crate::test_util::point(45.764, 4.8357),
+                            crate::test_util::point(47.0, 3.6),
+                            crate::test_util::point(48.8566, 2.3522),
+                        ],
+                        500.0,
+                    )
+                    .into_iter()
+                    .map(scale_geo_point_e5_for_pipeline)
+                    .collect(),
                     source: EdgeGeometrySource::InfrastructureGraphFallback,
                     provenance: vec!["geometry:test-rail".to_string()],
                 },
@@ -1463,6 +1472,123 @@ mod tests {
                 > 600
         );
         assert_eq!(report.rejected_rail_authority_routes.len(), 0);
+    }
+
+    #[test]
+    fn quality_report_gates_degenerate_drawn_route_geometries() {
+        let city = |id: &str, lat: f64, lon: f64| City {
+            city_id: CityId::new(id).expect("valid city id"),
+            slug: id.to_string(),
+            display_name: id.to_string(),
+            country_code: "DE".to_string(),
+            location: crate::test_util::point(lat, lon),
+            wikidata_qid: None,
+            population: None,
+            interest_score: Some(5),
+            station_ids: Vec::new(),
+            aliases: Vec::new(),
+        };
+        let hamburg = city("hamburg-de", 53.5527, 10.0069);
+        let luneburg = city("luneburg-de", 53.2496, 10.4198);
+        let edge = |from: &City, to: &City| TravelEdge {
+            from_city_id: from.city_id.clone(),
+            to_city_id: to.city_id.clone(),
+            duration_min: 30,
+            service_kind: ServiceKind::Rail,
+            service_class: ServiceClass::Regional,
+            change_count_estimate: Some(0),
+            itinerary: Default::default(),
+            source_confidence: 100,
+            provenance: vec!["de-delfi-gtfs:test".to_string()],
+        };
+        let edges = vec![edge(&hamburg, &luneburg), edge(&luneburg, &hamburg)];
+        let report_for = |geometries: Vec<EdgeGeometryRecord>| {
+            build_quality_report(QualityReportInputs {
+                cities: &[hamburg.clone(), luneburg.clone()],
+                stations: &[],
+                edges: &edges,
+                edge_geometries: &EdgeGeometryArtifact { geometries },
+                services: &ServicePatternArtifact::default(),
+                station_mappings: None,
+                plain_name_fallback_gap_registry_candidates: &[],
+                quarantined_fallback_gap_cities: &[],
+                quarantined_authoritative_zero_edge_cities: &[],
+                quarantined_promoted_attachment_gap_cities: &[],
+                counters: &BTreeMap::new(),
+                duplicate_count: 0,
+                authority_registry: None,
+                registry_source_coverage: None,
+                complete_registry_country_codes: &[],
+                source_artifacts: &[],
+                target_root: Path::new("."),
+                cross_border_gate_mode: crate::CrossBorderGateMode::Off,
+                expected_cross_border_corridors: &[],
+            })
+        };
+        let gate_actual = |report: &PipelineQualityReport| {
+            let gate = report
+                .gate_results
+                .iter()
+                .find(|gate| gate.gate_id == "degenerate_route_geometry_count_zero")
+                .expect("degenerate geometry gate");
+            (gate.actual, gate.status.clone())
+        };
+        let record = |from: &City, to: &City, points: Vec<GeoPoint>, source| EdgeGeometryRecord {
+            from_city_id: from.city_id.clone(),
+            to_city_id: to.city_id.clone(),
+            points: points
+                .into_iter()
+                .map(scale_geo_point_e5_for_pipeline)
+                .collect(),
+            source,
+            provenance: vec!["de-delfi-gtfs:test".to_string()],
+        };
+
+        // A stop-to-stop "shape" (44 km, two points) is a straight line
+        // passed off as a shape: the gate fails, whatever the source label.
+        // An honest straight line is left to the straight-line gates.
+        let report = report_for(vec![
+            record(
+                &hamburg,
+                &luneburg,
+                vec![hamburg.location, luneburg.location],
+                EdgeGeometrySource::GtfsShapeSegment,
+            ),
+            record(
+                &luneburg,
+                &hamburg,
+                vec![luneburg.location, hamburg.location],
+                EdgeGeometrySource::StraightLineFallback,
+            ),
+        ]);
+        assert_eq!(gate_actual(&report), (1, "fail".to_string()));
+        assert_eq!(report.degenerate_route_geometries.len(), 1);
+        assert_eq!(
+            report.degenerate_route_geometries[0].geometry_resolution_status,
+            DEGENERATE_ROUTE_GEOMETRY_ANOMALY
+        );
+        assert_eq!(
+            report.degenerate_route_geometries[0].geometry_source,
+            EdgeGeometrySource::GtfsShapeSegment
+        );
+
+        // The same hop drawn densely along track passes.
+        let track = crate::test_util::densified(
+            &[
+                hamburg.location,
+                crate::test_util::point(53.40, 10.25),
+                luneburg.location,
+            ],
+            300.0,
+        );
+        let report = report_for(vec![record(
+            &hamburg,
+            &luneburg,
+            track,
+            EdgeGeometrySource::InfrastructureGraphFallback,
+        )]);
+        assert_eq!(gate_actual(&report), (0, "pass".to_string()));
+        assert!(report.degenerate_route_geometries.is_empty());
     }
 
     #[test]

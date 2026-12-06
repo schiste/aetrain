@@ -58,6 +58,10 @@ struct TargetRailGeometry {
     fallback: Option<(String, RailGeometryNetwork)>,
     /// Primary merged with the target's out-of-service track sources.
     out_of_service: Option<(String, RailGeometryNetwork)>,
+    /// Primary merged with the `light_rail` track of the target's Geofabrik
+    /// sources (primary and fallback), read in the same pass as their
+    /// railway networks.
+    light_rail: Option<(String, RailGeometryNetwork)>,
 }
 
 impl TargetRailGeometry {
@@ -87,6 +91,15 @@ impl TargetRailGeometry {
                 source_id: Some(source_id.as_str()),
             })
     }
+
+    fn light_rail_tier(&self) -> Option<RailGeometryTier<'_>> {
+        self.light_rail
+            .as_ref()
+            .map(|(source_id, network)| RailGeometryTier {
+                network,
+                source_id: Some(source_id.as_str()),
+            })
+    }
 }
 
 /// Provenance id for a set of rail geometry sources: the source id itself for
@@ -99,11 +112,13 @@ fn rail_geometry_network_id(source_ids: &[String]) -> Option<String> {
     }
 }
 
+/// Loads one rail geometry source: its network and, for Geofabrik
+/// GeoPackages, its separate `light_rail` track layer.
 fn load_rail_geometry_source(
     authority_registry: Option<&GeometryAuthorityRegistry>,
     target: &TargetDefinition,
     source: &crate::FetchedSource,
-) -> Result<RailGeometryNetwork> {
+) -> Result<(RailGeometryNetwork, Option<RailGeometryNetwork>)> {
     let loader = authority_registry
         .and_then(|registry| authority_loader_for_source_id(registry, &source.definition.id))
         .with_context(|| {
@@ -112,12 +127,14 @@ fn load_rail_geometry_source(
                 target.id, source.definition.id
             )
         })?;
-    RailGeometryNetwork::load_with_loader(&source.local_path, &loader).with_context(|| {
-        format!(
-            "failed to load rail geometry authority {} for target {}",
-            source.definition.id, target.id
-        )
-    })
+    RailGeometryNetwork::load_with_loader_and_light_rail(&source.local_path, &loader).with_context(
+        || {
+            format!(
+                "failed to load rail geometry authority {} for target {}",
+                source.definition.id, target.id
+            )
+        },
+    )
 }
 
 /// Loads the target's rail geometry sources into the two geometry tiers.
@@ -141,17 +158,21 @@ fn load_target_rail_geometry(
 
     let mut primary_ids = Vec::new();
     let mut primary_networks = Vec::new();
+    let mut light_rail_networks = Vec::new();
+    let mut light_rail_source_ids = Vec::new();
     if let Some((source_id, network)) = primary_override {
         primary_ids.push(source_id);
         primary_networks.push(network);
     } else {
         for source in &primary_sources {
-            primary_networks.push(load_rail_geometry_source(
-                authority_registry,
-                request.target,
-                source,
-            )?);
+            let (network, light_rail) =
+                load_rail_geometry_source(authority_registry, request.target, source)?;
+            primary_networks.push(network);
             primary_ids.push(source.definition.id.clone());
+            if let Some(light_rail) = light_rail {
+                light_rail_networks.push(light_rail);
+                light_rail_source_ids.push(source.definition.id.clone());
+            }
         }
     }
     let primary_network = match primary_networks.len() {
@@ -165,12 +186,14 @@ fn load_target_rail_geometry(
     let mut fallback_networks = Vec::new();
     let mut fallback_source_ids = Vec::new();
     for source in &fallback_sources {
-        fallback_networks.push(load_rail_geometry_source(
-            authority_registry,
-            request.target,
-            source,
-        )?);
+        let (network, light_rail) =
+            load_rail_geometry_source(authority_registry, request.target, source)?;
+        fallback_networks.push(network);
         fallback_source_ids.push(source.definition.id.clone());
+        if let Some(light_rail) = light_rail {
+            light_rail_networks.push(light_rail);
+            light_rail_source_ids.push(source.definition.id.clone());
+        }
     }
     let fallback = if fallback_networks.is_empty() {
         None
@@ -186,11 +209,8 @@ fn load_target_rail_geometry(
     let mut out_of_service_networks = Vec::new();
     let mut out_of_service_source_ids = Vec::new();
     for source in &out_of_service_sources {
-        out_of_service_networks.push(load_rail_geometry_source(
-            authority_registry,
-            request.target,
-            source,
-        )?);
+        let (network, _) = load_rail_geometry_source(authority_registry, request.target, source)?;
+        out_of_service_networks.push(network);
         out_of_service_source_ids.push(source.definition.id.clone());
     }
     let out_of_service = if out_of_service_networks.is_empty() {
@@ -206,11 +226,26 @@ fn load_target_rail_geometry(
         rail_geometry_network_id(&all_ids).map(|source_id| (source_id, merged))
     };
 
+    let light_rail = if light_rail_networks.is_empty() {
+        None
+    } else {
+        // Merged with the primary authority only, like the out-of-service
+        // tier: the main OpenStreetMap networks are already the fallback
+        // tier, and duplicating them here would double the target's memory.
+        let mut refs = primary_network.iter().collect::<Vec<_>>();
+        refs.extend(light_rail_networks.iter());
+        let mut all_ids = primary_ids.clone();
+        all_ids.extend(light_rail_source_ids);
+        let merged = RailGeometryNetwork::merge(&refs);
+        rail_geometry_network_id(&all_ids).map(|source_id| (source_id, merged))
+    };
+
     Ok(TargetRailGeometry {
         primary: primary_network
             .and_then(|network| rail_geometry_network_id(&primary_ids).map(|id| (id, network))),
         fallback,
         out_of_service,
+        light_rail,
     })
 }
 
@@ -389,6 +424,7 @@ impl PipelineAdapter for GtfsBasicAdapter {
                 primary: rail_geometry.primary_tier(),
                 fallback: rail_geometry.fallback_tier(),
                 out_of_service: rail_geometry.out_of_service_tier(),
+                light_rail: rail_geometry.light_rail_tier(),
             },
         )?;
 

@@ -68,8 +68,8 @@ pub(super) fn merge_edge_geometry_record(
     existing: &mut EdgeGeometryRecord,
     incoming: &EdgeGeometryRecord,
 ) {
-    let existing_rank = edge_geometry_source_rank(&existing.source);
-    let incoming_rank = edge_geometry_source_rank(&incoming.source);
+    let existing_rank = edge_geometry_merge_rank(existing);
+    let incoming_rank = edge_geometry_merge_rank(incoming);
     let incoming_is_better = incoming_rank < existing_rank
         || (incoming_rank == existing_rank && incoming.points.len() > existing.points.len());
 
@@ -79,6 +79,16 @@ pub(super) fn merge_edge_geometry_record(
     }
 
     merge_string_vec(&mut existing.provenance, &incoming.provenance);
+}
+
+/// Merge rank of a geometry: its source rank, except that a drawn geometry
+/// whose polyline is degenerate ranks with straight lines, so it never wins
+/// over a real railway path or shape from another feed because of its label.
+pub(super) fn edge_geometry_merge_rank(geometry: &EdgeGeometryRecord) -> u8 {
+    if edge_geometry_is_degenerate_drawn(geometry) {
+        return edge_geometry_source_rank(&EdgeGeometrySource::StraightLineFallback);
+    }
+    edge_geometry_source_rank(&geometry.source)
 }
 
 pub(super) fn edge_geometry_source_rank(source: &EdgeGeometrySource) -> u8 {

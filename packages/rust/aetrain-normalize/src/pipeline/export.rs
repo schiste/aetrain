@@ -341,6 +341,10 @@ pub(super) fn export_pipeline_target(
         &quality_report.impossible_edge_speed_routes,
     )?;
     write_json(
+        &quality_dir.join("degenerate-route-geometries.json"),
+        &quality_report.degenerate_route_geometries,
+    )?;
+    write_json(
         &quality_dir.join("country-geometry-authorities.json"),
         &quality_report.country_geometry_authorities,
     )?;

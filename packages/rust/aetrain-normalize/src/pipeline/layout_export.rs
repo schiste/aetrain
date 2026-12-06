@@ -734,7 +734,7 @@ fn split_cell(
 
 // --- Tiled export -------------------------------------------------------------
 
-fn source_name(source: &EdgeGeometrySource) -> &'static str {
+pub(super) fn edge_geometry_source_name(source: &EdgeGeometrySource) -> &'static str {
     match source {
         EdgeGeometrySource::GtfsShapeSegment => "gtfs_shape_segment",
         EdgeGeometrySource::InfrastructureGraphFallback => "infrastructure_graph_fallback",
@@ -856,7 +856,7 @@ pub(super) fn export_tiled_edge_geometries(
         .map(|geometry| TileGeometry {
             from_city_id: geometry.from_city_id.as_str().to_string(),
             to_city_id: geometry.to_city_id.as_str().to_string(),
-            source: source_name(&geometry.source),
+            source: edge_geometry_source_name(&geometry.source),
             points: geometry.points.clone(),
         })
         .collect();

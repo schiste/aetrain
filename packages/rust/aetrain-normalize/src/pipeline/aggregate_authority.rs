@@ -81,7 +81,7 @@ pub(super) fn apply_aggregate_rail_geometry_authority(
         else {
             continue;
         };
-        if points.len() < 2 {
+        if points.len() < 2 || crate::geo::polyline_is_degenerate(&points) {
             continue;
         }
         let points_e5 = points

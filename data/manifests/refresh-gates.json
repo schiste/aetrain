@@ -9,6 +9,10 @@
       "reason": "OeBB has not published GTFS_Fahrplan_2027 yet (404 on 2026-12-06); the 2026 file ends 2026-12-12. The resolver picks 2027 up automatically on the first refresh after publication. Remove this entry then; it lapses on its own after 2026-12-31."
     }
   ],
+  "required_gates": [
+    "degenerate_route_geometry_count_zero",
+    "domestic_straight_line_fallback_count_zero"
+  ],
   "advisory_gates": [],
   "gate_ceilings": {
     "residual_station_like_city_count": { "max": 150 },
