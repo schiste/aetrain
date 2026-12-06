@@ -1506,7 +1506,12 @@ fn build_city_edges(
             edge_map
                 .entry(key)
                 .and_modify(|edge| {
-                    if duration_min < edge.duration_min {
+                    if hop_should_represent_edge(
+                        duration_min,
+                        &geometry_source,
+                        edge.duration_min,
+                        &edge.geometry_source,
+                    ) {
                         edge.duration_min = duration_min;
                         edge.provenance = provenance.clone();
                         edge.source_confidence = confidence;
@@ -1563,6 +1568,30 @@ fn build_city_edges(
     }
 
     Ok((edges, EdgeGeometryArtifact { geometries }))
+}
+
+/// Whether a newly observed hop replaces the hop currently representing a
+/// city-pair edge (its duration and geometry travel together).
+///
+/// A hop that can be drawn on real track beats one that can only be drawn as
+/// a straight line, whatever their durations: a straight line means no
+/// railway path fits the hop's timing (a one-minute hop between two stations
+/// 14 km apart along the track, as Renfe publishes for one León-Gijón trip
+/// over the Pajares ramp), so its timing is not the edge's. Among hops of the
+/// same kind the fastest wins, as before.
+fn hop_should_represent_edge(
+    incoming_duration_min: u32,
+    incoming_geometry: &EdgeGeometrySource,
+    current_duration_min: u32,
+    current_geometry: &EdgeGeometrySource,
+) -> bool {
+    let incoming_on_track = *incoming_geometry != EdgeGeometrySource::StraightLineFallback;
+    let current_on_track = *current_geometry != EdgeGeometrySource::StraightLineFallback;
+    match (incoming_on_track, current_on_track) {
+        (true, false) => true,
+        (false, true) => false,
+        _ => incoming_duration_min < current_duration_min,
+    }
 }
 
 /// One rail network plus its per-station snap candidates and a route cache
@@ -4623,6 +4652,22 @@ mod tests {
         );
         assert_eq!(source, EdgeGeometrySource::GtfsShapeSegment);
         assert!(provenance.is_empty());
+    }
+
+    #[test]
+    fn edge_keeps_the_fastest_hop_that_can_be_drawn_on_track() {
+        let track = EdgeGeometrySource::InfrastructureGraphFallback;
+        let shape = EdgeGeometrySource::GtfsShapeSegment;
+        let straight = EdgeGeometrySource::StraightLineFallback;
+        // A faster hop whose timing fits no railway path does not replace a
+        // hop drawn on track...
+        assert!(!hop_should_represent_edge(1, &straight, 14, &track));
+        // ...but a hop on track replaces a straight-line hop even if slower.
+        assert!(hop_should_represent_edge(14, &track, 1, &straight));
+        // Same kind: the fastest wins.
+        assert!(hop_should_represent_edge(12, &shape, 14, &track));
+        assert!(!hop_should_represent_edge(15, &track, 14, &track));
+        assert!(hop_should_represent_edge(3, &straight, 5, &straight));
     }
 
     #[test]
