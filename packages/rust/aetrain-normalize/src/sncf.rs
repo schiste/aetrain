@@ -1901,11 +1901,42 @@ fn is_foreign_domestic_feed_leakage(
         && !from_country_code.eq_ignore_ascii_case(source_country_code)
 }
 
+/// Segment of a trip's GTFS shape between two of its stops.
+///
+/// Some feeds attach the shape of the opposite direction to a trip (Renfe
+/// Cercanías publishes the Cádiz tram-train `31_T1` and Asturias `20_C2`
+/// shapes reversed with respect to their trips). The track is the same in
+/// both directions, so when the stops only appear in order along the reversed
+/// shape, the reversed segment is used. When both directions match, the one
+/// whose stops lie closer to the shape wins.
 fn extract_shape_segment(
     shape_points: &[GeoPoint],
     from_location: GeoPoint,
     to_location: GeoPoint,
 ) -> Option<Vec<GeoPoint>> {
+    let forward = extract_directed_shape_segment(shape_points, from_location, to_location);
+    let reversed_shape = shape_points.iter().rev().copied().collect::<Vec<_>>();
+    let reversed = extract_directed_shape_segment(&reversed_shape, from_location, to_location);
+    match (forward, reversed) {
+        (Some((forward, forward_snap)), Some((reversed, reversed_snap))) => {
+            Some(if reversed_snap < forward_snap {
+                reversed
+            } else {
+                forward
+            })
+        }
+        (Some((points, _)), None) | (None, Some((points, _))) => Some(points),
+        (None, None) => None,
+    }
+}
+
+/// Shape segment from the stop nearest to `from_location` onwards, plus the
+/// summed stop-to-shape snap distance of both stops.
+fn extract_directed_shape_segment(
+    shape_points: &[GeoPoint],
+    from_location: GeoPoint,
+    to_location: GeoPoint,
+) -> Option<(Vec<GeoPoint>, f64)> {
     if shape_points.len() < 2 {
         return None;
     }
@@ -1920,6 +1951,7 @@ fn extract_shape_segment(
         return None;
     }
 
+    let snap_distance = start_distance + end_distance;
     let mut points = shape_points[start_index..=end_index].to_vec();
     if haversine_meters(points[0], from_location) > SHAPE_ENDPOINT_SNAP_DISTANCE_METERS {
         points.insert(0, from_location);
@@ -1934,7 +1966,7 @@ fn extract_shape_segment(
         points[last_index] = to_location;
     }
 
-    Some(points)
+    Some((points, snap_distance))
 }
 
 fn nearest_shape_point_index(
@@ -4591,6 +4623,45 @@ mod tests {
         );
         assert_eq!(source, EdgeGeometrySource::GtfsShapeSegment);
         assert!(provenance.is_empty());
+    }
+
+    #[test]
+    fn edge_geometry_uses_a_shape_published_in_the_opposite_direction() {
+        let fixture = tier_fixture();
+        // The feed attached the reverse-direction shape to the trip: the
+        // stops appear from `to` to `from` along it (Renfe Cádiz tram-train).
+        let reversed_shape = vec![
+            crate::test_util::point(46.0, 7.21),
+            crate::test_util::point(46.005, 7.1),
+            crate::test_util::point(46.0, 6.99),
+        ];
+        let (points, source, _) = run_tiers(&fixture, Some(&reversed_shape), None, None);
+        assert_eq!(source, EdgeGeometrySource::GtfsShapeSegment);
+        assert_eq!(points.first(), Some(&fixture.from));
+        assert_eq!(points.last(), Some(&fixture.to));
+        assert!(
+            points
+                .iter()
+                .any(|point| (point.lat() - 46.005).abs() < 1e-9),
+            "the shape's interior point must be kept: {points:?}"
+        );
+    }
+
+    #[test]
+    fn shape_segment_prefers_the_direction_whose_stops_lie_on_the_shape() {
+        let from = crate::test_util::point(46.0, 7.0);
+        let to = crate::test_util::point(46.0, 7.004);
+        // Correctly directed shape: from, then to.
+        let shape = vec![
+            crate::test_util::point(46.0, 6.999),
+            crate::test_util::point(46.0, 7.0),
+            crate::test_util::point(46.0002, 7.002),
+            crate::test_util::point(46.0, 7.004),
+            crate::test_util::point(46.0, 7.006),
+        ];
+        let points = extract_shape_segment(&shape, from, to).expect("segment");
+        assert_eq!(points.len(), 3);
+        assert!((points[1].lat() - 46.0002).abs() < 1e-9);
     }
 
     #[test]
