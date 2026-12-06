@@ -509,7 +509,11 @@ pub(crate) fn build_sncf_dataset_with_rail_geometry_tiers(
         .map(|city| (city.city_id.clone(), city.country_code.clone()))
         .collect::<HashMap<_, _>>();
 
-    let (edges, edge_geometries) = build_city_edges(
+    let CityEdgesOutput {
+        edges,
+        edge_geometries,
+        road_replacement_hops,
+    } = build_city_edges(
         BuildCityEdgesInputs {
             gtfs_path,
             gtfs_source_id,
@@ -523,6 +527,7 @@ pub(crate) fn build_sncf_dataset_with_rail_geometry_tiers(
             station_key_to_city: &station_key_to_city,
             city_country_by_id: &city_country_by_id,
             station_key_confidence: &station_key_confidence,
+            unroutable_hops_are_road_replacement: false,
         },
         &mut issues,
     )?;
@@ -533,6 +538,7 @@ pub(crate) fn build_sncf_dataset_with_rail_geometry_tiers(
         &all_gtfs_stations,
         &station_mappings,
         &station_key_to_city,
+        &road_replacement_hops,
     )?;
     let duplicates =
         detect_duplicate_cities(&cities, generated_at, DEFAULT_DUPLICATE_DISTANCE_METERS);
@@ -609,6 +615,7 @@ pub fn build_gtfs_basic_dataset(
             generated_at,
             source_snapshots,
             overrides,
+            unroutable_hops_are_road_replacement: false,
         },
         None,
         None,
@@ -625,6 +632,8 @@ pub struct GtfsBasicBuildInputs<'a> {
     pub generated_at: &'a str,
     pub source_snapshots: Vec<SourceSnapshot>,
     pub overrides: &'a ManualOverrideRegistry,
+    /// See `SourceDefinition::unroutable_hops_are_road_replacement`.
+    pub unroutable_hops_are_road_replacement: bool,
 }
 
 pub fn build_gtfs_basic_dataset_with_rail_geometry(
@@ -681,6 +690,7 @@ pub(crate) fn build_gtfs_basic_dataset_with_rail_geometry_tiers(
         generated_at,
         source_snapshots,
         overrides,
+        unroutable_hops_are_road_replacement,
     } = inputs;
     let (gtfs_stations, stop_to_station_key, gtfs_stop_drops) = load_gtfs_stations(gtfs_path)?;
     let all_gtfs_stations = gtfs_stations.clone();
@@ -717,7 +727,11 @@ pub(crate) fn build_gtfs_basic_dataset_with_rail_geometry_tiers(
         .iter()
         .map(|city| (city.city_id.clone(), city.country_code.clone()))
         .collect::<HashMap<_, _>>();
-    let (edges, edge_geometries) = build_city_edges(
+    let CityEdgesOutput {
+        edges,
+        edge_geometries,
+        road_replacement_hops,
+    } = build_city_edges(
         BuildCityEdgesInputs {
             gtfs_path,
             gtfs_source_id,
@@ -731,6 +745,7 @@ pub(crate) fn build_gtfs_basic_dataset_with_rail_geometry_tiers(
             station_key_to_city: &station_key_to_city,
             city_country_by_id: &city_country_by_id,
             station_key_confidence: &station_key_confidence,
+            unroutable_hops_are_road_replacement,
         },
         &mut issues,
     )?;
@@ -741,6 +756,7 @@ pub(crate) fn build_gtfs_basic_dataset_with_rail_geometry_tiers(
         &all_gtfs_stations,
         &station_mappings,
         &station_key_to_city,
+        &road_replacement_hops,
     )?;
     assign_station_operators(&mut stations, &services.patterns);
     let duplicates =
@@ -1340,12 +1356,24 @@ struct BuildCityEdgesInputs<'a> {
     station_key_to_city: &'a HashMap<String, CityId>,
     city_country_by_id: &'a HashMap<CityId, String>,
     station_key_confidence: &'a HashMap<String, u8>,
+    /// See `SourceDefinition::unroutable_hops_are_road_replacement`.
+    unroutable_hops_are_road_replacement: bool,
+}
+
+/// Station-key pair `(from, to)` of a hop.
+type StationHop = (String, String);
+
+struct CityEdgesOutput {
+    edges: Vec<TravelEdge>,
+    edge_geometries: EdgeGeometryArtifact,
+    /// Hops recognised as rail-replacement road services (never rail edges).
+    road_replacement_hops: BTreeSet<StationHop>,
 }
 
 fn build_city_edges(
     inputs: BuildCityEdgesInputs<'_>,
     issues: &mut Vec<NormalizationIssue>,
-) -> Result<(Vec<TravelEdge>, EdgeGeometryArtifact)> {
+) -> Result<CityEdgesOutput> {
     let BuildCityEdgesInputs {
         gtfs_path,
         gtfs_source_id,
@@ -1359,6 +1387,7 @@ fn build_city_edges(
         station_key_to_city,
         city_country_by_id,
         station_key_confidence,
+        unroutable_hops_are_road_replacement,
     } = inputs;
     let file =
         File::open(gtfs_path).with_context(|| format!("failed to open {}", gtfs_path.display()))?;
@@ -1377,6 +1406,7 @@ fn build_city_edges(
     let mut fallback_router =
         fallback_rail_geometry.map(|tier| RailGeometryRouter::new(tier, station_locations));
     let mut missing_stop_mappings = 0usize;
+    let mut road_replacement_hops = BTreeSet::<StationHop>::new();
 
     for row in reader.deserialize::<GtfsStopTimeRow>() {
         let row = row.context("failed to parse GTFS stop time")?;
@@ -1499,6 +1529,30 @@ fn build_city_edges(
                 duration_min,
                 &mut ctx,
             );
+            if unroutable_hops_are_road_replacement
+                && geometry_source == EdgeGeometrySource::StraightLineFallback
+                && hop_has_no_railway_in_any_tier(
+                    previous.location,
+                    location,
+                    &previous.station_key,
+                    station_key,
+                    &mut ctx,
+                )
+            {
+                let hop = (previous.station_key.clone(), station_key.clone());
+                if road_replacement_hops.insert(hop) {
+                    issues.push(NormalizationIssue {
+                        severity: IssueSeverity::Info,
+                        source_id: gtfs_source_id.to_string(),
+                        entity_ref: format!("{}->{}", previous.city_id, city_id),
+                        message: format!(
+                            "rail-replacement road hop {} -> {} on route {}: no operating railway connects the stations; kept as a replacement bus, not a rail edge",
+                            previous.station_key, station_key, trip_descriptor.route_id
+                        ),
+                    });
+                }
+                continue;
+            }
 
             let key = (previous.city_id.clone(), city_id.clone());
             let mut provenance = vec![format!("{gtfs_source_id}:{}", trip_descriptor.route_id)];
@@ -1567,7 +1621,42 @@ fn build_city_edges(
         });
     }
 
-    Ok((edges, EdgeGeometryArtifact { geometries }))
+    Ok(CityEdgesOutput {
+        edges,
+        edge_geometries: EdgeGeometryArtifact { geometries },
+        road_replacement_hops,
+    })
+}
+
+/// True when no rail geometry tier knows a railway path between the two
+/// stations: neither the primary authority nor the fallback networks have a
+/// path within the plausible length for the station distance, and the trip's
+/// own shape has no segment between them.
+/// Without any rail network there is no evidence either way, so false.
+fn hop_has_no_railway_in_any_tier(
+    from_location: GeoPoint,
+    to_location: GeoPoint,
+    from_station_key: &str,
+    to_station_key: &str,
+    ctx: &mut EdgeGeometryContext<'_, '_>,
+) -> bool {
+    if ctx.primary.is_none() && ctx.fallback.is_none() {
+        return false;
+    }
+    if ctx
+        .shape_points
+        .is_some_and(|shape| extract_shape_segment(shape, from_location, to_location).is_some())
+    {
+        return false;
+    }
+    [ctx.primary.as_deref_mut(), ctx.fallback.as_deref_mut()]
+        .into_iter()
+        .flatten()
+        .all(|router| {
+            router
+                .route(from_location, to_location, from_station_key, to_station_key)
+                .is_none()
+        })
 }
 
 /// Whether a newly observed hop replaces the hop currently representing a
@@ -2228,6 +2317,7 @@ fn build_gtfs_service_patterns(
     gtfs_stations: &[GtfsStationArea],
     station_mappings: &StationMappingReport,
     station_key_to_city: &HashMap<String, CityId>,
+    road_replacement_hops: &BTreeSet<StationHop>,
 ) -> Result<ServicePatternArtifact> {
     let route_types = load_route_types_from_gtfs(gtfs_path)?;
     let trip_descriptors = load_service_trip_descriptors_from_gtfs(gtfs_path, &route_types)?;
@@ -2294,7 +2384,7 @@ fn build_gtfs_service_patterns(
         let Some(descriptor) = trip_descriptors.get(&trip_id) else {
             continue;
         };
-        let Some(mode) = service_pattern_mode_for_trip(
+        let Some(trip_mode) = service_pattern_mode_for_trip(
             gtfs_source_id,
             &descriptor.route_id,
             descriptor.route_type,
@@ -2305,38 +2395,42 @@ fn build_gtfs_service_patterns(
         ) else {
             continue;
         };
-        let key = service_pattern_key(gtfs_source_id, &descriptor.route_id, &mode, &stops);
-        let accumulator =
-            pattern_accumulators
-                .entry(key)
-                .or_insert_with(|| ServicePatternAccumulator {
-                    source_id: gtfs_source_id.to_string(),
-                    route_id: descriptor.route_id.clone(),
-                    route_type: descriptor.route_type,
-                    mode: mode.clone(),
-                    stops: stops.clone(),
-                    trip_ids: BTreeSet::new(),
-                    service_ids: BTreeSet::new(),
-                    headsigns: BTreeSet::new(),
-                    route_meta: route_meta.get(&descriptor.route_id).cloned(),
-                    weekday_departure_minutes: Vec::new(),
-                });
-        if let Some(service_id) = descriptor.service_id.as_deref()
-            && service_calendars.active_service_ids.contains(service_id)
-            && let Some(first_departure) = stops
-                .first()
-                .and_then(|stop| stop.departure_seconds.or(stop.arrival_seconds))
+        for (mode, stops) in
+            split_trip_at_road_replacement_hops(trip_mode, stops, road_replacement_hops)
         {
-            accumulator
-                .weekday_departure_minutes
-                .push((first_departure / 60).min(u32::from(u16::MAX)) as u16);
-        }
-        accumulator.trip_ids.insert(trip_id);
-        if let Some(service_id) = non_empty(descriptor.service_id.as_deref()) {
-            accumulator.service_ids.insert(service_id);
-        }
-        if let Some(headsign) = non_empty(descriptor.trip_headsign.as_deref()) {
-            accumulator.headsigns.insert(headsign);
+            let key = service_pattern_key(gtfs_source_id, &descriptor.route_id, &mode, &stops);
+            let accumulator =
+                pattern_accumulators
+                    .entry(key)
+                    .or_insert_with(|| ServicePatternAccumulator {
+                        source_id: gtfs_source_id.to_string(),
+                        route_id: descriptor.route_id.clone(),
+                        route_type: descriptor.route_type,
+                        mode: mode.clone(),
+                        stops: stops.clone(),
+                        trip_ids: BTreeSet::new(),
+                        service_ids: BTreeSet::new(),
+                        headsigns: BTreeSet::new(),
+                        route_meta: route_meta.get(&descriptor.route_id).cloned(),
+                        weekday_departure_minutes: Vec::new(),
+                    });
+            if let Some(service_id) = descriptor.service_id.as_deref()
+                && service_calendars.active_service_ids.contains(service_id)
+                && let Some(first_departure) = stops
+                    .first()
+                    .and_then(|stop| stop.departure_seconds.or(stop.arrival_seconds))
+            {
+                accumulator
+                    .weekday_departure_minutes
+                    .push((first_departure / 60).min(u32::from(u16::MAX)) as u16);
+            }
+            accumulator.trip_ids.insert(trip_id.clone());
+            if let Some(service_id) = non_empty(descriptor.service_id.as_deref()) {
+                accumulator.service_ids.insert(service_id);
+            }
+            if let Some(headsign) = non_empty(descriptor.trip_headsign.as_deref()) {
+                accumulator.headsigns.insert(headsign);
+            }
         }
     }
 
@@ -2676,6 +2770,47 @@ fn service_pattern_mode_for_trip(
         route_short_name: route_short_name.map(str::to_string),
     };
     is_supported_rail_route(&route, gtfs_source_id).then_some(ServicePatternMode::Rail)
+}
+
+/// Splits a rail trip at its rail-replacement road hops: the rail sections
+/// stay rail patterns and each run of consecutive road hops becomes a
+/// replacement-bus pattern, so the service record matches the rail graph
+/// (which never gets an edge for a road hop). Every section keeps both stops
+/// of its hops, so consecutive sections share their boundary station. Trips
+/// without road hops, and non-rail trips, are returned unchanged.
+fn split_trip_at_road_replacement_hops(
+    mode: ServicePatternMode,
+    stops: Vec<RawServiceStop>,
+    road_replacement_hops: &BTreeSet<StationHop>,
+) -> Vec<(ServicePatternMode, Vec<RawServiceStop>)> {
+    let is_road_hop = |left: &RawServiceStop, right: &RawServiceStop| {
+        road_replacement_hops.contains(&(left.station_key.clone(), right.station_key.clone()))
+    };
+    if mode != ServicePatternMode::Rail
+        || road_replacement_hops.is_empty()
+        || !stops.windows(2).any(|pair| is_road_hop(&pair[0], &pair[1]))
+    {
+        return vec![(mode, stops)];
+    }
+
+    let mut sections = Vec::<(ServicePatternMode, Vec<RawServiceStop>)>::new();
+    for (index, stop) in stops.iter().enumerate() {
+        let Some(previous) = index.checked_sub(1).map(|previous| &stops[previous]) else {
+            continue;
+        };
+        let hop_mode = if is_road_hop(previous, stop) {
+            ServicePatternMode::ReplacementBus
+        } else {
+            ServicePatternMode::Rail
+        };
+        match sections.last_mut() {
+            Some((section_mode, section)) if *section_mode == hop_mode => {
+                section.push(stop.clone());
+            }
+            _ => sections.push((hop_mode, vec![previous.clone(), stop.clone()])),
+        }
+    }
+    sections
 }
 
 fn service_pattern_key(
@@ -4652,6 +4787,133 @@ mod tests {
         );
         assert_eq!(source, EdgeGeometrySource::GtfsShapeSegment);
         assert!(provenance.is_empty());
+    }
+
+    fn raw_stop(station_key: &str, sequence: u32) -> RawServiceStop {
+        RawServiceStop {
+            stop_sequence: sequence,
+            source_stop_id: station_key.to_string(),
+            station_key: station_key.to_string(),
+            station_id: None,
+            city_id: None,
+            display_name: station_key.to_string(),
+            location: crate::test_util::point(38.0, -1.0),
+            arrival_seconds: Some(sequence * 600),
+            departure_seconds: Some(sequence * 600),
+        }
+    }
+
+    #[test]
+    fn trips_are_split_at_rail_replacement_road_hops() {
+        // Albacete -> Archena by train, Archena -> Murcia by replacement bus,
+        // Murcia -> Cartagena by train (Renfe 11092).
+        let stops = [
+            "albacete",
+            "cieza",
+            "archena",
+            "murcia",
+            "balsicas",
+            "cartagena",
+        ]
+        .iter()
+        .enumerate()
+        .map(|(index, key)| raw_stop(key, index as u32 + 1))
+        .collect::<Vec<_>>();
+        let road_hops = BTreeSet::from([("archena".to_string(), "murcia".to_string())]);
+        let sections = split_trip_at_road_replacement_hops(
+            ServicePatternMode::Rail,
+            stops.clone(),
+            &road_hops,
+        );
+        let summary = sections
+            .iter()
+            .map(|(mode, stops)| {
+                (
+                    mode.clone(),
+                    stops
+                        .iter()
+                        .map(|stop| stop.station_key.as_str())
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            summary,
+            vec![
+                (
+                    ServicePatternMode::Rail,
+                    vec!["albacete", "cieza", "archena"]
+                ),
+                (
+                    ServicePatternMode::ReplacementBus,
+                    vec!["archena", "murcia"]
+                ),
+                (
+                    ServicePatternMode::Rail,
+                    vec!["murcia", "balsicas", "cartagena"]
+                ),
+            ]
+        );
+
+        // A trip that starts with a road hop and has no other road hop.
+        let road_hops = BTreeSet::from([("albacete".to_string(), "cieza".to_string())]);
+        let sections = split_trip_at_road_replacement_hops(
+            ServicePatternMode::Rail,
+            stops.clone(),
+            &road_hops,
+        );
+        assert_eq!(sections.len(), 2);
+        assert_eq!(sections[0].0, ServicePatternMode::ReplacementBus);
+        assert_eq!(sections[1].1.len(), 5);
+
+        // Without road hops (or for bus trips) nothing changes.
+        let sections =
+            split_trip_at_road_replacement_hops(ServicePatternMode::Rail, stops, &BTreeSet::new());
+        assert_eq!(sections.len(), 1);
+        assert_eq!(sections[0].1.len(), 6);
+    }
+
+    #[test]
+    fn hop_without_any_railway_is_recognised_only_when_no_tier_routes_it() {
+        let fixture = tier_fixture();
+        // Track that stops 5 km short of the second station's railway: the
+        // two stations are on separate, unconnected lines (closed section).
+        let disconnected =
+            test_rail_network(&[&[(6.95, 46.0), (7.05, 46.0)], &[(7.15, 46.0), (7.25, 46.0)]]);
+        let connected = test_rail_network(&[&[(7.0, 46.0), (7.1, 46.0), (7.2, 46.0)]]);
+        let unroutable = |primary: &RailGeometryNetwork, shape: Option<&Vec<GeoPoint>>| {
+            let mut router = RailGeometryRouter::new(
+                RailGeometryTier {
+                    network: primary,
+                    source_id: Some("primary-src"),
+                },
+                &fixture.stations,
+            );
+            let mut ctx = EdgeGeometryContext {
+                shape_points: shape,
+                primary: Some(&mut router),
+                fallback: None,
+            };
+            hop_has_no_railway_in_any_tier(fixture.from, fixture.to, "a", "b", &mut ctx)
+        };
+        assert!(unroutable(&disconnected, None));
+        assert!(!unroutable(&connected, None));
+        // The feed's own shape is evidence of track.
+        let shape = vec![fixture.from, crate::test_util::point(46.0, 7.1), fixture.to];
+        assert!(!unroutable(&disconnected, Some(&shape)));
+        // Without any rail network there is no evidence either way.
+        let mut ctx = EdgeGeometryContext {
+            shape_points: None,
+            primary: None,
+            fallback: None,
+        };
+        assert!(!hop_has_no_railway_in_any_tier(
+            fixture.from,
+            fixture.to,
+            "a",
+            "b",
+            &mut ctx
+        ));
     }
 
     #[test]

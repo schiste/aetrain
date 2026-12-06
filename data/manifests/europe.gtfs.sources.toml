@@ -2647,6 +2647,16 @@ file_name = "es-renfe-mainline-gtfs.zip"
 active = true
 role = "schedule"
 include_service_classes = ["intercity", "regional"]
+# Renfe publishes its rail-replacement buses as ordinary route_type 2 trips,
+# often inside the same trip as the train leg (no name, headsign or agency
+# tells them apart). Verified 2026-12-06 against OpenStreetMap: every hop of
+# this feed without an operating railway runs where the line is closed for
+# works (railway=construction/disused): Murcia-Lorca-Aguilas (AV works),
+# Archena-Murcia (Murcia access works), Almeria-Huercal Viator (AV works),
+# Alcoi-Ontinyent (Xativa-Alcoi works: track missing south of Ontinyent,
+# construction:railway at the station), FEVE Leon-La Asuncion (Leon urban
+# section closed, tram track disused).
+unroutable_hops_are_road_replacement = true
 notes = "Official Renfe GTFS feed for AVE, long-distance, and medium-distance services."
 
 [[source]]

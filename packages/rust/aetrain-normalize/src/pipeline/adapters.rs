@@ -346,6 +346,9 @@ impl PipelineAdapter for GtfsBasicAdapter {
                 generated_at: request.generated_at,
                 source_snapshots: request.source_snapshots.clone(),
                 overrides: request.overrides,
+                unroutable_hops_are_road_replacement: gtfs
+                    .definition
+                    .unroutable_hops_are_road_replacement,
             },
             rail_geometry.primary_tier(),
             rail_geometry.fallback_tier(),

@@ -128,6 +128,15 @@ pub struct SourceDefinition {
     /// Maximum age of a cached copy of a `probe = false` source, in hours.
     #[serde(default)]
     pub refresh_after_hours: Option<u64>,
+    /// For timetable feeds that publish rail-replacement road services as
+    /// ordinary rail trips (no bus route_type, no distinguishing name): a hop
+    /// whose two stations are connected by no operating railway in any of
+    /// the target's rail geometry tiers (primary authority, the feed's own
+    /// shape, fallback networks) is such a road service. It is kept in the
+    /// service patterns as a replacement bus and never becomes a rail edge.
+    /// Only set this for feeds where that practice has been verified.
+    #[serde(default)]
+    pub unroutable_hops_are_road_replacement: bool,
 }
 
 /// Converts a downloaded non-GTFS payload into a GTFS archive that the normal
@@ -760,6 +769,7 @@ active = true
             converter: None,
             probe: true,
             refresh_after_hours: None,
+            unroutable_hops_are_road_replacement: false,
         };
 
         assert!(source.is_stage_one_compatible());
@@ -795,6 +805,7 @@ active = true
             converter: None,
             probe: true,
             refresh_after_hours: None,
+            unroutable_hops_are_road_replacement: false,
         };
 
         assert_eq!(source.resolved_file_name(), "from-manifest.zip");
@@ -831,6 +842,7 @@ active = true
             converter: None,
             probe: true,
             refresh_after_hours: None,
+            unroutable_hops_are_road_replacement: false,
         };
 
         assert!(source.is_stage_one_compatible());
@@ -866,6 +878,7 @@ active = true
             converter: None,
             probe: true,
             refresh_after_hours: None,
+            unroutable_hops_are_road_replacement: false,
         };
 
         assert_eq!(
@@ -1034,5 +1047,22 @@ active = true
         let path = dir.join("europe.gtfs.sources.toml");
         let manifest = SourceManifest::load(&path).expect("shipped manifest loads");
         assert!(manifest.sources.iter().any(|source| source.auth.is_some()));
+    }
+
+    #[test]
+    fn road_replacement_detection_is_opt_in_per_feed() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../data/manifests");
+        let manifest = SourceManifest::load(&dir.join("europe.gtfs.sources.toml"))
+            .expect("shipped manifest loads");
+        let opted_in = manifest
+            .sources
+            .iter()
+            .filter(|source| source.unroutable_hops_are_road_replacement)
+            .map(|source| source.id.as_str())
+            .collect::<Vec<_>>();
+        // Only feeds verified to publish replacement buses as rail trips.
+        // SBB marks them with route_type 714/715; Renfe Cercanias' tram-train
+        // is real rail and must keep its edges.
+        assert_eq!(opted_in, vec!["es-renfe-mainline-gtfs"]);
     }
 }
