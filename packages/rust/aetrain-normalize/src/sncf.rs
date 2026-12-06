@@ -255,6 +255,257 @@ struct StopVisit {
     location: GeoPoint,
 }
 
+/// The last stop of a trip seen so far in `stop_times.txt`, plus a pending
+/// run of hops with impossible times.
+struct TripCursor {
+    last: StopVisit,
+    impossible_run: Option<ImpossibleRun>,
+}
+
+/// How many stops after the anchor an impossible run may span before it is
+/// abandoned.
+const MAX_INTERPOLATED_RUN_STOPS: usize = 4;
+
+/// Stops reached from `anchor` with impossible stop times (Entur's SJ night
+/// train: Örnsköldsvik 01:02, Nordmaling 01:03, Umeå Östra 01:04, Umeå C
+/// 02:08). The train does call there, the times are wrong: when a later stop
+/// makes the whole span from the anchor plausible, the span time is spread
+/// over its hops by distance, like GTFS stop time interpolation.
+struct ImpossibleRun {
+    anchor: StopVisit,
+    stops: Vec<StopVisit>,
+}
+
+impl ImpossibleRun {
+    /// Interpolated minutes per hop of anchor -> stops -> `end`, when the
+    /// span ending at `end` is plausible.
+    fn interpolate_to(&self, end: &StopVisit, end_arrival_seconds: u32) -> Option<Vec<u32>> {
+        let span_seconds = end_arrival_seconds.checked_sub(self.anchor.departure_seconds)?;
+        let span_minutes = gtfs_hop_duration_min(span_seconds);
+        let path = std::iter::once(&self.anchor)
+            .chain(self.stops.iter())
+            .chain(std::iter::once(end))
+            .collect::<Vec<_>>();
+        let hop_meters = path
+            .windows(2)
+            .map(|hop| haversine_meters(hop[0].location, hop[1].location))
+            .collect::<Vec<_>>();
+        let span_meters = hop_meters.iter().sum::<f64>();
+        if span_meters < 1.0 || span_minutes < hop_meters.len() as u32 {
+            return None;
+        }
+        let implied_speed_kmh = (span_meters / 1_000.0) / (span_minutes as f64 / 60.0);
+        if implied_speed_kmh > 380.0 {
+            return None;
+        }
+        Some(
+            hop_meters
+                .iter()
+                .map(|meters| ((span_minutes as f64 * meters / span_meters).round() as u32).max(1))
+                .collect(),
+        )
+    }
+}
+
+/// Turns accepted stop hops, observed or interpolated, into city edges:
+/// leakage check, geometry, rail-replacement road hop detection and the
+/// choice of the hop that represents each city pair.
+struct HopRecorder<'a, 'r> {
+    gtfs_source_id: &'a str,
+    source_country_code: &'a str,
+    city_country_by_id: &'a HashMap<CityId, String>,
+    station_key_confidence: &'a HashMap<String, u8>,
+    shapes_by_id: &'a HashMap<String, Vec<GeoPoint>>,
+    primary_router: Option<RailGeometryRouter<'r>>,
+    fallback_router: Option<RailGeometryRouter<'r>>,
+    /// Never set for feeds whose unroutable hops are road replacements:
+    /// for them, no operating railway means no train.
+    out_of_service_router: Option<RailGeometryRouter<'r>>,
+    /// See `SourceDefinition::unroutable_hops_are_road_replacement`.
+    unroutable_hops_are_road_replacement: bool,
+    /// Hops recognised as rail-replacement road services (never rail edges).
+    road_replacement_hops: BTreeSet<StationHop>,
+    edge_map: BTreeMap<(CityId, CityId), EdgeAccumulator>,
+}
+
+impl HopRecorder<'_, '_> {
+    fn record_interpolated_run(
+        &mut self,
+        run: &ImpossibleRun,
+        end: &StopVisit,
+        hop_minutes: &[u32],
+        trip_descriptor: &TripDescriptor,
+        issues: &mut Vec<NormalizationIssue>,
+    ) {
+        let path = std::iter::once(&run.anchor)
+            .chain(run.stops.iter())
+            .chain(std::iter::once(end))
+            .collect::<Vec<_>>();
+        // Consecutive stops of one city (Umeå Östra, Umeå C) make no edge:
+        // the edge into the city ends at its first stop, like observed hops.
+        let mut from = path[0];
+        let mut minutes = 0u32;
+        for (to, hop_minutes) in path[1..].iter().zip(hop_minutes) {
+            minutes += hop_minutes;
+            if to.city_id == from.city_id {
+                from = to;
+                minutes = 0;
+                continue;
+            }
+            if direct_edge_speed_is_physically_impossible(from.location, to.location, minutes) {
+                return;
+            }
+            self.record(from, to, minutes, true, trip_descriptor, issues);
+            from = to;
+            minutes = 0;
+        }
+        issues.push(NormalizationIssue {
+            severity: IssueSeverity::Info,
+            source_id: self.gtfs_source_id.to_string(),
+            entity_ref: format!("{}->{}", run.anchor.city_id, end.city_id),
+            message: format!(
+                "interpolated impossible stop times {} -> {} from {} over {} hops",
+                run.anchor.city_id,
+                end.city_id,
+                self.gtfs_source_id,
+                hop_minutes.len()
+            ),
+        });
+    }
+
+    /// Records one hop. Its geometry is always built, even when the hop will
+    /// not represent the edge, because a hop no railway connects is a
+    /// rail-replacement road hop whatever its duration. The representing hop
+    /// is chosen by `hop_should_represent_edge`.
+    fn record(
+        &mut self,
+        from: &StopVisit,
+        to: &StopVisit,
+        duration_min: u32,
+        interpolated: bool,
+        trip_descriptor: &TripDescriptor,
+        issues: &mut Vec<NormalizationIssue>,
+    ) {
+        let previous_country_code = self
+            .city_country_by_id
+            .get(&from.city_id)
+            .map(String::as_str)
+            .unwrap_or(self.source_country_code);
+        let current_country_code = self
+            .city_country_by_id
+            .get(&to.city_id)
+            .map(String::as_str)
+            .unwrap_or(self.source_country_code);
+        if is_foreign_domestic_feed_leakage(
+            self.source_country_code,
+            previous_country_code,
+            current_country_code,
+        ) {
+            issues.push(NormalizationIssue {
+                severity: IssueSeverity::Warning,
+                source_id: self.gtfs_source_id.to_string(),
+                entity_ref: format!("{}->{}", from.city_id, to.city_id),
+                message: format!(
+                    "rejected foreign-domestic edge {} -> {} from {}: {} -> {} while source country is {}",
+                    from.city_id,
+                    to.city_id,
+                    self.gtfs_source_id,
+                    previous_country_code,
+                    current_country_code,
+                    self.source_country_code
+                ),
+            });
+            return;
+        }
+        let mut ctx = EdgeGeometryContext {
+            shape_points: trip_descriptor
+                .shape_id
+                .as_deref()
+                .and_then(|shape_id| self.shapes_by_id.get(shape_id)),
+            primary: self.primary_router.as_mut(),
+            fallback: self.fallback_router.as_mut(),
+            out_of_service: self.out_of_service_router.as_mut(),
+        };
+        let (geometry_points, geometry_source, geometry_provenance) = build_edge_geometry(
+            from.location,
+            to.location,
+            &from.station_key,
+            &to.station_key,
+            duration_min,
+            &mut ctx,
+        );
+        if self.unroutable_hops_are_road_replacement
+            && geometry_source == EdgeGeometrySource::StraightLineFallback
+            && hop_has_no_railway_in_any_tier(
+                from.location,
+                to.location,
+                &from.station_key,
+                &to.station_key,
+                &mut ctx,
+            )
+        {
+            let hop = (from.station_key.clone(), to.station_key.clone());
+            if self.road_replacement_hops.insert(hop) {
+                issues.push(NormalizationIssue {
+                    severity: IssueSeverity::Info,
+                    source_id: self.gtfs_source_id.to_string(),
+                    entity_ref: format!("{}->{}", from.city_id, to.city_id),
+                    message: format!(
+                        "rail-replacement road hop {} -> {} on route {}: no operating railway connects the stations; kept as a replacement bus, not a rail edge",
+                        from.station_key, to.station_key, trip_descriptor.route_id
+                    ),
+                });
+            }
+            return;
+        }
+
+        let key = (from.city_id.clone(), to.city_id.clone());
+        if let Some(existing) = self.edge_map.get(&key)
+            && !hop_should_represent_edge(
+                HopCandidate {
+                    duration_min,
+                    geometry_source: &geometry_source,
+                    interpolated,
+                },
+                HopCandidate {
+                    duration_min: existing.duration_min,
+                    geometry_source: &existing.geometry_source,
+                    interpolated: existing.interpolated,
+                },
+            )
+        {
+            return;
+        }
+        let confidence = self
+            .station_key_confidence
+            .get(&from.station_key)
+            .copied()
+            .unwrap_or(50)
+            .min(
+                self.station_key_confidence
+                    .get(&to.station_key)
+                    .copied()
+                    .unwrap_or(50),
+            );
+        let mut provenance = vec![format!(
+            "{}:{}",
+            self.gtfs_source_id, trip_descriptor.route_id
+        )];
+        provenance.extend(geometry_provenance);
+        self.edge_map.insert(
+            key,
+            EdgeAccumulator {
+                duration_min,
+                source_confidence: confidence,
+                provenance,
+                geometry_points,
+                geometry_source,
+                interpolated,
+            },
+        );
+    }
+}
+
 #[derive(Clone, Debug)]
 struct EdgeAccumulator {
     duration_min: u32,
@@ -262,6 +513,8 @@ struct EdgeAccumulator {
     provenance: Vec<String>,
     geometry_points: Vec<GeoPoint>,
     geometry_source: EdgeGeometrySource,
+    /// Duration spread over a span of impossible stop times, not observed.
+    interpolated: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -1416,17 +1669,25 @@ fn build_city_edges(
         .by_name(&stop_times_entry)
         .context("missing stop_times.txt in GTFS archive")?;
     let mut reader = ReaderBuilder::new().trim(Trim::All).from_reader(stop_times);
-    let mut edge_map = BTreeMap::<(CityId, CityId), EdgeAccumulator>::new();
-    let mut previous_by_trip = HashMap::<String, StopVisit>::new();
-    let mut primary_router =
-        primary_rail_geometry.map(|tier| RailGeometryRouter::new(tier, station_locations));
-    let mut fallback_router =
-        fallback_rail_geometry.map(|tier| RailGeometryRouter::new(tier, station_locations));
-    let mut out_of_service_router = out_of_service_rail_geometry
-        .filter(|_| !unroutable_hops_are_road_replacement)
-        .map(|tier| RailGeometryRouter::new(tier, station_locations));
+    let mut cursor_by_trip = HashMap::<String, TripCursor>::new();
+    let mut recorder = HopRecorder {
+        gtfs_source_id,
+        source_country_code,
+        city_country_by_id,
+        station_key_confidence,
+        shapes_by_id,
+        primary_router: primary_rail_geometry
+            .map(|tier| RailGeometryRouter::new(tier, station_locations)),
+        fallback_router: fallback_rail_geometry
+            .map(|tier| RailGeometryRouter::new(tier, station_locations)),
+        out_of_service_router: out_of_service_rail_geometry
+            .filter(|_| !unroutable_hops_are_road_replacement)
+            .map(|tier| RailGeometryRouter::new(tier, station_locations)),
+        unroutable_hops_are_road_replacement,
+        road_replacement_hops: BTreeSet::new(),
+        edge_map: BTreeMap::new(),
+    };
     let mut missing_stop_mappings = 0usize;
-    let mut road_replacement_hops = BTreeSet::<StationHop>::new();
 
     for row in reader.deserialize::<GtfsStopTimeRow>() {
         let row = row.context("failed to parse GTFS stop time")?;
@@ -1455,154 +1716,91 @@ fn build_city_edges(
             None => continue,
         };
 
-        if let Some(previous) = previous_by_trip.insert(
-            row.trip_id.clone(),
-            StopVisit {
-                station_key: station_key.clone(),
-                city_id: city_id.clone(),
-                departure_seconds,
-                stop_sequence: row.stop_sequence,
-                location,
-            },
-        ) {
-            if row.stop_sequence <= previous.stop_sequence || previous.city_id == *city_id {
-                continue;
-            }
-
-            if arrival_seconds < previous.departure_seconds {
-                continue;
-            }
-            // Timetables are published to the minute, so two close stops can
-            // share the same time (SBB, DELFI). Such a hop is under a minute,
-            // not missing: count it as one minute instead of dropping the
-            // edge (the speed check below still rejects a far "0 min" hop).
-            let duration_min = gtfs_hop_duration_min(arrival_seconds - previous.departure_seconds);
-            if direct_edge_speed_is_physically_impossible(previous.location, location, duration_min)
-            {
-                issues.push(NormalizationIssue {
-                    severity: IssueSeverity::Warning,
-                    source_id: gtfs_source_id.to_string(),
-                    entity_ref: format!("{}->{}", previous.city_id, city_id),
-                    message: format!(
-                        "rejected impossible direct edge {} -> {} from {}: {}km in {}min",
-                        previous.city_id,
-                        city_id,
-                        gtfs_source_id,
-                        (haversine_meters(previous.location, location) / 1_000.0).round(),
-                        duration_min
-                    ),
-                });
-                continue;
-            }
-            let previous_country_code = city_country_by_id
-                .get(&previous.city_id)
-                .map(String::as_str)
-                .unwrap_or(source_country_code);
-            let current_country_code = city_country_by_id
-                .get(city_id)
-                .map(String::as_str)
-                .unwrap_or(source_country_code);
-            if is_foreign_domestic_feed_leakage(
-                source_country_code,
-                previous_country_code,
-                current_country_code,
-            ) {
-                issues.push(NormalizationIssue {
-                    severity: IssueSeverity::Warning,
-                    source_id: gtfs_source_id.to_string(),
-                    entity_ref: format!("{}->{}", previous.city_id, city_id),
-                    message: format!(
-                        "rejected foreign-domestic edge {} -> {} from {}: {} -> {} while source country is {}",
-                        previous.city_id,
-                        city_id,
-                        gtfs_source_id,
-                        previous_country_code,
-                        current_country_code,
-                        source_country_code
-                    ),
-                });
-                continue;
-            }
-            let confidence = previous
-                .station_key
-                .as_str()
-                .pipe(|key| station_key_confidence.get(key).copied().unwrap_or(50))
-                .min(
-                    station_key_confidence
-                        .get(station_key)
-                        .copied()
-                        .unwrap_or(50),
-                );
-            let mut ctx = EdgeGeometryContext {
-                shape_points: trip_descriptor
-                    .shape_id
-                    .as_deref()
-                    .and_then(|shape_id| shapes_by_id.get(shape_id)),
-                primary: primary_router.as_mut(),
-                fallback: fallback_router.as_mut(),
-                out_of_service: out_of_service_router.as_mut(),
-            };
-            let (geometry_points, geometry_source, geometry_provenance) = build_edge_geometry(
-                previous.location,
-                location,
-                &previous.station_key,
-                station_key,
-                duration_min,
-                &mut ctx,
+        let current = StopVisit {
+            station_key: station_key.clone(),
+            city_id: city_id.clone(),
+            departure_seconds,
+            stop_sequence: row.stop_sequence,
+            location,
+        };
+        let Some(cursor) = cursor_by_trip.get_mut(&row.trip_id) else {
+            cursor_by_trip.insert(
+                row.trip_id.clone(),
+                TripCursor {
+                    last: current,
+                    impossible_run: None,
+                },
             );
-            if unroutable_hops_are_road_replacement
-                && geometry_source == EdgeGeometrySource::StraightLineFallback
-                && hop_has_no_railway_in_any_tier(
-                    previous.location,
-                    location,
-                    &previous.station_key,
-                    station_key,
-                    &mut ctx,
-                )
-            {
-                let hop = (previous.station_key.clone(), station_key.clone());
-                if road_replacement_hops.insert(hop) {
-                    issues.push(NormalizationIssue {
-                        severity: IssueSeverity::Info,
-                        source_id: gtfs_source_id.to_string(),
-                        entity_ref: format!("{}->{}", previous.city_id, city_id),
-                        message: format!(
-                            "rail-replacement road hop {} -> {} on route {}: no operating railway connects the stations; kept as a replacement bus, not a rail edge",
-                            previous.station_key, station_key, trip_descriptor.route_id
-                        ),
-                    });
-                }
+            continue;
+        };
+        let previous = std::mem::replace(&mut cursor.last, current.clone());
+        if row.stop_sequence <= previous.stop_sequence
+            || arrival_seconds < previous.departure_seconds
+        {
+            cursor.impossible_run = None;
+            continue;
+        }
+
+        if let Some(run) = cursor.impossible_run.as_mut() {
+            if let Some(hops) = run.interpolate_to(&current, arrival_seconds) {
+                let run = cursor.impossible_run.take().expect("pending run");
+                recorder.record_interpolated_run(&run, &current, &hops, trip_descriptor, issues);
                 continue;
             }
-
-            let key = (previous.city_id.clone(), city_id.clone());
-            let mut provenance = vec![format!("{gtfs_source_id}:{}", trip_descriptor.route_id)];
-            provenance.extend(geometry_provenance);
-            edge_map
-                .entry(key)
-                .and_modify(|edge| {
-                    if hop_should_represent_edge(
-                        duration_min,
-                        &geometry_source,
-                        edge.duration_min,
-                        &edge.geometry_source,
-                    ) {
-                        edge.duration_min = duration_min;
-                        edge.provenance = provenance.clone();
-                        edge.source_confidence = confidence;
-                        edge.geometry_points = geometry_points.clone();
-                        edge.geometry_source = geometry_source.clone();
-                    }
-                })
-                .or_insert(EdgeAccumulator {
-                    duration_min,
-                    source_confidence: confidence,
-                    provenance,
-                    geometry_points,
-                    geometry_source,
-                });
+            if run.stops.len() < MAX_INTERPOLATED_RUN_STOPS {
+                run.stops.push(current);
+                continue;
+            }
+            // No plausible span within a few stops (a stop placed far away,
+            // a broken trip): give up on the run, the hops stay rejected.
+            cursor.impossible_run = None;
         }
+
+        if previous.city_id == *city_id {
+            continue;
+        }
+        // Timetables are published to the minute, so two close stops can
+        // share the same time (SBB, DELFI). Such a hop is under a minute,
+        // not missing: count it as one minute instead of dropping the
+        // edge (the speed check below still rejects a far "0 min" hop).
+        let duration_min = gtfs_hop_duration_min(arrival_seconds - previous.departure_seconds);
+        if direct_edge_speed_is_physically_impossible(previous.location, location, duration_min) {
+            issues.push(NormalizationIssue {
+                severity: IssueSeverity::Warning,
+                source_id: gtfs_source_id.to_string(),
+                entity_ref: format!("{}->{}", previous.city_id, city_id),
+                message: format!(
+                    "rejected impossible direct edge {} -> {} from {}: {}km in {}min",
+                    previous.city_id,
+                    city_id,
+                    gtfs_source_id,
+                    (haversine_meters(previous.location, location) / 1_000.0).round(),
+                    duration_min
+                ),
+            });
+            // The stop times may be wrong rather than the stop: if a later
+            // stop of the trip makes the whole span plausible, the hops of
+            // the span get distance-interpolated times (see `ImpossibleRun`).
+            cursor.impossible_run = Some(ImpossibleRun {
+                anchor: previous,
+                stops: vec![current],
+            });
+            continue;
+        }
+        recorder.record(
+            &previous,
+            &current,
+            duration_min,
+            false,
+            trip_descriptor,
+            issues,
+        );
     }
+    let HopRecorder {
+        edge_map,
+        road_replacement_hops,
+        ..
+    } = recorder;
 
     if missing_stop_mappings > 0 {
         issues.push(NormalizationIssue {
@@ -1680,27 +1878,36 @@ fn hop_has_no_railway_in_any_tier(
         })
 }
 
-/// Whether a newly observed hop replaces the hop currently representing a
+/// The facts about a hop that decide whether it represents its city pair.
+#[derive(Clone, Copy)]
+struct HopCandidate<'a> {
+    duration_min: u32,
+    geometry_source: &'a EdgeGeometrySource,
+    /// Duration spread over a span of impossible stop times, not observed.
+    interpolated: bool,
+}
+
+/// Whether a newly recorded hop replaces the hop currently representing a
 /// city-pair edge (its duration and geometry travel together).
 ///
 /// A hop that can be drawn on real track beats one that can only be drawn as
 /// a straight line, whatever their durations: a straight line means no
 /// railway path fits the hop's timing (a one-minute hop between two stations
 /// 14 km apart along the track, as Renfe publishes for one León-Gijón trip
-/// over the Pajares ramp), so its timing is not the edge's. Among hops of the
-/// same kind the fastest wins, as before.
-fn hop_should_represent_edge(
-    incoming_duration_min: u32,
-    incoming_geometry: &EdgeGeometrySource,
-    current_duration_min: u32,
-    current_geometry: &EdgeGeometrySource,
-) -> bool {
-    let incoming_on_track = *incoming_geometry != EdgeGeometrySource::StraightLineFallback;
-    let current_on_track = *current_geometry != EdgeGeometrySource::StraightLineFallback;
-    match (incoming_on_track, current_on_track) {
-        (true, false) => true,
-        (false, true) => false,
-        _ => incoming_duration_min < current_duration_min,
+/// over the Pajares ramp), so its timing is not the edge's. Next, an
+/// observed duration beats one interpolated over impossible stop times.
+/// Among otherwise equal hops the fastest wins.
+fn hop_should_represent_edge(incoming: HopCandidate<'_>, current: HopCandidate<'_>) -> bool {
+    let rank = |hop: &HopCandidate<'_>| {
+        (
+            *hop.geometry_source != EdgeGeometrySource::StraightLineFallback,
+            !hop.interpolated,
+        )
+    };
+    match rank(&incoming).cmp(&rank(&current)) {
+        std::cmp::Ordering::Greater => true,
+        std::cmp::Ordering::Less => false,
+        std::cmp::Ordering::Equal => incoming.duration_min < current.duration_min,
     }
 }
 
@@ -4692,14 +4899,6 @@ fn normalize_french_code_insee(input: &str) -> String {
     }
 }
 
-trait Pipe: Sized {
-    fn pipe<T>(self, f: impl FnOnce(Self) -> T) -> T {
-        f(self)
-    }
-}
-
-impl<T> Pipe for T {}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5021,15 +5220,54 @@ mod tests {
         let track = EdgeGeometrySource::InfrastructureGraphFallback;
         let shape = EdgeGeometrySource::GtfsShapeSegment;
         let straight = EdgeGeometrySource::StraightLineFallback;
+        let observed = |duration_min, geometry_source| HopCandidate {
+            duration_min,
+            geometry_source,
+            interpolated: false,
+        };
+        let interpolated = |duration_min, geometry_source| HopCandidate {
+            duration_min,
+            geometry_source,
+            interpolated: true,
+        };
         // A faster hop whose timing fits no railway path does not replace a
         // hop drawn on track...
-        assert!(!hop_should_represent_edge(1, &straight, 14, &track));
+        assert!(!hop_should_represent_edge(
+            observed(1, &straight),
+            observed(14, &track)
+        ));
         // ...but a hop on track replaces a straight-line hop even if slower.
-        assert!(hop_should_represent_edge(14, &track, 1, &straight));
+        assert!(hop_should_represent_edge(
+            observed(14, &track),
+            observed(1, &straight)
+        ));
         // Same kind: the fastest wins.
-        assert!(hop_should_represent_edge(12, &shape, 14, &track));
-        assert!(!hop_should_represent_edge(15, &track, 14, &track));
-        assert!(hop_should_represent_edge(3, &straight, 5, &straight));
+        assert!(hop_should_represent_edge(
+            observed(12, &shape),
+            observed(14, &track)
+        ));
+        assert!(!hop_should_represent_edge(
+            observed(15, &track),
+            observed(14, &track)
+        ));
+        assert!(hop_should_represent_edge(
+            observed(3, &straight),
+            observed(5, &straight)
+        ));
+        // On track, an observed duration beats an interpolated one...
+        assert!(!hop_should_represent_edge(
+            interpolated(5, &track),
+            observed(14, &track)
+        ));
+        assert!(hop_should_represent_edge(
+            observed(14, &track),
+            interpolated(5, &track)
+        ));
+        // ...but an interpolated hop on track beats an observed straight line.
+        assert!(hop_should_represent_edge(
+            interpolated(14, &track),
+            observed(1, &straight)
+        ));
     }
 
     #[test]
@@ -7138,6 +7376,99 @@ ref-lyon-part-dieu,Lyon Part Dieu,\"45.7604,4.8599\",69123,8772319\n",
             crate::test_util::point(47.1, 2.0),
             10,
         ));
+    }
+
+    fn stop_visit(station: &str, city: &str, lat: f64, lon: f64, departure: u32) -> StopVisit {
+        StopVisit {
+            station_key: station.to_string(),
+            city_id: CityId::new(city).expect("valid city id"),
+            departure_seconds: departure,
+            stop_sequence: 0,
+            location: crate::test_util::point(lat, lon),
+        }
+    }
+
+    #[test]
+    fn impossible_stop_times_are_interpolated_over_a_plausible_span() {
+        // Entur's SJ night train: Örnsköldsvik 25:02, Nordmaling 25:03,
+        // Umeå Östra 25:04 (98 km in 2 min), Umeå C 26:08.
+        let ornskoldsvik = stop_visit("orn", "ornskoldsvik-se", 63.2909, 18.7153, 90_120);
+        let nordmaling = stop_visit("nor", "nordmaling-se", 63.5686, 19.5036, 90_180);
+        let umea_ostra = stop_visit("umo", "umea-se", 63.8203, 20.2867, 90_240);
+        let umea_c = stop_visit("umc", "umea-se", 63.8285, 20.2650, 94_080);
+        let run = ImpossibleRun {
+            anchor: ornskoldsvik.clone(),
+            stops: vec![nordmaling.clone()],
+        };
+        // Umeå Östra at 25:04 still leaves the span impossible.
+        assert!(run.interpolate_to(&umea_ostra, 90_240).is_none());
+        let run = ImpossibleRun {
+            anchor: ornskoldsvik.clone(),
+            stops: vec![nordmaling.clone(), umea_ostra.clone()],
+        };
+        let hops = run
+            .interpolate_to(&umea_c, 94_080)
+            .expect("66 min for 100 km is plausible");
+        assert_eq!(hops.len(), 3);
+        assert!(hops.iter().all(|minutes| *minutes >= 1));
+        assert!((65..=67).contains(&hops.iter().sum::<u32>()));
+
+        let station_key_confidence = HashMap::new();
+        let city_country_by_id = HashMap::new();
+        let shapes_by_id = HashMap::new();
+        let mut recorder = HopRecorder {
+            gtfs_source_id: "no-entur-netex",
+            source_country_code: "SE",
+            city_country_by_id: &city_country_by_id,
+            station_key_confidence: &station_key_confidence,
+            shapes_by_id: &shapes_by_id,
+            primary_router: None,
+            fallback_router: None,
+            out_of_service_router: None,
+            unroutable_hops_are_road_replacement: false,
+            road_replacement_hops: BTreeSet::new(),
+            edge_map: BTreeMap::new(),
+        };
+        let trip = TripDescriptor {
+            route_id: "SJ-94".to_string(),
+            shape_id: None,
+        };
+        let mut issues = Vec::new();
+        recorder.record_interpolated_run(&run, &umea_c, &hops, &trip, &mut issues);
+        let key = |from: &StopVisit, to: &StopVisit| (from.city_id.clone(), to.city_id.clone());
+        // Two city edges: Umeå Östra and Umeå C are one city.
+        assert_eq!(recorder.edge_map.len(), 2);
+        let first = &recorder.edge_map[&key(&ornskoldsvik, &nordmaling)];
+        let second = &recorder.edge_map[&key(&nordmaling, &umea_ostra)];
+        assert!(first.interpolated && second.interpolated);
+        assert_eq!(first.duration_min, hops[0]);
+        assert_eq!(second.duration_min, hops[1]);
+        assert_eq!(issues.len(), 1);
+
+        // An observed hop always wins over an interpolated one, even when
+        // slower; an interpolated one never replaces an observed one.
+        recorder.record(&ornskoldsvik, &nordmaling, 45, false, &trip, &mut issues);
+        assert_eq!(
+            recorder.edge_map[&key(&ornskoldsvik, &nordmaling)].duration_min,
+            45
+        );
+        recorder.record(&ornskoldsvik, &nordmaling, 20, true, &trip, &mut issues);
+        let observed = &recorder.edge_map[&key(&ornskoldsvik, &nordmaling)];
+        assert_eq!(observed.duration_min, 45);
+        assert!(!observed.interpolated);
+    }
+
+    #[test]
+    fn impossible_run_through_a_misplaced_stop_is_never_plausible() {
+        // A stop exported at (0, 0) between Wesel and Haldern.
+        let wesel = stop_visit("wes", "wesel-de", 51.6587, 6.6178, 3_600);
+        let mehrhoog = stop_visit("meh", "mehrhoog-nl", 0.0, 0.0, 3_900);
+        let haldern = stop_visit("hal", "haldern-de", 51.7727, 6.4554, 4_200);
+        let run = ImpossibleRun {
+            anchor: wesel,
+            stops: vec![mehrhoog],
+        };
+        assert!(run.interpolate_to(&haldern, 4_200).is_none());
     }
 
     #[test]
