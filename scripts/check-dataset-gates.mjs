@@ -20,7 +20,8 @@
 //   2. timetable freshness: for every service source, the latest
 //      `last_service_date` over its patterns must be >= today +
 //      min_service_horizon_days (default 14). Sources listed in
-//      service_horizon_exempt_sources are reported only.
+//      service_horizon_exempt_sources are reported only; an entry may be
+//      { source_id, until, reason } so the exemption lapses after `until`.
 //   3. cross-border corridors: every promoted/customer-facing corridor in
 //      quality/corridor-geometry-authorities.json must be customer-facing
 //      ready with zero unresolved cross-border routes, and every expected
@@ -180,7 +181,7 @@ export async function scanServiceFreshness(file, chunkBytes = 8 * 1024 * 1024) {
 export function evaluateFreshness(sources, policy, todayDay) {
   const horizon = policy.min_service_horizon_days ?? 14;
   const minDay = todayDay + horizon;
-  const exempt = new Set(policy.service_horizon_exempt_sources ?? []);
+  const exempt = activeHorizonExemptions(policy.service_horizon_exempt_sources, todayDay);
   const checks = [];
   const withDates = [...sources.entries()].filter(([, v]) => v.patterns > 0);
   if (withDates.length < (policy.min_service_sources ?? 1)) {
@@ -199,6 +200,35 @@ export function evaluateFreshness(sources, policy, todayDay) {
     else checks.push(result(id, exempt.has(sourceId) ? "warn" : "fail", detail, { source_id: sourceId, days_left: daysLeft }));
   }
   return checks;
+}
+
+/**
+ * service_horizon_exempt_sources entries are either a bare source id
+ * (permanent) or { source_id, until: "YYYY-MM-DD", reason }. A dated
+ * exemption lapses after `until`, so a stopgap for a late upstream timetable
+ * cannot outlive the reason it was added for.
+ */
+export function activeHorizonExemptions(entries, todayDay) {
+  const active = new Set();
+  for (const entry of entries ?? []) {
+    if (typeof entry === "string") {
+      active.add(entry);
+      continue;
+    }
+    if (!entry || typeof entry.source_id !== "string") {
+      throw new Error(`service_horizon_exempt_sources: invalid entry ${JSON.stringify(entry)}`);
+    }
+    if (entry.until === undefined) {
+      active.add(entry.source_id);
+      continue;
+    }
+    const untilDay = parseDay(String(entry.until));
+    if (untilDay === null) {
+      throw new Error(`service_horizon_exempt_sources: bad until for ${entry.source_id}: ${entry.until}`);
+    }
+    if (todayDay <= untilDay) active.add(entry.source_id);
+  }
+  return active;
 }
 
 // ------------------------------------------------------ 3. cross-border gate
