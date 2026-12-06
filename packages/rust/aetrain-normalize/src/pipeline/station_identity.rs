@@ -479,6 +479,11 @@ fn dual_name_part_cores(name: &str) -> Vec<BTreeSet<String>> {
 
 /// A Wikidata settlement must lie this close to a station to name it.
 const SETTLEMENT_MATCH_MAX_DISTANCE_METERS: f64 = 15_000.0;
+/// Two feeds' main station of one settlement are one station up to this far
+/// apart: feeds place a station's point anywhere from the building to the
+/// platform end (OVapi's "Voerde (Niederrhein)" is 555 m from DELFI's
+/// "Voerde Bahnhof").
+const SETTLEMENT_MAIN_STATION_MAX_DISTANCE_METERS: f64 = 1_000.0;
 
 /// Wikidata settlement names (labels in every language, native names,
 /// aliases), normalized, for recognising the same place under an exonym:
@@ -938,6 +943,54 @@ pub(super) fn unify_stations(
                         ));
                     }
                 }
+            }
+        }
+    }
+
+    // Main stations of one settlement beyond the name radius: "X" in one
+    // feed and "X Bahnhof" in another, where X names the same Wikidata
+    // settlement and nothing else is said about the station.
+    let mut main_station_of = BTreeMap::<usize, BTreeSet<usize>>::new();
+    for (index, node) in nodes.iter().enumerate() {
+        for settlement in &node.settlements {
+            if residual_is_main_station_only(&settlement.residual) {
+                main_station_of
+                    .entry(settlement.entity)
+                    .or_default()
+                    .insert(index);
+            }
+        }
+    }
+    let spatial_pairs = spatial
+        .iter()
+        .map(|(_, left, right, _)| ((*left).min(*right), (*left).max(*right)))
+        .collect::<BTreeSet<_>>();
+    for members in main_station_of.values() {
+        let members = members.iter().copied().collect::<Vec<_>>();
+        for (offset, &left) in members.iter().enumerate() {
+            for &right in &members[offset + 1..] {
+                if !nodes[left].feeds.is_disjoint(&nodes[right].feeds)
+                    || spatial_pairs.contains(&(left, right))
+                {
+                    continue;
+                }
+                let distance = geo_distance_meters(nodes[left].location, nodes[right].location);
+                if distance <= STATION_IDENTITY_NAME_MAX_DISTANCE_METERS
+                    || distance > SETTLEMENT_MAIN_STATION_MAX_DISTANCE_METERS
+                {
+                    continue;
+                }
+                spatial.push((
+                    Rule::SettlementName,
+                    left,
+                    right,
+                    format!(
+                        "{:?} ~ {:?}: main station of one settlement at {} m",
+                        nodes[left].display_name,
+                        nodes[right].display_name,
+                        distance.round() as u32
+                    ),
+                ));
             }
         }
     }
@@ -1869,6 +1922,84 @@ mod tests {
     }
 
     #[test]
+    fn main_stations_of_one_settlement_match_up_to_a_kilometre() {
+        let mut index = SettlementNameIndex::default();
+        index.insert("Voerde (Niederrhein)", 0, point(51.5975, 6.6806), 36_000);
+        index.insert("Voerde", 0, point(51.5975, 6.6806), 36_000);
+        let outcome = run_with(
+            &[
+                (
+                    "ovapi",
+                    station(
+                        "station-ov-voerde",
+                        "Voerde (Niederrhein)",
+                        51.5975224,
+                        6.6811994,
+                        "o:1",
+                    ),
+                ),
+                (
+                    "delfi",
+                    station(
+                        "station-delfi-voerde",
+                        "Voerde Bahnhof",
+                        51.597316,
+                        6.689179,
+                        "d:1",
+                    ),
+                ),
+                // Another station of the place: its name says more.
+                (
+                    "delfi",
+                    station(
+                        "station-delfi-industriepark",
+                        "Voerde Am Industriepark",
+                        51.6000,
+                        6.6830,
+                        "d:2",
+                    ),
+                ),
+            ],
+            &index,
+        );
+        assert_eq!(
+            outcome.remap.resolve(&sid("station-ov-voerde")),
+            outcome.remap.resolve(&sid("station-delfi-voerde"))
+        );
+        assert_ne!(
+            outcome.remap.resolve(&sid("station-ov-voerde")),
+            outcome.remap.resolve(&sid("station-delfi-industriepark"))
+        );
+        // Beyond a kilometre they stay apart.
+        let outcome = run_with(
+            &[
+                (
+                    "ovapi",
+                    station(
+                        "station-ov-voerde",
+                        "Voerde (Niederrhein)",
+                        51.5975,
+                        6.6700,
+                        "o:1",
+                    ),
+                ),
+                (
+                    "delfi",
+                    station(
+                        "station-delfi-voerde",
+                        "Voerde Bahnhof",
+                        51.5973,
+                        6.6892,
+                        "d:1",
+                    ),
+                ),
+            ],
+            &index,
+        );
+        assert!(outcome.remap.is_empty());
+    }
+
+    #[test]
     fn settlement_rule_needs_proximity() {
         let index = settlement_index();
         let outcome = run_with(
@@ -1879,7 +2010,8 @@ mod tests {
                 ),
                 (
                     "delfi",
-                    station("station-delfi-trier", "Trier", 49.7600, 6.6600, "d:1"),
+                    // Beyond a kilometre: not the same main station.
+                    station("station-delfi-trier", "Trier", 49.7700, 6.6700, "d:1"),
                 ),
             ],
             &index,
