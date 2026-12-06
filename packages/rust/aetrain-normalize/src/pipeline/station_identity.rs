@@ -288,6 +288,9 @@ const MAIN_STATION_TOKENS: &[&str] = &[
 
 /// Extra tokens allowed on one side of a "strong" name match.
 const DESCRIPTOR_TOKENS: &[&str] = &["main", "city", "ville", "centre", "center"];
+/// The main station's own bus forecourt: DELFI names Bünde's station
+/// "Bünde, Bahnhof/ZOB". Only the settlement rule reads it.
+const MAIN_STATION_FORECOURT_TOKENS: &[&str] = &["zob"];
 
 fn canonical_token(token: &str) -> Option<String> {
     let mut token = token.to_string();
@@ -599,20 +602,84 @@ pub(super) struct MisplacedStationRepair {
 /// Station-name core without parenthesised qualifiers: DELFI's
 /// "Westerhausen(Melle)" names the place OVapi calls "Westerhausen".
 fn place_name_core(name: &str) -> BTreeSet<String> {
+    station_name_core(&strip_parenthesised(name))
+}
+
+/// The name with its place-qualifying parentheses replaced by a space:
+/// "Bünde (Westf)", "Voerde (Niederrhein)", "Clervaux (LU)",
+/// "Westerhausen(Melle)". A parenthesis that describes the station itself
+/// ("Mamer (Lycée)", "X (Nord)", "X (tief)") is kept: it names another stop.
+fn strip_parenthesised(name: &str) -> String {
     let mut plain = String::with_capacity(name.len());
-    let mut depth = 0usize;
-    for ch in name.chars() {
-        match ch {
-            '(' => {
-                depth += 1;
-                plain.push(' ');
-            }
-            ')' => depth = depth.saturating_sub(1),
-            _ if depth == 0 => plain.push(ch),
-            _ => {}
+    let mut rest = name;
+    while let Some(open) = rest.find('(') {
+        let Some(close) = rest[open..].find(')').map(|offset| open + offset) else {
+            break;
+        };
+        plain.push_str(&rest[..open]);
+        let content = &rest[open + 1..close];
+        if is_place_qualifier(content) {
+            plain.push(' ');
+        } else {
+            plain.push_str(&rest[open..=close]);
         }
+        rest = &rest[close + 1..];
     }
-    station_name_core(&plain)
+    plain.push_str(rest);
+    plain
+}
+
+/// Words that make a parenthesis describe a stop rather than its place.
+const STOP_DESCRIBING_TOKENS: &[&str] = &[
+    "lycee",
+    "college",
+    "ecole",
+    "schule",
+    "zentrum",
+    "mitte",
+    "flughafen",
+    "airport",
+    "aeroport",
+    "luchthaven",
+    "messe",
+    "hafen",
+    "port",
+    "haven",
+    "universitat",
+    "uni",
+    "campus",
+    "stadion",
+    "stade",
+    "klinikum",
+    "hopital",
+    "ziekenhuis",
+    "tief",
+    "oben",
+    "unten",
+    "gleis",
+    "voie",
+    "spoor",
+    "bus",
+    "zob",
+    "busbahnhof",
+    "tram",
+    "metro",
+];
+
+fn is_place_qualifier(content: &str) -> bool {
+    let normalized = normalize_name(content);
+    let tokens = normalized.split_whitespace().collect::<Vec<_>>();
+    !tokens.is_empty()
+        && tokens.len() <= 2
+        && tokens.iter().all(|token| {
+            !token.chars().any(|ch| ch.is_ascii_digit())
+                && !STOP_DESCRIBING_TOKENS.contains(token)
+                && !DESCRIPTOR_TOKENS.contains(token)
+                && !matches!(
+                    canonical_token(token).as_deref(),
+                    Some("north" | "south" | "east" | "west" | "main")
+                )
+        })
 }
 
 /// Finds stations a feed placed 10–300 km away from the place every other
@@ -696,9 +763,11 @@ pub(super) fn find_misplaced_feed_stations(
 /// Words that may differ between two names of one station once the place
 /// itself is identified: the main-station marker and descriptors.
 pub(super) fn residual_is_main_station_only(residual: &BTreeSet<String>) -> bool {
-    residual
-        .iter()
-        .all(|token| token == "main" || DESCRIPTOR_TOKENS.contains(&token.as_str()))
+    residual.iter().all(|token| {
+        token == "main"
+            || DESCRIPTOR_TOKENS.contains(&token.as_str())
+            || MAIN_STATION_FORECOURT_TOKENS.contains(&token.as_str())
+    })
 }
 
 fn settlements_match(left: &[SettlementMatch], right: &[SettlementMatch]) -> bool {
@@ -821,11 +890,16 @@ pub(super) fn unify_stations(
                     node.part_cores.push(core);
                 }
             }
-            if let Some(found) =
-                settlements.and_then(|index| index.settlement_of(name, station.location))
-                && !node.settlements.contains(&found)
-            {
-                node.settlements.push(found);
+            // "Bünde (Westf)", "Voerde (Niederrhein)": the parenthesis
+            // qualifies the place, it does not name another station.
+            let unqualified = strip_parenthesised(name);
+            for candidate in [name.as_str(), unqualified.as_str()] {
+                if let Some(found) =
+                    settlements.and_then(|index| index.settlement_of(candidate, station.location))
+                    && !node.settlements.contains(&found)
+                {
+                    node.settlements.push(found);
+                }
             }
         }
         for key in station_uic_keys(station) {
@@ -1997,6 +2071,76 @@ mod tests {
             &index,
         );
         assert!(outcome.remap.is_empty());
+    }
+
+    #[test]
+    fn only_place_qualifying_parentheses_are_dropped() {
+        for (name, plain) in [
+            ("Bünde (Westf)", "Bünde  "),
+            ("Voerde (Niederrhein)", "Voerde  "),
+            ("Clervaux (LU)", "Clervaux  "),
+            ("Westerhausen(Melle)", "Westerhausen "),
+            // "Main" reads as a main-station word: kept (the raw name still
+            // finds Frankfurt am Main).
+            ("Frankfurt (Main) Hbf", "Frankfurt (Main) Hbf"),
+            ("Mamer (Lycée), Gare", "Mamer (Lycée), Gare"),
+            ("Lille (Nord)", "Lille (Nord)"),
+            ("Bünde (Westf) (tief)", "Bünde   (tief)"),
+            ("Bern (Gleis 7)", "Bern (Gleis 7)"),
+        ] {
+            assert_eq!(strip_parenthesised(name), plain, "{name}");
+        }
+    }
+
+    #[test]
+    fn regional_qualifier_and_bus_forecourt_do_not_split_a_main_station() {
+        let mut index = SettlementNameIndex::default();
+        index.insert("Bünde", 0, point(52.2000, 8.5800), 45_000);
+        let outcome = run_with(
+            &[
+                (
+                    "ovapi",
+                    station(
+                        "station-ov-bunde",
+                        "Bünde (Westf)",
+                        52.20217,
+                        8.57414,
+                        "o:1",
+                    ),
+                ),
+                (
+                    "delfi",
+                    station(
+                        "station-delfi-bunde",
+                        "Bünde, Bahnhof/ZOB",
+                        52.201981,
+                        8.574518,
+                        "d:1",
+                    ),
+                ),
+                // A named stop of the place is another station.
+                (
+                    "delfi",
+                    station("station-delfi-sud", "Bünde Süd", 52.2015, 8.5750, "d:2"),
+                ),
+            ],
+            &index,
+        );
+        assert_eq!(
+            outcome.remap.resolve(&sid("station-ov-bunde")),
+            outcome.remap.resolve(&sid("station-delfi-bunde"))
+        );
+        assert_ne!(
+            outcome.remap.resolve(&sid("station-ov-bunde")),
+            outcome.remap.resolve(&sid("station-delfi-sud"))
+        );
+        assert!(residual_is_main_station_only(&BTreeSet::from([
+            "main".to_string(),
+            "zob".to_string()
+        ])));
+        assert!(!residual_is_main_station_only(&BTreeSet::from([
+            "westf".to_string()
+        ])));
     }
 
     #[test]
