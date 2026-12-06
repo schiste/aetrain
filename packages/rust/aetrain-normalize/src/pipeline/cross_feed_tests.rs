@@ -93,7 +93,7 @@ fn aggregate(
 ) {
     let mut merged = merge_cities(inputs, "europe");
     let identity = with_identity
-        .then(|| apply_cross_feed_identity(inputs, &mut merged, &BTreeMap::new(), "europe"));
+        .then(|| apply_cross_feed_identity(inputs, &mut merged, &BTreeMap::new(), None, "europe"));
     let remap = identity
         .as_ref()
         .map(|identity| identity.station_remap.clone())

@@ -115,7 +115,11 @@ use self::route_geometry::*;
 use self::runtime_places::*;
 use self::service_graph::*;
 pub use self::station_identity::StationIdentityReport;
-use self::station_identity::{StationIdRemap, StationIdentityOutcome, unify_stations};
+use self::station_identity::{
+    MisplacedStationRepair, PlacedStation, SettlementNameIndex, StationIdRemap,
+    StationIdentityOutcome, find_misplaced_feed_stations, residual_is_main_station_only,
+    unify_stations,
+};
 use self::util::*;
 use self::web_export::*;
 

@@ -13,8 +13,12 @@
 //!
 //! 1. `uic`: same normalized 7-digit UIC code (see [`extract_uic_candidates`]).
 //! 2. `wikidata_qid`: same Wikidata station QID.
-//! 3. `name_and_distance`: strongly matching names AND distance <= 300 m.
-//! 4. `close_compatible_name`: distance <= 80 m AND compatible names.
+//! 3. `name_and_distance`: strongly matching names (or a dual-place name
+//!    "A - B" whose part A strongly matches) AND distance <= 300 m.
+//! 4. `settlement_name`: both names start with the same Wikidata settlement
+//!    (under any of its names, so exonyms match: "Trèves" / "Trier Hbf") and
+//!    say nothing else beyond a main-station marker, AND distance <= 300 m.
+//! 5. `close_compatible_name`: distance <= 80 m AND compatible names.
 //!
 //! Distance alone never merges. Guards shared by every rule:
 //!
@@ -27,7 +31,9 @@
 //! * UIC/QID agreement across more than 3 km is a data error, not a match;
 //! * distance-based matches must be unique in each direction (one candidate
 //!   per other feed); otherwise the pair is recorded as an ambiguity and
-//!   nothing is merged.
+//!   nothing is merged. Candidates of one feed that carry the same name are
+//!   that feed's duplicate listing of one station, not an ambiguity: the best
+//!   of them is taken.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -68,8 +74,8 @@ impl StationIdRemap {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StationIdentityEvidence {
-    /// `same_station_id`, `uic`, `wikidata_qid`, `name_and_distance` or
-    /// `close_compatible_name`.
+    /// `same_station_id`, `uic`, `wikidata_qid`, `name_and_distance`,
+    /// `settlement_name` or `close_compatible_name`.
     pub kind: String,
     pub detail: String,
 }
@@ -113,6 +119,8 @@ pub struct StationIdentityStats {
     pub merged_by_uic_count: u64,
     pub merged_by_wikidata_qid_count: u64,
     pub merged_by_name_and_distance_count: u64,
+    #[serde(default)]
+    pub merged_by_settlement_name_count: u64,
     pub merged_by_close_compatible_name_count: u64,
     pub ambiguity_count: u64,
 }
@@ -280,6 +288,9 @@ const MAIN_STATION_TOKENS: &[&str] = &[
 
 /// Extra tokens allowed on one side of a "strong" name match.
 const DESCRIPTOR_TOKENS: &[&str] = &["main", "city", "ville", "centre", "center"];
+/// The main station's own bus forecourt: DELFI names Bünde's station
+/// "Bünde, Bahnhof/ZOB". Only the settlement rule reads it.
+const MAIN_STATION_FORECOURT_TOKENS: &[&str] = &["zob"];
 
 fn canonical_token(token: &str) -> Option<String> {
     let mut token = token.to_string();
@@ -454,6 +465,322 @@ fn names_compatible(left: &BTreeSet<String>, right: &BTreeSet<String>) -> bool {
     shared / union >= 0.5
 }
 
+/// Cores of the parts of a dual-place station name written "A - B" (SNCF:
+/// "Chambéry - Challes-les-Eaux", "Landaul - Mendon"). Only the spaced
+/// hyphen separates places; "Trier-Zewen" is one place.
+fn dual_name_part_cores(name: &str) -> Vec<BTreeSet<String>> {
+    if !name.contains(" - ") {
+        return Vec::new();
+    }
+    name.split(" - ")
+        .map(station_name_core)
+        .filter(|core| !core.is_empty())
+        .collect()
+}
+
+// --- settlement names ----------------------------------------------------
+
+/// A Wikidata settlement must lie this close to a station to name it.
+const SETTLEMENT_MATCH_MAX_DISTANCE_METERS: f64 = 15_000.0;
+/// Two feeds' main station of one settlement are one station up to this far
+/// apart: feeds place a station's point anywhere from the building to the
+/// platform end (OVapi's "Voerde (Niederrhein)" is 555 m from DELFI's
+/// "Voerde Bahnhof").
+const SETTLEMENT_MAIN_STATION_MAX_DISTANCE_METERS: f64 = 1_000.0;
+
+/// Wikidata settlement names (labels in every language, native names,
+/// aliases), normalized, for recognising the same place under an exonym:
+/// SNCF "Trèves" / DELFI "Trier, Hauptbahnhof", SNCF "Francfort sur le Main" /
+/// DELFI "Frankfurt (Main) Hauptbahnhof", SNCB "Vilvorde" / DELFI "Vilvoorde".
+#[derive(Clone, Debug, Default)]
+pub(super) struct SettlementNameIndex {
+    /// normalized name -> (entity index, location, population)
+    by_name: std::collections::HashMap<String, Vec<(usize, GeoPoint, u64)>>,
+}
+
+/// The settlement a station name starts with, and what the name says beyond it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct SettlementMatch {
+    pub(super) entity: usize,
+    pub(super) population: u64,
+    /// Station-name core of the words after the settlement name.
+    pub(super) residual: BTreeSet<String>,
+}
+
+impl SettlementNameIndex {
+    pub(super) fn from_snapshot(snapshot: &crate::WikidataSnapshot) -> Self {
+        let mut index = Self::default();
+        for (entity_index, entity) in snapshot.entities.iter().enumerate() {
+            let Ok(location) = GeoPoint::new(entity.lat, entity.lon) else {
+                continue;
+            };
+            let population = entity.population.unwrap_or(0);
+            let names = entity
+                .all_names()
+                .iter()
+                .map(|name| normalize_name(name))
+                .filter(|name| !name.is_empty())
+                .collect::<BTreeSet<_>>();
+            for name in names {
+                index
+                    .by_name
+                    .entry(name)
+                    .or_default()
+                    .push((entity_index, location, population));
+            }
+        }
+        index
+    }
+
+    #[cfg(test)]
+    pub(super) fn insert(
+        &mut self,
+        name: &str,
+        entity: usize,
+        location: GeoPoint,
+        population: u64,
+    ) {
+        self.by_name
+            .entry(normalize_name(name))
+            .or_default()
+            .push((entity, location, population));
+    }
+
+    /// Longest leading run of words of `name` that is the name of a settlement
+    /// near `location` (the most populous one if several share the name).
+    pub(super) fn settlement_of(&self, name: &str, location: GeoPoint) -> Option<SettlementMatch> {
+        let normalized = normalize_name(name);
+        let tokens = normalized.split_whitespace().collect::<Vec<_>>();
+        for prefix_len in (1..=tokens.len()).rev() {
+            let Some(entries) = self.by_name.get(&tokens[..prefix_len].join(" ")) else {
+                continue;
+            };
+            let best = entries
+                .iter()
+                .filter(|(_, point, _)| {
+                    geo_distance_meters(location, *point) <= SETTLEMENT_MATCH_MAX_DISTANCE_METERS
+                })
+                .max_by(|left, right| left.2.cmp(&right.2).then_with(|| right.0.cmp(&left.0)));
+            if let Some((entity, _, population)) = best {
+                return Some(SettlementMatch {
+                    entity: *entity,
+                    population: *population,
+                    residual: station_name_core(&tokens[prefix_len..].join(" ")),
+                });
+            }
+        }
+        None
+    }
+}
+
+/// Below this offset a feed's placement is left to the name rules.
+const MISPLACED_STATION_MIN_OFFSET_METERS: f64 = 10_000.0;
+/// Twins farther away than this are other places of the same name.
+const MISPLACED_STATION_MAX_OFFSET_METERS: f64 = 300_000.0;
+/// All twins of a misplaced station must be one place.
+const MISPLACED_TWIN_SPREAD_METERS: f64 = 1_000.0;
+
+/// One feed's station as the misplacement check sees it.
+pub(super) struct PlacedStation<'a> {
+    pub(super) feed: &'a str,
+    pub(super) station_id: &'a StationId,
+    pub(super) name: &'a str,
+    pub(super) location: GeoPoint,
+}
+
+/// A station a feed placed far from where it is, and the place its
+/// same-named twin in other feeds gives it.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct MisplacedStationRepair {
+    pub(super) feed: String,
+    pub(super) station_id: StationId,
+    pub(super) twin_station_id: StationId,
+    pub(super) to: GeoPoint,
+    pub(super) offset_m: f64,
+}
+
+/// Station-name core without parenthesised qualifiers: DELFI's
+/// "Westerhausen(Melle)" names the place OVapi calls "Westerhausen".
+fn place_name_core(name: &str) -> BTreeSet<String> {
+    station_name_core(&strip_parenthesised(name))
+}
+
+/// The name with its place-qualifying parentheses replaced by a space:
+/// "Bünde (Westf)", "Voerde (Niederrhein)", "Clervaux (LU)",
+/// "Westerhausen(Melle)". A parenthesis that describes the station itself
+/// ("Mamer (Lycée)", "X (Nord)", "X (tief)") is kept: it names another stop.
+fn strip_parenthesised(name: &str) -> String {
+    let mut plain = String::with_capacity(name.len());
+    let mut rest = name;
+    while let Some(open) = rest.find('(') {
+        let Some(close) = rest[open..].find(')').map(|offset| open + offset) else {
+            break;
+        };
+        plain.push_str(&rest[..open]);
+        let content = &rest[open + 1..close];
+        if is_place_qualifier(content) {
+            plain.push(' ');
+        } else {
+            plain.push_str(&rest[open..=close]);
+        }
+        rest = &rest[close + 1..];
+    }
+    plain.push_str(rest);
+    plain
+}
+
+/// Words that make a parenthesis describe a stop rather than its place.
+const STOP_DESCRIBING_TOKENS: &[&str] = &[
+    "lycee",
+    "college",
+    "ecole",
+    "schule",
+    "zentrum",
+    "mitte",
+    "flughafen",
+    "airport",
+    "aeroport",
+    "luchthaven",
+    "messe",
+    "hafen",
+    "port",
+    "haven",
+    "universitat",
+    "uni",
+    "campus",
+    "stadion",
+    "stade",
+    "klinikum",
+    "hopital",
+    "ziekenhuis",
+    "tief",
+    "oben",
+    "unten",
+    "gleis",
+    "voie",
+    "spoor",
+    "bus",
+    "zob",
+    "busbahnhof",
+    "tram",
+    "metro",
+];
+
+fn is_place_qualifier(content: &str) -> bool {
+    let normalized = normalize_name(content);
+    let tokens = normalized.split_whitespace().collect::<Vec<_>>();
+    !tokens.is_empty()
+        && tokens.len() <= 2
+        && tokens.iter().all(|token| {
+            !token.chars().any(|ch| ch.is_ascii_digit())
+                && !STOP_DESCRIBING_TOKENS.contains(token)
+                && !DESCRIPTOR_TOKENS.contains(token)
+                && !matches!(
+                    canonical_token(token).as_deref(),
+                    Some("north" | "south" | "east" | "west" | "main")
+                )
+        })
+}
+
+/// Finds stations a feed placed 10–300 km away from the place every other
+/// feed gives a station of the same name: OVapi puts "Westerhausen" (Melle)
+/// in the Harz, SNCB puts "PASSAU HBF" one degree of latitude south. The
+/// feed's own timetable is the evidence: every stop the station is served
+/// next to is nearer the twin than the station, and far from the station.
+/// A correctly placed station has its neighbours around it, so it never
+/// qualifies; a station with a same-named place nearby (within 10 km) or
+/// with twins that are several places is left alone.
+pub(super) fn find_misplaced_feed_stations(
+    stations: &[PlacedStation<'_>],
+    neighbours: &BTreeMap<(String, StationId), Vec<GeoPoint>>,
+) -> Vec<MisplacedStationRepair> {
+    let cores = stations
+        .iter()
+        .map(|station| place_name_core(station.name))
+        .collect::<Vec<_>>();
+    let mut by_core = BTreeMap::<&BTreeSet<String>, Vec<usize>>::new();
+    for (index, core) in cores.iter().enumerate() {
+        if core.iter().any(|token| token != "main") {
+            by_core.entry(core).or_default().push(index);
+        }
+    }
+    let mut repairs = Vec::new();
+    for (index, station) in stations.iter().enumerate() {
+        let Some(adjacent) = neighbours
+            .get(&(station.feed.to_string(), station.station_id.clone()))
+            .filter(|adjacent| !adjacent.is_empty())
+        else {
+            continue;
+        };
+        let Some(same_named) = by_core.get(&cores[index]) else {
+            continue;
+        };
+        let mut twins = same_named
+            .iter()
+            .map(|&other| &stations[other])
+            .filter(|other| other.feed != station.feed)
+            .map(|other| (other, geo_distance_meters(station.location, other.location)))
+            .collect::<Vec<_>>();
+        if twins
+            .iter()
+            .any(|(_, distance)| *distance < MISPLACED_STATION_MIN_OFFSET_METERS)
+        {
+            continue;
+        }
+        twins.retain(|(_, distance)| *distance <= MISPLACED_STATION_MAX_OFFSET_METERS);
+        twins.sort_by(|left, right| {
+            left.0
+                .station_id
+                .cmp(right.0.station_id)
+                .then_with(|| left.0.feed.cmp(right.0.feed))
+        });
+        let Some(&(twin, offset_m)) = twins.first() else {
+            continue;
+        };
+        if twins.iter().any(|(other, _)| {
+            geo_distance_meters(twin.location, other.location) > MISPLACED_TWIN_SPREAD_METERS
+        }) {
+            continue;
+        }
+        let served_at_twin = adjacent.iter().all(|neighbour| {
+            let from_station = geo_distance_meters(*neighbour, station.location);
+            from_station > offset_m / 2.0
+                && geo_distance_meters(*neighbour, twin.location) < from_station
+        });
+        if served_at_twin {
+            repairs.push(MisplacedStationRepair {
+                feed: station.feed.to_string(),
+                station_id: station.station_id.clone(),
+                twin_station_id: twin.station_id.clone(),
+                to: twin.location,
+                offset_m,
+            });
+        }
+    }
+    repairs
+}
+
+/// Words that may differ between two names of one station once the place
+/// itself is identified: the main-station marker and descriptors.
+pub(super) fn residual_is_main_station_only(residual: &BTreeSet<String>) -> bool {
+    residual.iter().all(|token| {
+        token == "main"
+            || DESCRIPTOR_TOKENS.contains(&token.as_str())
+            || MAIN_STATION_FORECOURT_TOKENS.contains(&token.as_str())
+    })
+}
+
+fn settlements_match(left: &[SettlementMatch], right: &[SettlementMatch]) -> bool {
+    left.iter().any(|left| {
+        right.iter().any(|right| {
+            left.entity == right.entity
+                && (left.residual == right.residual
+                    || (residual_is_main_station_only(&left.residual)
+                        && residual_is_main_station_only(&right.residual)))
+        })
+    })
+}
+
 // --- clustering ----------------------------------------------------------
 
 struct Node {
@@ -461,6 +788,10 @@ struct Node {
     feeds: BTreeSet<String>,
     display_name: String,
     name_cores: Vec<BTreeSet<String>>,
+    /// Cores of the place parts of "A - B" names.
+    part_cores: Vec<BTreeSet<String>>,
+    /// Settlements the station's names start with.
+    settlements: Vec<SettlementMatch>,
     location: GeoPoint,
     uic_keys: Vec<UicKey>,
     qid: Option<String>,
@@ -472,6 +803,7 @@ enum Rule {
     Uic,
     Qid,
     NameAndDistance,
+    SettlementName,
     CloseCompatibleName,
 }
 
@@ -481,6 +813,7 @@ impl Rule {
             Rule::Uic => "uic",
             Rule::Qid => "wikidata_qid",
             Rule::NameAndDistance => "name_and_distance",
+            Rule::SettlementName => "settlement_name",
             Rule::CloseCompatibleName => "close_compatible_name",
         }
     }
@@ -515,6 +848,7 @@ impl Union {
 pub(super) fn unify_stations(
     feed_stations: &[(&str, &Station)],
     external_qids: &BTreeMap<StationId, String>,
+    settlements: Option<&SettlementNameIndex>,
 ) -> StationIdentityOutcome {
     let mut stats = StationIdentityStats {
         input_station_count: feed_stations.len() as u64,
@@ -532,6 +866,8 @@ pub(super) fn unify_stations(
                 feeds: BTreeSet::new(),
                 display_name: station.display_name.clone(),
                 name_cores: Vec::new(),
+                part_cores: Vec::new(),
+                settlements: Vec::new(),
                 location: station.location,
                 uic_keys: Vec::new(),
                 qid: None,
@@ -548,6 +884,22 @@ pub(super) fn unify_stations(
             let core = station_name_core(name);
             if !core.is_empty() && !node.name_cores.contains(&core) {
                 node.name_cores.push(core);
+            }
+            for core in dual_name_part_cores(name) {
+                if !node.part_cores.contains(&core) {
+                    node.part_cores.push(core);
+                }
+            }
+            // "Bünde (Westf)", "Voerde (Niederrhein)": the parenthesis
+            // qualifies the place, it does not name another station.
+            let unqualified = strip_parenthesised(name);
+            for candidate in [name.as_str(), unqualified.as_str()] {
+                if let Some(found) =
+                    settlements.and_then(|index| index.settlement_of(candidate, station.location))
+                    && !node.settlements.contains(&found)
+                {
+                    node.settlements.push(found);
+                }
             }
         }
         for key in station_uic_keys(station) {
@@ -669,6 +1021,54 @@ pub(super) fn unify_stations(
         }
     }
 
+    // Main stations of one settlement beyond the name radius: "X" in one
+    // feed and "X Bahnhof" in another, where X names the same Wikidata
+    // settlement and nothing else is said about the station.
+    let mut main_station_of = BTreeMap::<usize, BTreeSet<usize>>::new();
+    for (index, node) in nodes.iter().enumerate() {
+        for settlement in &node.settlements {
+            if residual_is_main_station_only(&settlement.residual) {
+                main_station_of
+                    .entry(settlement.entity)
+                    .or_default()
+                    .insert(index);
+            }
+        }
+    }
+    let spatial_pairs = spatial
+        .iter()
+        .map(|(_, left, right, _)| ((*left).min(*right), (*left).max(*right)))
+        .collect::<BTreeSet<_>>();
+    for members in main_station_of.values() {
+        let members = members.iter().copied().collect::<Vec<_>>();
+        for (offset, &left) in members.iter().enumerate() {
+            for &right in &members[offset + 1..] {
+                if !nodes[left].feeds.is_disjoint(&nodes[right].feeds)
+                    || spatial_pairs.contains(&(left, right))
+                {
+                    continue;
+                }
+                let distance = geo_distance_meters(nodes[left].location, nodes[right].location);
+                if distance <= STATION_IDENTITY_NAME_MAX_DISTANCE_METERS
+                    || distance > SETTLEMENT_MAIN_STATION_MAX_DISTANCE_METERS
+                {
+                    continue;
+                }
+                spatial.push((
+                    Rule::SettlementName,
+                    left,
+                    right,
+                    format!(
+                        "{:?} ~ {:?}: main station of one settlement at {} m",
+                        nodes[left].display_name,
+                        nodes[right].display_name,
+                        distance.round() as u32
+                    ),
+                ));
+            }
+        }
+    }
+
     // Distance-based matches must be unique per (node, other feed) both ways.
     let mut partner_count = BTreeMap::<(usize, String), BTreeSet<usize>>::new();
     for (_, left, right, _) in &spatial {
@@ -685,12 +1085,54 @@ pub(super) fn unify_stations(
                 .insert(*left);
         }
     }
+    // Several candidates in one other feed are not ambiguous when that feed
+    // simply lists the same station more than once under one name (DELFI's
+    // "Landau, Hauptbahnhof" as de:07313:8304 and de:07313:8304_G, or four
+    // "München Hbf" stop places): they are the same station to the matching
+    // node, so it takes the best of them (strongest rule, then nearest) and
+    // leaves the others to that feed's own clustering.
+    let pair_rule = spatial
+        .iter()
+        .map(|(rule, left, right, _)| ((*left.min(right), *left.max(right)), *rule))
+        .collect::<BTreeMap<_, _>>();
+    let mut suppressed_pairs = BTreeSet::<(usize, usize)>::new();
     let mut ambiguous_nodes = BTreeSet::<usize>::new();
     for ((node, _), partners) in &partner_count {
-        if partners.len() > 1 {
+        if partners.len() < 2 {
+            continue;
+        }
+        let partners = partners.iter().copied().collect::<Vec<_>>();
+        if !same_named_siblings(&nodes, &partners) {
             ambiguous_nodes.insert(*node);
+            continue;
+        }
+        let best = partners
+            .iter()
+            .copied()
+            .min_by(|left, right| {
+                let key = |other: usize| {
+                    (
+                        pair_rule[&((*node).min(other), (*node).max(other))],
+                        geo_distance_meters(nodes[*node].location, nodes[other].location),
+                    )
+                };
+                let (left_key, right_key) = (key(*left), key(*right));
+                left_key
+                    .0
+                    .cmp(&right_key.0)
+                    .then_with(|| left_key.1.total_cmp(&right_key.1))
+                    .then_with(|| left.cmp(right))
+            })
+            .expect("at least two partners");
+        for other in partners {
+            if other != best {
+                suppressed_pairs.insert(((*node).min(other), (*node).max(other)));
+            }
         }
     }
+    spatial.retain(|(_, left, right, _)| {
+        !suppressed_pairs.contains(&((*left).min(*right), (*left).max(*right)))
+    });
     for node in &ambiguous_nodes {
         let mut involved = BTreeSet::from([*node]);
         for (_, left, right, _) in &spatial {
@@ -806,6 +1248,7 @@ pub(super) fn unify_stations(
             Rule::Uic => stats.merged_by_uic_count += 1,
             Rule::Qid => stats.merged_by_wikidata_qid_count += 1,
             Rule::NameAndDistance => stats.merged_by_name_and_distance_count += 1,
+            Rule::SettlementName => stats.merged_by_settlement_name_count += 1,
             Rule::CloseCompatibleName => stats.merged_by_close_compatible_name_count += 1,
         }
     }
@@ -880,8 +1323,37 @@ pub(super) fn unify_stations(
     }
 }
 
+/// Candidates of one feed that carry the very same name (an identical name
+/// core shared pairwise): one feed's duplicate listing of one station.
+fn same_named_siblings(nodes: &[Node], candidates: &[usize]) -> bool {
+    candidates.iter().enumerate().all(|(offset, left)| {
+        candidates[offset + 1..].iter().all(|right| {
+            nodes[*left]
+                .name_cores
+                .iter()
+                .any(|core| nodes[*right].name_cores.contains(core))
+        })
+    })
+}
+
 fn best_name_rule(left: &Node, right: &Node, distance: f64) -> Option<Rule> {
     let mut best = None::<Rule>;
+    if distance <= STATION_IDENTITY_NAME_MAX_DISTANCE_METERS {
+        // A dual-place name "A - B" names place A as fully as "A" does.
+        let part_match = left.part_cores.iter().any(|part| {
+            right
+                .name_cores
+                .iter()
+                .any(|core| names_strongly_match(part, core))
+        }) || right.part_cores.iter().any(|part| {
+            left.name_cores
+                .iter()
+                .any(|core| names_strongly_match(part, core))
+        });
+        if part_match {
+            return Some(Rule::NameAndDistance);
+        }
+    }
     for left_core in &left.name_cores {
         for right_core in &right.name_cores {
             if names_strongly_match(left_core, right_core)
@@ -895,6 +1367,11 @@ fn best_name_rule(left: &Node, right: &Node, distance: f64) -> Option<Rule> {
                 best = Some(Rule::CloseCompatibleName);
             }
         }
+    }
+    if distance <= STATION_IDENTITY_NAME_MAX_DISTANCE_METERS
+        && settlements_match(&left.settlements, &right.settlements)
+    {
+        return Some(Rule::SettlementName);
     }
     if best.is_none()
         && distance <= STATION_IDENTITY_CLOSE_MAX_DISTANCE_METERS
@@ -972,7 +1449,7 @@ mod tests {
             .iter()
             .map(|(feed, station)| (*feed, station))
             .collect::<Vec<_>>();
-        unify_stations(&refs, &BTreeMap::new())
+        unify_stations(&refs, &BTreeMap::new(), None)
     }
 
     fn sid(id: &str) -> StationId {
@@ -1069,7 +1546,7 @@ mod tests {
             (sid("station-a-1"), "Q1234".to_string()),
             (sid("station-b-1"), "Q1234".to_string()),
         ]);
-        let outcome = unify_stations(&[("sncf", &left), ("db", &right)], &qids);
+        let outcome = unify_stations(&[("sncf", &left), ("db", &right)], &qids, None);
         assert_eq!(outcome.report.stats.merged_by_wikidata_qid_count, 1);
     }
 
@@ -1207,8 +1684,14 @@ mod tests {
     fn ambiguous_distance_candidates_are_recorded_not_guessed() {
         let outcome = run(&[
             ("a", station("station-a-1", "Bern", 46.9489, 7.4391, "a:1")),
-            ("b", station("station-b-1", "Bern", 46.9490, 7.4392, "b:1")),
-            ("b", station("station-b-2", "Bern", 46.9491, 7.4390, "b:2")),
+            (
+                "b",
+                station("station-b-1", "Bern Wankdorf", 46.9490, 7.4392, "b:1"),
+            ),
+            (
+                "b",
+                station("station-b-2", "Bern Bümpliz", 46.9491, 7.4390, "b:2"),
+            ),
         ]);
         assert!(outcome.remap.is_empty());
         assert!(
@@ -1217,6 +1700,23 @@ mod tests {
                 .ambiguities
                 .iter()
                 .any(|ambiguity| ambiguity.kind == "ambiguous_candidates")
+        );
+    }
+
+    #[test]
+    fn same_named_distance_candidates_take_the_nearest() {
+        let outcome = run(&[
+            ("a", station("station-a-1", "Bern", 46.9489, 7.4391, "a:1")),
+            ("b", station("station-b-1", "Bern", 46.9490, 7.4392, "b:1")),
+            ("b", station("station-b-2", "Bern", 46.9493, 7.4388, "b:2")),
+        ]);
+        assert_eq!(
+            outcome.remap.resolve(&sid("station-a-1")),
+            outcome.remap.resolve(&sid("station-b-1"))
+        );
+        assert_ne!(
+            outcome.remap.resolve(&sid("station-b-1")),
+            outcome.remap.resolve(&sid("station-b-2"))
         );
     }
 
@@ -1289,5 +1789,528 @@ mod tests {
             outcome.report.canonical_stations[0].evidence[0].kind,
             "same_station_id"
         );
+    }
+
+    fn run_with(
+        stations: &[(&str, Station)],
+        settlements: &SettlementNameIndex,
+    ) -> StationIdentityOutcome {
+        let refs = stations
+            .iter()
+            .map(|(feed, station)| (*feed, station))
+            .collect::<Vec<_>>();
+        unify_stations(&refs, &BTreeMap::new(), Some(settlements))
+    }
+
+    fn point(lat: f64, lon: f64) -> GeoPoint {
+        GeoPoint::new(lat, lon).expect("point")
+    }
+
+    #[test]
+    fn duplicate_listing_in_one_feed_is_not_an_ambiguity() {
+        // SNCF lists Landau (Pfalz) Hbf once, DELFI twice (8304 and 8304_G).
+        let outcome = run(&[
+            (
+                "sncf",
+                station(
+                    "station-sncf-landau",
+                    "Landau (Pfalz) Hbf",
+                    49.1982,
+                    8.1260,
+                    "s:1",
+                ),
+            ),
+            (
+                "delfi",
+                station(
+                    "station-delfi-a",
+                    "Landau, Hauptbahnhof",
+                    49.19796,
+                    8.125998,
+                    "d:8304",
+                ),
+            ),
+            (
+                "delfi",
+                station(
+                    "station-delfi-b",
+                    "Landau, Hauptbahnhof",
+                    49.197741,
+                    8.126204,
+                    "d:8304_G",
+                ),
+            ),
+        ]);
+        assert!(
+            outcome
+                .report
+                .ambiguities
+                .iter()
+                .all(|ambiguity| ambiguity.kind != "ambiguous_candidates")
+        );
+        // The nearer DELFI listing is the match; the other one stays DELFI's.
+        assert_eq!(
+            outcome.remap.resolve(&sid("station-sncf-landau")),
+            outcome.remap.resolve(&sid("station-delfi-a"))
+        );
+        assert_ne!(
+            outcome.remap.resolve(&sid("station-delfi-a")),
+            outcome.remap.resolve(&sid("station-delfi-b"))
+        );
+    }
+
+    #[test]
+    fn differently_named_candidates_in_one_feed_stay_ambiguous() {
+        let outcome = run(&[
+            (
+                "sbb",
+                station("station-sbb-basel", "Basel", 47.5476, 7.5897, "a:1"),
+            ),
+            (
+                "db",
+                station("station-db-sbb", "Basel SBB", 47.5474, 7.5895, "b:1"),
+            ),
+            (
+                "db",
+                station("station-db-bad", "Basel Bad Bf", 47.5478, 7.5899, "b:2"),
+            ),
+        ]);
+        assert!(
+            outcome
+                .report
+                .ambiguities
+                .iter()
+                .any(|ambiguity| ambiguity.kind == "ambiguous_candidates")
+        );
+        assert!(outcome.remap.is_empty());
+    }
+
+    fn settlement_index() -> SettlementNameIndex {
+        let mut index = SettlementNameIndex::default();
+        for name in ["Trier", "Trèves", "Treveris"] {
+            index.insert(name, 0, point(49.7499, 6.6371), 105_054);
+        }
+        for name in ["Frankfurt", "Francfort-sur-le-Main", "Frankfurt am Main"] {
+            index.insert(name, 1, point(50.1106, 8.6820), 760_656);
+        }
+        index.insert("Konz", 2, point(49.7000, 6.5800), 18_000);
+        index
+    }
+
+    #[test]
+    fn settlement_exonyms_identify_the_same_station() {
+        let index = settlement_index();
+        let outcome = run_with(
+            &[
+                (
+                    "sncf",
+                    station("station-sncf-treves", "Trèves", 49.7568, 6.6522, "s:1"),
+                ),
+                (
+                    "delfi",
+                    station(
+                        "station-delfi-trier",
+                        "Trier, Hauptbahnhof",
+                        49.756846,
+                        6.652453,
+                        "d:1",
+                    ),
+                ),
+                (
+                    "sncf",
+                    station(
+                        "station-sncf-ffm",
+                        "Francfort sur le Main",
+                        50.1073,
+                        8.6624,
+                        "s:2",
+                    ),
+                ),
+                (
+                    "delfi",
+                    station(
+                        "station-delfi-ffm",
+                        "Frankfurt (Main) Hauptbahnhof",
+                        50.106682,
+                        8.662828,
+                        "d:2",
+                    ),
+                ),
+                (
+                    "delfi",
+                    station(
+                        "station-delfi-ffm-tief",
+                        "Frankfurt (Main) Hauptbahnhof tief",
+                        50.10711,
+                        8.662561,
+                        "d:3",
+                    ),
+                ),
+            ],
+            &index,
+        );
+        assert_eq!(outcome.report.stats.merged_by_settlement_name_count, 2);
+        assert_eq!(
+            outcome.remap.resolve(&sid("station-sncf-treves")),
+            outcome.remap.resolve(&sid("station-delfi-trier"))
+        );
+        assert_eq!(
+            outcome.remap.resolve(&sid("station-sncf-ffm")),
+            outcome.remap.resolve(&sid("station-delfi-ffm"))
+        );
+        // "tief" is another platform level: the name says more than the place.
+        assert_ne!(
+            outcome.remap.resolve(&sid("station-delfi-ffm-tief")),
+            outcome.remap.resolve(&sid("station-delfi-ffm"))
+        );
+    }
+
+    #[test]
+    fn settlement_rule_keeps_other_stations_and_places_apart() {
+        let index = settlement_index();
+        let outcome = run_with(
+            &[
+                // Same place, but the DELFI stop is the south station.
+                (
+                    "sncf",
+                    station("station-sncf-treves", "Trèves", 49.7450, 6.6365, "s:1"),
+                ),
+                (
+                    "delfi",
+                    station("station-delfi-sud", "Trier Süd", 49.7446, 6.6367, "d:1"),
+                ),
+                // Different settlements next to each other.
+                (
+                    "sncf",
+                    station("station-sncf-konz", "Konz", 49.7020, 6.5790, "s:2"),
+                ),
+                (
+                    "delfi",
+                    station("station-delfi-x", "Treveris", 49.7030, 6.5800, "d:2"),
+                ),
+            ],
+            &index,
+        );
+        assert_eq!(outcome.report.stats.merged_by_settlement_name_count, 0);
+        assert!(outcome.remap.is_empty());
+    }
+
+    #[test]
+    fn main_stations_of_one_settlement_match_up_to_a_kilometre() {
+        let mut index = SettlementNameIndex::default();
+        index.insert("Voerde (Niederrhein)", 0, point(51.5975, 6.6806), 36_000);
+        index.insert("Voerde", 0, point(51.5975, 6.6806), 36_000);
+        let outcome = run_with(
+            &[
+                (
+                    "ovapi",
+                    station(
+                        "station-ov-voerde",
+                        "Voerde (Niederrhein)",
+                        51.5975224,
+                        6.6811994,
+                        "o:1",
+                    ),
+                ),
+                (
+                    "delfi",
+                    station(
+                        "station-delfi-voerde",
+                        "Voerde Bahnhof",
+                        51.597316,
+                        6.689179,
+                        "d:1",
+                    ),
+                ),
+                // Another station of the place: its name says more.
+                (
+                    "delfi",
+                    station(
+                        "station-delfi-industriepark",
+                        "Voerde Am Industriepark",
+                        51.6000,
+                        6.6830,
+                        "d:2",
+                    ),
+                ),
+            ],
+            &index,
+        );
+        assert_eq!(
+            outcome.remap.resolve(&sid("station-ov-voerde")),
+            outcome.remap.resolve(&sid("station-delfi-voerde"))
+        );
+        assert_ne!(
+            outcome.remap.resolve(&sid("station-ov-voerde")),
+            outcome.remap.resolve(&sid("station-delfi-industriepark"))
+        );
+        // Beyond a kilometre they stay apart.
+        let outcome = run_with(
+            &[
+                (
+                    "ovapi",
+                    station(
+                        "station-ov-voerde",
+                        "Voerde (Niederrhein)",
+                        51.5975,
+                        6.6700,
+                        "o:1",
+                    ),
+                ),
+                (
+                    "delfi",
+                    station(
+                        "station-delfi-voerde",
+                        "Voerde Bahnhof",
+                        51.5973,
+                        6.6892,
+                        "d:1",
+                    ),
+                ),
+            ],
+            &index,
+        );
+        assert!(outcome.remap.is_empty());
+    }
+
+    #[test]
+    fn only_place_qualifying_parentheses_are_dropped() {
+        for (name, plain) in [
+            ("Bünde (Westf)", "Bünde  "),
+            ("Voerde (Niederrhein)", "Voerde  "),
+            ("Clervaux (LU)", "Clervaux  "),
+            ("Westerhausen(Melle)", "Westerhausen "),
+            // "Main" reads as a main-station word: kept (the raw name still
+            // finds Frankfurt am Main).
+            ("Frankfurt (Main) Hbf", "Frankfurt (Main) Hbf"),
+            ("Mamer (Lycée), Gare", "Mamer (Lycée), Gare"),
+            ("Lille (Nord)", "Lille (Nord)"),
+            ("Bünde (Westf) (tief)", "Bünde   (tief)"),
+            ("Bern (Gleis 7)", "Bern (Gleis 7)"),
+        ] {
+            assert_eq!(strip_parenthesised(name), plain, "{name}");
+        }
+    }
+
+    #[test]
+    fn regional_qualifier_and_bus_forecourt_do_not_split_a_main_station() {
+        let mut index = SettlementNameIndex::default();
+        index.insert("Bünde", 0, point(52.2000, 8.5800), 45_000);
+        let outcome = run_with(
+            &[
+                (
+                    "ovapi",
+                    station(
+                        "station-ov-bunde",
+                        "Bünde (Westf)",
+                        52.20217,
+                        8.57414,
+                        "o:1",
+                    ),
+                ),
+                (
+                    "delfi",
+                    station(
+                        "station-delfi-bunde",
+                        "Bünde, Bahnhof/ZOB",
+                        52.201981,
+                        8.574518,
+                        "d:1",
+                    ),
+                ),
+                // A named stop of the place is another station.
+                (
+                    "delfi",
+                    station("station-delfi-sud", "Bünde Süd", 52.2015, 8.5750, "d:2"),
+                ),
+            ],
+            &index,
+        );
+        assert_eq!(
+            outcome.remap.resolve(&sid("station-ov-bunde")),
+            outcome.remap.resolve(&sid("station-delfi-bunde"))
+        );
+        assert_ne!(
+            outcome.remap.resolve(&sid("station-ov-bunde")),
+            outcome.remap.resolve(&sid("station-delfi-sud"))
+        );
+        assert!(residual_is_main_station_only(&BTreeSet::from([
+            "main".to_string(),
+            "zob".to_string()
+        ])));
+        assert!(!residual_is_main_station_only(&BTreeSet::from([
+            "westf".to_string()
+        ])));
+    }
+
+    #[test]
+    fn settlement_rule_needs_proximity() {
+        let index = settlement_index();
+        let outcome = run_with(
+            &[
+                (
+                    "sncf",
+                    station("station-sncf-treves", "Trèves", 49.7568, 6.6522, "s:1"),
+                ),
+                (
+                    "delfi",
+                    // Beyond a kilometre: not the same main station.
+                    station("station-delfi-trier", "Trier", 49.7700, 6.6700, "d:1"),
+                ),
+            ],
+            &index,
+        );
+        assert!(outcome.remap.is_empty());
+    }
+
+    #[test]
+    fn dual_place_name_matches_its_first_place() {
+        let outcome = run(&[
+            (
+                "ovapi",
+                station("station-ov-chambery", "Chambéry", 45.571982, 5.91867, "o:1"),
+            ),
+            (
+                "sncf",
+                station(
+                    "station-sncf-chambery",
+                    "Chambéry - Challes-les-Eaux",
+                    45.571398,
+                    5.919650,
+                    "s:1",
+                ),
+            ),
+        ]);
+        assert_eq!(outcome.report.stats.merged_by_name_and_distance_count, 1);
+        // A hyphenated single place is not a dual name.
+        assert!(dual_name_part_cores("Trier-Zewen").is_empty());
+        let outcome = run(&[
+            (
+                "a",
+                station("station-a-trier", "Trier", 49.7200, 6.5809, "a:1"),
+            ),
+            (
+                "b",
+                station("station-b-zewen", "Trier-Zewen", 49.7212, 6.5820, "b:1"),
+            ),
+        ]);
+        assert!(outcome.remap.is_empty());
+    }
+
+    /// (feed, station id, neighbour locations).
+    type ServedNext<'a> = (&'a str, &'a str, &'a [(f64, f64)]);
+
+    fn misplaced_case(
+        stations: &[(&str, &str, &str, f64, f64)],
+        neighbours: &[ServedNext<'_>],
+    ) -> Vec<MisplacedStationRepair> {
+        let ids = stations
+            .iter()
+            .map(|(_, id, _, _, _)| sid(id))
+            .collect::<Vec<_>>();
+        let placed = stations
+            .iter()
+            .zip(&ids)
+            .map(|((feed, _, name, lat, lon), id)| PlacedStation {
+                feed,
+                station_id: id,
+                name,
+                location: point(*lat, *lon),
+            })
+            .collect::<Vec<_>>();
+        let neighbours = neighbours
+            .iter()
+            .map(|(feed, id, points)| {
+                (
+                    (feed.to_string(), sid(id)),
+                    points.iter().map(|(lat, lon)| point(*lat, *lon)).collect(),
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+        find_misplaced_feed_stations(&placed, &neighbours)
+    }
+
+    const MELLE: (f64, f64) = (52.2093, 8.3432);
+    const WISSINGEN: (f64, f64) = (52.2582, 8.2050);
+
+    #[test]
+    fn station_served_between_stops_near_its_twin_moves_to_the_twin() {
+        let repairs = misplaced_case(
+            &[
+                // OVapi geocoded the Melle station to Westerhausen in the Harz.
+                (
+                    "ovapi",
+                    "station-ov-westerhausen",
+                    "Westerhausen",
+                    51.8050,
+                    11.0557,
+                ),
+                (
+                    "delfi",
+                    "station-delfi-westerhausen",
+                    "Westerhausen(Melle)",
+                    52.2363,
+                    8.2786,
+                ),
+            ],
+            &[("ovapi", "station-ov-westerhausen", &[MELLE, WISSINGEN])],
+        );
+        assert_eq!(repairs.len(), 1);
+        assert_eq!(repairs[0].station_id, sid("station-ov-westerhausen"));
+        assert_eq!(
+            repairs[0].twin_station_id,
+            sid("station-delfi-westerhausen")
+        );
+        assert_eq!(repairs[0].to, point(52.2363, 8.2786));
+    }
+
+    #[test]
+    fn correctly_placed_or_ambiguous_stations_stay() {
+        // Served around its own location: a same-named place 40 km away is
+        // another place.
+        let own = misplaced_case(
+            &[
+                ("a", "station-a-neustadt", "Neustadt", 50.0000, 8.0000),
+                ("b", "station-b-neustadt", "Neustadt", 50.3000, 8.2000),
+            ],
+            &[("a", "station-a-neustadt", &[(50.05, 8.05), (49.95, 7.95)])],
+        );
+        assert!(own.is_empty());
+        // Twins that are two places: no single place to move to.
+        let two = misplaced_case(
+            &[
+                ("ovapi", "station-ov-w", "Westerhausen", 51.8050, 11.0557),
+                ("delfi", "station-d-w1", "Westerhausen", 52.2363, 8.2786),
+                ("delfi", "station-d-w2", "Westerhausen", 52.9000, 9.5000),
+            ],
+            &[("ovapi", "station-ov-w", &[MELLE, WISSINGEN])],
+        );
+        assert!(two.is_empty());
+        // A same-named station of another feed nearby: placement is not the
+        // problem.
+        let near = misplaced_case(
+            &[
+                ("ovapi", "station-ov-w", "Westerhausen", 51.8050, 11.0557),
+                ("delfi", "station-d-harz", "Westerhausen", 51.8060, 11.0600),
+                ("delfi", "station-d-melle", "Westerhausen", 52.2363, 8.2786),
+            ],
+            &[("ovapi", "station-ov-w", &[MELLE, WISSINGEN])],
+        );
+        assert!(near.is_empty());
+        // No timetable evidence: nothing moves.
+        let unserved = misplaced_case(
+            &[
+                ("ovapi", "station-ov-w", "Westerhausen", 51.8050, 11.0557),
+                (
+                    "delfi",
+                    "station-d-melle",
+                    "Westerhausen(Melle)",
+                    52.2363,
+                    8.2786,
+                ),
+            ],
+            &[],
+        );
+        assert!(unserved.is_empty());
     }
 }

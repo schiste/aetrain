@@ -1148,13 +1148,32 @@ fn load_gtfs_stations(path: &Path) -> Result<LoadedGtfsStations> {
         .by_name(&stops_entry)
         .context("missing stops.txt in GTFS archive")?;
     let mut reader = ReaderBuilder::new().trim(Trim::All).from_reader(stops);
+    let rows = reader
+        .deserialize::<GtfsStopRow>()
+        .map(|row| row.context("failed to parse GTFS stop"))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(collect_gtfs_station_areas(rows))
+}
 
+/// Folds GTFS `stops.txt` rows into one station area per station key (the
+/// parent station, or the stop itself when it has none).
+///
+/// The parent row (`location_type = 1`) is the station's own record: its name
+/// and coordinate win over whichever child row happened to come first in the
+/// file. Feeds list children before parents, and a child can be a bus bay of
+/// the rail stop area ("[Woerden] OV halte Stationsplein Zuid" under the
+/// `Woerden` stop area) or a platform 100 m down the line, so "first row wins"
+/// gave stations a bus-stop name and a platform-end coordinate. Entrances,
+/// generic nodes and boarding areas (`location_type` 2-4, ÖBB's "Zugang") never
+/// name or place a station. The station area keeps the UIC code of its first
+/// row, so station ids do not move.
+fn collect_gtfs_station_areas(rows: Vec<GtfsStopRow>) -> LoadedGtfsStations {
     let mut stop_to_station_key = HashMap::new();
-    let mut areas = BTreeMap::<String, GtfsStationArea>::new();
+    let mut areas = BTreeMap::<String, (GtfsStationArea, bool)>::new();
+    let mut unplaced_parent_names = HashMap::<String, String>::new();
     let mut drops = IngestDropStats::default();
 
-    for row in reader.deserialize::<GtfsStopRow>() {
-        let row = row.context("failed to parse GTFS stop")?;
+    for row in rows {
         let location_type = row.location_type.unwrap_or(0);
         let stop_id = row.stop_id.trim().to_string();
         let station_key = if location_type == 1 {
@@ -1168,16 +1187,47 @@ fn load_gtfs_stations(path: &Path) -> Result<LoadedGtfsStations> {
                 .to_string()
         };
         stop_to_station_key.insert(stop_id.clone(), station_key.clone());
+        if location_type >= 2 {
+            continue;
+        }
+        let is_parent = location_type == 1;
 
         let display_name = row.stop_name.trim().to_string();
-        if is_placeholder_station_name(&display_name) {
-            drops.placeholder_station_name_count += 1;
+        let usable_name = !is_placeholder_station_name(&display_name);
+        let location = validate_lat_lon(row.stop_lat, row.stop_lon).ok();
+
+        if is_parent
+            && let Some((area, from_parent)) = areas.get_mut(&station_key)
+            && !*from_parent
+        {
+            // The parent arrives after a child: it names and places the area.
+            if usable_name {
+                area.display_name = display_name;
+            }
+            if let Some(location) = location {
+                area.location = location;
+            }
+            *from_parent = true;
+            drops.record_duplicate_station_key(&station_key);
             continue;
         }
 
-        let Ok(location) = validate_lat_lon(row.stop_lat, row.stop_lon) else {
-            drops.invalid_coordinate_count += 1;
+        if !usable_name {
+            drops.placeholder_station_name_count += 1;
             continue;
+        }
+        let Some(location) = location else {
+            drops.invalid_coordinate_count += 1;
+            if is_parent {
+                // A parent without a usable coordinate still names the area
+                // its children will place.
+                unplaced_parent_names.insert(station_key, display_name);
+            }
+            continue;
+        };
+        let (display_name, named_by_parent) = match unplaced_parent_names.remove(&station_key) {
+            Some(parent_name) if !is_parent => (parent_name, true),
+            _ => (display_name, is_parent),
         };
 
         let candidate = GtfsStationArea {
@@ -1189,16 +1239,21 @@ fn load_gtfs_stations(path: &Path) -> Result<LoadedGtfsStations> {
 
         match areas.entry(station_key) {
             std::collections::btree_map::Entry::Vacant(slot) => {
-                slot.insert(candidate);
+                slot.insert((candidate, named_by_parent));
             }
             std::collections::btree_map::Entry::Occupied(slot) => {
-                // First occurrence wins; record the key so the collapse is visible.
+                // Otherwise the first occurrence wins; record the key so the
+                // collapse is visible.
                 drops.record_duplicate_station_key(slot.key());
             }
         }
     }
 
-    Ok((areas.into_values().collect(), stop_to_station_key, drops))
+    (
+        areas.into_values().map(|(area, _)| area).collect(),
+        stop_to_station_key,
+        drops,
+    )
 }
 
 type NormalizeStationsResult = (
@@ -1546,12 +1601,9 @@ fn normalize_gtfs_only_stations(
         }
         cluster.station_keys.push(station.station_key.clone());
         cluster.station_ids.push(station_id);
-        cluster.display_names.push(station.display_name.clone());
-        record_display_name_priority(
-            &mut cluster.display_name_priorities,
-            &station.display_name,
-            0,
-        );
+        let city_basis_name = gtfs_city_basis_name(&station.display_name);
+        record_display_name_priority(&mut cluster.display_name_priorities, &city_basis_name, 0);
+        cluster.display_names.push(city_basis_name);
         cluster.aliases.insert(station.display_name.clone());
         cluster.lat_sum += station.location.lat();
         cluster.lon_sum += station.location.lon();
@@ -3347,17 +3399,21 @@ fn resolve_station_override(
 }
 
 fn derive_gtfs_basic_city_stems(gtfs_stations: &[GtfsStationArea]) -> HashMap<String, String> {
+    let usable_cut = |tokens: &[String], prefix_len: usize| {
+        !is_elision_token(&tokens[prefix_len])
+            && is_usable_city_name_prefix(&tokens[..prefix_len].join(" "))
+    };
     let mut prefix_groups = HashMap::<String, Vec<(String, GeoPoint)>>::new();
     for station in gtfs_stations {
-        let tokens = normalize_name(&station.display_name)
+        let tokens = normalize_name(&gtfs_city_basis_name(&station.display_name))
             .split_whitespace()
             .map(str::to_string)
             .collect::<Vec<_>>();
         for prefix_len in 1..tokens.len() {
-            let prefix = tokens[..prefix_len].join(" ");
-            if !is_usable_city_name_prefix(&prefix) {
+            if !usable_cut(&tokens, prefix_len) {
                 continue;
             }
+            let prefix = tokens[..prefix_len].join(" ");
             prefix_groups
                 .entry(prefix)
                 .or_default()
@@ -3367,7 +3423,7 @@ fn derive_gtfs_basic_city_stems(gtfs_stations: &[GtfsStationArea]) -> HashMap<St
 
     let mut stems = HashMap::new();
     for station in gtfs_stations {
-        let normalized = normalize_name(&station.display_name);
+        let normalized = normalize_name(&gtfs_city_basis_name(&station.display_name));
         let tokens = normalized
             .split_whitespace()
             .map(str::to_string)
@@ -3375,10 +3431,10 @@ fn derive_gtfs_basic_city_stems(gtfs_stations: &[GtfsStationArea]) -> HashMap<St
         let mut chosen = normalized.clone();
 
         for prefix_len in (1..tokens.len()).rev() {
-            let prefix = tokens[..prefix_len].join(" ");
-            if !is_usable_city_name_prefix(&prefix) {
+            if !usable_cut(&tokens, prefix_len) {
                 continue;
             }
+            let prefix = tokens[..prefix_len].join(" ");
             let Some(matches) = prefix_groups.get(&prefix) else {
                 continue;
             };
@@ -3408,7 +3464,7 @@ fn assign_gtfs_basic_cluster_keys(
         let stem = stems
             .get(&station.station_key)
             .cloned()
-            .unwrap_or_else(|| normalize_name(&station.display_name));
+            .unwrap_or_else(|| normalize_name(&gtfs_city_basis_name(&station.display_name)));
         grouped.entry(stem).or_default().push(station);
     }
 
@@ -4415,9 +4471,64 @@ fn derived_fallback_urban_city_display_name(parent_key: &str) -> Option<String> 
     Some(title_case(&normalized))
 }
 
+/// Words that join the parts of a place name ("Château-d'Oex", "Neustadt an
+/// der Aisch", "Neustift b Passau"). A city name never ends on one: cutting
+/// "Château-d'Oex" and "Château-d'Hauteville" at "chateau d" made a city
+/// called "Chateau D".
+const PLACE_NAME_CONNECTOR_TOKENS: &[&str] = &[
+    "a", "am", "an", "au", "aux", "b", "bei", "bij", "d", "da", "das", "de", "dei", "del", "della",
+    "delle", "der", "des", "di", "do", "dos", "du", "en", "et", "i", "im", "in", "l", "la", "le",
+    "les", "ob", "op", "sous", "sur", "und", "van", "y",
+];
+
+/// Elision markers: the token after them belongs to the same name part, so a
+/// prefix may not stop right before them ("chateau" | "d oex").
+fn is_elision_token(token: &str) -> bool {
+    matches!(token, "d" | "l")
+}
+
+/// The name a GTFS station contributes to its city's name and stem.
+///
+/// DELFI prefixes S-Bahn stops with the mode letter: "S Potsdam Hauptbahnhof",
+/// and names Berlin's "S Spandau Bhf (Berlin)". The letter carries no place
+/// identity (it made cities named "S" and "S Potsdam"); the trailing
+/// parenthesis of such a stop is its city ("Berlin Spandau Bhf"). "S+U" / "S U"
+/// stops are left as they are: the urban-interchange eligibility rules read
+/// that marker to attach them to their parent city. Only an upper-case
+/// standalone "S" counts, so "'s-Hertogenbosch" and "S-chanf" are left alone.
+fn gtfs_city_basis_name(display_name: &str) -> String {
+    let trimmed = display_name.trim();
+    let Some(rest) = trimmed
+        .split_once(char::is_whitespace)
+        .filter(|(first, _)| *first == "S")
+        .map(|(_, rest)| rest.trim())
+    else {
+        return trimmed.to_string();
+    };
+    if rest.is_empty() || rest.split_whitespace().next() == Some("U") {
+        return trimmed.to_string();
+    }
+    if let Some(inner) = rest.strip_suffix(')')
+        && let Some((head, city)) = inner.rsplit_once('(')
+    {
+        let (head, city) = (head.trim(), city.trim());
+        if !head.is_empty() && !city.is_empty() {
+            return format!("{city} {head}");
+        }
+    }
+    rest.to_string()
+}
+
 fn is_usable_city_name_prefix(prefix: &str) -> bool {
     let tokens = prefix.split_whitespace().collect::<Vec<_>>();
     if tokens.is_empty() {
+        return false;
+    }
+    if tokens.len() > 1
+        && tokens
+            .last()
+            .is_some_and(|token| PLACE_NAME_CONNECTOR_TOKENS.contains(token))
+    {
         return false;
     }
 
@@ -5730,6 +5841,94 @@ A,Paris Nord Again,48.9,2.4,1,\n",
         let _ = fs::remove_file(zip_path);
     }
 
+    fn stop_row(id: &str, name: &str, lat: f64, lon: f64, kind: u8, parent: &str) -> GtfsStopRow {
+        GtfsStopRow {
+            stop_id: id.to_string(),
+            stop_name: name.to_string(),
+            stop_lat: lat,
+            stop_lon: lon,
+            location_type: Some(kind),
+            parent_station: (!parent.is_empty()).then(|| parent.to_string()),
+        }
+    }
+
+    #[test]
+    fn gtfs_station_area_takes_parent_name_and_location_over_earlier_child() {
+        // OVapi: a rail-replacement bus bay is listed before its stop area.
+        let (areas, stop_map, _) = collect_gtfs_station_areas(vec![
+            stop_row(
+                "2860463",
+                "[Woerden] OV halte Stationsplein Zuid",
+                52.084174,
+                4.892854,
+                0,
+                "stoparea:18083",
+            ),
+            stop_row("2994161", "Woerden", 52.08497, 4.89314, 0, "stoparea:18083"),
+            stop_row("stoparea:18083", "Woerden", 52.08510, 4.89259, 1, ""),
+        ]);
+        assert_eq!(areas.len(), 1);
+        assert_eq!(areas[0].station_key, "stoparea:18083");
+        assert_eq!(areas[0].display_name, "Woerden");
+        assert!((areas[0].location.lat() - 52.08510).abs() < 1e-9);
+        // The UIC-like code of the first row is kept, so the station id is stable.
+        assert_eq!(areas[0].uic_code.as_deref(), Some("2860463"));
+        assert_eq!(
+            stop_map.get("2860463").map(String::as_str),
+            Some("stoparea:18083")
+        );
+    }
+
+    #[test]
+    fn gtfs_station_area_ignores_entrances_and_keeps_name_of_unplaced_parent() {
+        let (areas, _, drops) = collect_gtfs_station_areas(vec![
+            // ÖBB entrance nodes never name a station.
+            stop_row("at:41:3087:3", "Zugang", 47.7739, 16.3243, 2, "Pat:41:3087"),
+            stop_row(
+                "at:41:3087:0:1",
+                "Ebreichsdorf",
+                47.7740,
+                16.3240,
+                0,
+                "Pat:41:3087",
+            ),
+            // OVapi: the stop area has a 0,0 placeholder coordinate.
+            stop_row("stoparea:638927", "Vilvoorde", 0.0, 0.0, 1, ""),
+            stop_row(
+                "4177295",
+                "[Vilvoorde] Perron",
+                50.9287,
+                4.4231,
+                0,
+                "stoparea:638927",
+            ),
+        ]);
+        assert_eq!(areas.len(), 2);
+        let ebreichsdorf = areas
+            .iter()
+            .find(|area| area.station_key == "Pat:41:3087")
+            .expect("ÖBB area");
+        assert_eq!(ebreichsdorf.display_name, "Ebreichsdorf");
+        let vilvoorde = areas
+            .iter()
+            .find(|area| area.station_key == "stoparea:638927")
+            .expect("OVapi area");
+        assert_eq!(vilvoorde.display_name, "Vilvoorde");
+        assert!((vilvoorde.location.lat() - 50.9287).abs() < 1e-9);
+        assert_eq!(drops.invalid_coordinate_count, 1);
+    }
+
+    #[test]
+    fn gtfs_station_area_without_parent_row_keeps_first_child() {
+        let (areas, _, drops) = collect_gtfs_station_areas(vec![
+            stop_row("de:1:1", "Landau, Hauptbahnhof", 49.198, 8.126, 0, ""),
+            stop_row("de:1:1", "Landau Hbf Gleis 2", 49.199, 8.127, 0, ""),
+        ]);
+        assert_eq!(areas.len(), 1);
+        assert_eq!(areas[0].display_name, "Landau, Hauptbahnhof");
+        assert_eq!(drops.duplicate_station_key_count, 1);
+    }
+
     #[test]
     fn parse_lat_lon_pair_rejects_out_of_range_values() {
         assert!(parse_lat_lon_pair("48.85, 2.35").is_ok());
@@ -6535,6 +6734,86 @@ T1,08:00:00,08:05:00,StopArea:GOLDAU,1\n",
         let stems = derive_gtfs_basic_city_stems(&stations);
         assert_ne!(stems.get("s1").map(String::as_str), Some("s u"));
         assert_ne!(stems.get("s2").map(String::as_str), Some("s u"));
+    }
+
+    fn area(key: &str, name: &str, lat: f64, lon: f64) -> GtfsStationArea {
+        GtfsStationArea {
+            station_key: key.to_string(),
+            display_name: name.to_string(),
+            location: crate::test_util::point(lat, lon),
+            uic_code: None,
+        }
+    }
+
+    #[test]
+    fn gtfs_city_basis_name_drops_urban_mode_prefix() {
+        assert_eq!(
+            gtfs_city_basis_name("S Potsdam Hauptbahnhof"),
+            "Potsdam Hauptbahnhof"
+        );
+        // The interchange marker is read by the eligibility rules: kept.
+        assert_eq!(
+            gtfs_city_basis_name("S+U Berlin Hauptbahnhof"),
+            "S+U Berlin Hauptbahnhof"
+        );
+        assert_eq!(gtfs_city_basis_name("S U Yorckstr"), "S U Yorckstr");
+        assert_eq!(
+            gtfs_city_basis_name("S Spandau Bhf (Berlin)"),
+            "Berlin Spandau Bhf"
+        );
+        assert_eq!(gtfs_city_basis_name("U Alexanderplatz"), "U Alexanderplatz");
+        // Near misses: not a standalone upper-case mode token.
+        assert_eq!(gtfs_city_basis_name("'s-Hertogenbosch"), "'s-Hertogenbosch");
+        assert_eq!(gtfs_city_basis_name("S-chanf"), "S-chanf");
+        assert_eq!(gtfs_city_basis_name("Sargans"), "Sargans");
+        assert_eq!(gtfs_city_basis_name("s Gravenhage"), "s Gravenhage");
+        // Without a mode prefix a trailing parenthesis is a region qualifier.
+        assert_eq!(gtfs_city_basis_name("Landau (Pfalz)"), "Landau (Pfalz)");
+    }
+
+    #[test]
+    fn gtfs_basic_stem_ignores_urban_mode_prefix() {
+        let stations = vec![
+            area("p1", "S Potsdam Hauptbahnhof", 52.3919, 13.0667),
+            area("p2", "Potsdam, Charlottenhof Bahnhof", 52.3929, 13.0367),
+            area("b1", "S Spandau Bhf (Berlin)", 52.5346, 13.1978),
+            area("b2", "S Ostbahnhof (Berlin)", 52.5107, 13.4351),
+        ];
+        let stems = derive_gtfs_basic_city_stems(&stations);
+        assert_eq!(stems.get("p1").map(String::as_str), Some("potsdam"));
+        assert_eq!(stems.get("p2").map(String::as_str), Some("potsdam"));
+        assert_eq!(stems.get("b1").map(String::as_str), Some("berlin"));
+        assert_eq!(stems.get("b2").map(String::as_str), Some("berlin"));
+    }
+
+    #[test]
+    fn gtfs_basic_stem_never_cuts_at_a_connector_or_before_an_elision() {
+        let stations = vec![
+            area("o1", "Château-d'Oex", 46.4749, 7.1322),
+            area("o2", "Château-d'Oex La Palaz", 46.4759, 7.1438),
+            area("h1", "Château-d'Hauteville", 46.4685, 6.8653),
+        ];
+        let stems = derive_gtfs_basic_city_stems(&stations);
+        assert_eq!(stems.get("o1").map(String::as_str), Some("chateau d oex"));
+        // "chateau d oex la" ends on a connector and "chateau" stops before an
+        // elision: the halt keeps its full name rather than "chateau d".
+        assert_eq!(
+            stems.get("o2").map(String::as_str),
+            Some("chateau d oex la palaz")
+        );
+        assert_eq!(
+            stems.get("h1").map(String::as_str),
+            Some("chateau d hauteville")
+        );
+        // Near miss: a hyphenated district still groups under its town.
+        let stations = vec![
+            area("t1", "Trier, Hauptbahnhof", 49.7568, 6.6525),
+            area("t2", "Trier-Zewen", 49.7200, 6.5809),
+        ];
+        let stems = derive_gtfs_basic_city_stems(&stations);
+        assert_eq!(stems.get("t2").map(String::as_str), Some("trier"));
+        assert!(!is_usable_city_name_prefix("neustift b"));
+        assert!(is_usable_city_name_prefix("neustift b passau"));
     }
 
     #[test]
