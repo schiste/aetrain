@@ -565,6 +565,129 @@ impl SettlementNameIndex {
     }
 }
 
+/// Below this offset a feed's placement is left to the name rules.
+const MISPLACED_STATION_MIN_OFFSET_METERS: f64 = 10_000.0;
+/// Twins farther away than this are other places of the same name.
+const MISPLACED_STATION_MAX_OFFSET_METERS: f64 = 300_000.0;
+/// All twins of a misplaced station must be one place.
+const MISPLACED_TWIN_SPREAD_METERS: f64 = 1_000.0;
+
+/// One feed's station as the misplacement check sees it.
+pub(super) struct PlacedStation<'a> {
+    pub(super) feed: &'a str,
+    pub(super) station_id: &'a StationId,
+    pub(super) name: &'a str,
+    pub(super) location: GeoPoint,
+}
+
+/// A station a feed placed far from where it is, and the place its
+/// same-named twin in other feeds gives it.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct MisplacedStationRepair {
+    pub(super) feed: String,
+    pub(super) station_id: StationId,
+    pub(super) twin_station_id: StationId,
+    pub(super) to: GeoPoint,
+    pub(super) offset_m: f64,
+}
+
+/// Station-name core without parenthesised qualifiers: DELFI's
+/// "Westerhausen(Melle)" names the place OVapi calls "Westerhausen".
+fn place_name_core(name: &str) -> BTreeSet<String> {
+    let mut plain = String::with_capacity(name.len());
+    let mut depth = 0usize;
+    for ch in name.chars() {
+        match ch {
+            '(' => {
+                depth += 1;
+                plain.push(' ');
+            }
+            ')' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => plain.push(ch),
+            _ => {}
+        }
+    }
+    station_name_core(&plain)
+}
+
+/// Finds stations a feed placed 10–300 km away from the place every other
+/// feed gives a station of the same name: OVapi puts "Westerhausen" (Melle)
+/// in the Harz, SNCB puts "PASSAU HBF" one degree of latitude south. The
+/// feed's own timetable is the evidence: every stop the station is served
+/// next to is nearer the twin than the station, and far from the station.
+/// A correctly placed station has its neighbours around it, so it never
+/// qualifies; a station with a same-named place nearby (within 10 km) or
+/// with twins that are several places is left alone.
+pub(super) fn find_misplaced_feed_stations(
+    stations: &[PlacedStation<'_>],
+    neighbours: &BTreeMap<(String, StationId), Vec<GeoPoint>>,
+) -> Vec<MisplacedStationRepair> {
+    let cores = stations
+        .iter()
+        .map(|station| place_name_core(station.name))
+        .collect::<Vec<_>>();
+    let mut by_core = BTreeMap::<&BTreeSet<String>, Vec<usize>>::new();
+    for (index, core) in cores.iter().enumerate() {
+        if core.iter().any(|token| token != "main") {
+            by_core.entry(core).or_default().push(index);
+        }
+    }
+    let mut repairs = Vec::new();
+    for (index, station) in stations.iter().enumerate() {
+        let Some(adjacent) = neighbours
+            .get(&(station.feed.to_string(), station.station_id.clone()))
+            .filter(|adjacent| !adjacent.is_empty())
+        else {
+            continue;
+        };
+        let Some(same_named) = by_core.get(&cores[index]) else {
+            continue;
+        };
+        let mut twins = same_named
+            .iter()
+            .map(|&other| &stations[other])
+            .filter(|other| other.feed != station.feed)
+            .map(|other| (other, geo_distance_meters(station.location, other.location)))
+            .collect::<Vec<_>>();
+        if twins
+            .iter()
+            .any(|(_, distance)| *distance < MISPLACED_STATION_MIN_OFFSET_METERS)
+        {
+            continue;
+        }
+        twins.retain(|(_, distance)| *distance <= MISPLACED_STATION_MAX_OFFSET_METERS);
+        twins.sort_by(|left, right| {
+            left.0
+                .station_id
+                .cmp(right.0.station_id)
+                .then_with(|| left.0.feed.cmp(right.0.feed))
+        });
+        let Some(&(twin, offset_m)) = twins.first() else {
+            continue;
+        };
+        if twins.iter().any(|(other, _)| {
+            geo_distance_meters(twin.location, other.location) > MISPLACED_TWIN_SPREAD_METERS
+        }) {
+            continue;
+        }
+        let served_at_twin = adjacent.iter().all(|neighbour| {
+            let from_station = geo_distance_meters(*neighbour, station.location);
+            from_station > offset_m / 2.0
+                && geo_distance_meters(*neighbour, twin.location) < from_station
+        });
+        if served_at_twin {
+            repairs.push(MisplacedStationRepair {
+                feed: station.feed.to_string(),
+                station_id: station.station_id.clone(),
+                twin_station_id: twin.station_id.clone(),
+                to: twin.location,
+                offset_m,
+            });
+        }
+    }
+    repairs
+}
+
 /// Words that may differ between two names of one station once the place
 /// itself is identified: the main-station marker and descriptors.
 pub(super) fn residual_is_main_station_only(residual: &BTreeSet<String>) -> bool {
@@ -1796,5 +1919,122 @@ mod tests {
             ),
         ]);
         assert!(outcome.remap.is_empty());
+    }
+
+    /// (feed, station id, neighbour locations).
+    type ServedNext<'a> = (&'a str, &'a str, &'a [(f64, f64)]);
+
+    fn misplaced_case(
+        stations: &[(&str, &str, &str, f64, f64)],
+        neighbours: &[ServedNext<'_>],
+    ) -> Vec<MisplacedStationRepair> {
+        let ids = stations
+            .iter()
+            .map(|(_, id, _, _, _)| sid(id))
+            .collect::<Vec<_>>();
+        let placed = stations
+            .iter()
+            .zip(&ids)
+            .map(|((feed, _, name, lat, lon), id)| PlacedStation {
+                feed,
+                station_id: id,
+                name,
+                location: point(*lat, *lon),
+            })
+            .collect::<Vec<_>>();
+        let neighbours = neighbours
+            .iter()
+            .map(|(feed, id, points)| {
+                (
+                    (feed.to_string(), sid(id)),
+                    points.iter().map(|(lat, lon)| point(*lat, *lon)).collect(),
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+        find_misplaced_feed_stations(&placed, &neighbours)
+    }
+
+    const MELLE: (f64, f64) = (52.2093, 8.3432);
+    const WISSINGEN: (f64, f64) = (52.2582, 8.2050);
+
+    #[test]
+    fn station_served_between_stops_near_its_twin_moves_to_the_twin() {
+        let repairs = misplaced_case(
+            &[
+                // OVapi geocoded the Melle station to Westerhausen in the Harz.
+                (
+                    "ovapi",
+                    "station-ov-westerhausen",
+                    "Westerhausen",
+                    51.8050,
+                    11.0557,
+                ),
+                (
+                    "delfi",
+                    "station-delfi-westerhausen",
+                    "Westerhausen(Melle)",
+                    52.2363,
+                    8.2786,
+                ),
+            ],
+            &[("ovapi", "station-ov-westerhausen", &[MELLE, WISSINGEN])],
+        );
+        assert_eq!(repairs.len(), 1);
+        assert_eq!(repairs[0].station_id, sid("station-ov-westerhausen"));
+        assert_eq!(
+            repairs[0].twin_station_id,
+            sid("station-delfi-westerhausen")
+        );
+        assert_eq!(repairs[0].to, point(52.2363, 8.2786));
+    }
+
+    #[test]
+    fn correctly_placed_or_ambiguous_stations_stay() {
+        // Served around its own location: a same-named place 40 km away is
+        // another place.
+        let own = misplaced_case(
+            &[
+                ("a", "station-a-neustadt", "Neustadt", 50.0000, 8.0000),
+                ("b", "station-b-neustadt", "Neustadt", 50.3000, 8.2000),
+            ],
+            &[("a", "station-a-neustadt", &[(50.05, 8.05), (49.95, 7.95)])],
+        );
+        assert!(own.is_empty());
+        // Twins that are two places: no single place to move to.
+        let two = misplaced_case(
+            &[
+                ("ovapi", "station-ov-w", "Westerhausen", 51.8050, 11.0557),
+                ("delfi", "station-d-w1", "Westerhausen", 52.2363, 8.2786),
+                ("delfi", "station-d-w2", "Westerhausen", 52.9000, 9.5000),
+            ],
+            &[("ovapi", "station-ov-w", &[MELLE, WISSINGEN])],
+        );
+        assert!(two.is_empty());
+        // A same-named station of another feed nearby: placement is not the
+        // problem.
+        let near = misplaced_case(
+            &[
+                ("ovapi", "station-ov-w", "Westerhausen", 51.8050, 11.0557),
+                ("delfi", "station-d-harz", "Westerhausen", 51.8060, 11.0600),
+                ("delfi", "station-d-melle", "Westerhausen", 52.2363, 8.2786),
+            ],
+            &[("ovapi", "station-ov-w", &[MELLE, WISSINGEN])],
+        );
+        assert!(near.is_empty());
+        // No timetable evidence: nothing moves.
+        let unserved = misplaced_case(
+            &[
+                ("ovapi", "station-ov-w", "Westerhausen", 51.8050, 11.0557),
+                (
+                    "delfi",
+                    "station-d-melle",
+                    "Westerhausen(Melle)",
+                    52.2363,
+                    8.2786,
+                ),
+            ],
+            &[],
+        );
+        assert!(unserved.is_empty());
     }
 }

@@ -116,7 +116,8 @@ use self::runtime_places::*;
 use self::service_graph::*;
 pub use self::station_identity::StationIdentityReport;
 use self::station_identity::{
-    SettlementNameIndex, StationIdRemap, StationIdentityOutcome, residual_is_main_station_only,
+    MisplacedStationRepair, PlacedStation, SettlementNameIndex, StationIdRemap,
+    StationIdentityOutcome, find_misplaced_feed_stations, residual_is_main_station_only,
     unify_stations,
 };
 use self::util::*;

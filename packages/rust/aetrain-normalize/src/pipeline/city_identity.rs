@@ -87,6 +87,114 @@ pub(super) fn apply_cross_feed_identity(
     }
 }
 
+/// Moves stations a feed misplaced (see [`find_misplaced_feed_stations`]) to
+/// their twin's location in that feed's input, together with a city that
+/// only exists for that station and the station's service-pattern stops, so
+/// that station and city identity then match them where they are. Returns
+/// the repairs applied.
+pub(super) fn repair_misplaced_feed_stations(
+    inputs: &mut [AggregateTargetInput],
+    aggregate_source_id: &str,
+    issues: &mut Vec<NormalizationIssue>,
+) -> Vec<MisplacedStationRepair> {
+    let mut neighbours = BTreeMap::<(String, aetrain_domain::StationId), Vec<GeoPoint>>::new();
+    for input in inputs.iter() {
+        for pattern in &input.services.patterns {
+            let stops = pattern
+                .stops
+                .iter()
+                .filter_map(|stop| {
+                    let station_id = stop.station_id.clone()?;
+                    let point =
+                        GeoPoint::new(f64::from(stop.lat_e5) / 1e5, f64::from(stop.lon_e5) / 1e5)
+                            .ok()?;
+                    Some((station_id, point))
+                })
+                .collect::<Vec<_>>();
+            for pair in stops.windows(2) {
+                let ((left, left_point), (right, right_point)) = (&pair[0], &pair[1]);
+                if left == right {
+                    continue;
+                }
+                neighbours
+                    .entry((input.target_id.clone(), left.clone()))
+                    .or_default()
+                    .push(*right_point);
+                neighbours
+                    .entry((input.target_id.clone(), right.clone()))
+                    .or_default()
+                    .push(*left_point);
+            }
+        }
+    }
+    let repairs = {
+        let placed = inputs
+            .iter()
+            .flat_map(|input| {
+                input
+                    .canonical
+                    .stations
+                    .iter()
+                    .map(|station| PlacedStation {
+                        feed: input.target_id.as_str(),
+                        station_id: &station.station_id,
+                        name: station.display_name.as_str(),
+                        location: station.location,
+                    })
+            })
+            .collect::<Vec<_>>();
+        find_misplaced_feed_stations(&placed, &neighbours)
+    };
+    for repair in &repairs {
+        let Some(input) = inputs
+            .iter_mut()
+            .find(|input| input.target_id == repair.feed)
+        else {
+            continue;
+        };
+        let mut city_id = None;
+        for station in &mut input.canonical.stations {
+            if station.station_id == repair.station_id {
+                station.location = repair.to;
+                station.rail_anchor_location = None;
+                city_id = Some(station.city_id.clone());
+            }
+        }
+        if let Some(city_id) = city_id {
+            for city in &mut input.canonical.cities {
+                if city.city_id == city_id && city.station_ids == [repair.station_id.clone()] {
+                    city.location = repair.to;
+                }
+            }
+        }
+        let (lat_e5, lon_e5) = (
+            (repair.to.lat() * 1e5).round() as i32,
+            (repair.to.lon() * 1e5).round() as i32,
+        );
+        for pattern in &mut input.services.patterns {
+            for stop in &mut pattern.stops {
+                if stop.station_id.as_ref() == Some(&repair.station_id) {
+                    stop.lat_e5 = lat_e5;
+                    stop.lon_e5 = lon_e5;
+                }
+            }
+        }
+        issues.push(NormalizationIssue {
+            severity: crate::IssueSeverity::Info,
+            source_id: aggregate_source_id.to_string(),
+            entity_ref: repair.station_id.to_string(),
+            message: format!(
+                "moved {} station {} {} m to its same-named twin {}: every stop it is served next to is nearer the twin",
+                repair.feed,
+                repair.station_id,
+                repair.offset_m.round() as u64,
+                repair.twin_station_id
+            ),
+        });
+    }
+    repairs
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LinkKind {
     SharedStation,

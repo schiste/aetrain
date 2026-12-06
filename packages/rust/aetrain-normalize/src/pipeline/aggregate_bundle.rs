@@ -111,7 +111,7 @@ pub(super) fn build_aggregate_bundle(
         .map(load_previous_runtime_cities)
         .transpose()?;
 
-    let dependency_inputs = request
+    let mut dependency_inputs = request
         .target
         .input_target_ids
         .iter()
@@ -192,7 +192,18 @@ pub(super) fn build_aggregate_bundle(
         ),
     ]);
 
+    let mut misplaced_station_issues = Vec::new();
+    let misplaced_station_repairs = repair_misplaced_feed_stations(
+        &mut dependency_inputs,
+        request.target.id.as_str(),
+        &mut misplaced_station_issues,
+    );
+    counters.insert(
+        "misplaced_feed_station_repaired_count".to_string(),
+        misplaced_station_repairs.len() as u64,
+    );
     let mut merged_cities = merge_cities(&dependency_inputs, request.target.id.as_str());
+    merged_cities.issues.extend(misplaced_station_issues);
     counters.insert(
         "route_like_city_demoted_count".to_string(),
         merged_cities.route_like_demotion_stats.demoted_count,
