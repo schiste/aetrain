@@ -1735,6 +1735,7 @@ mod tests {
             converter: None,
             probe: true,
             refresh_after_hours: None,
+            unroutable_hops_are_road_replacement: false,
         }
     }
 
@@ -2134,6 +2135,7 @@ mod auth_tests {
             converter: None,
             probe: true,
             refresh_after_hours: None,
+            unroutable_hops_are_road_replacement: false,
             sparql_country_codes: Vec::new(),
         }
     }
@@ -2403,6 +2405,7 @@ mod hardening_tests {
             converter: None,
             probe: true,
             refresh_after_hours: None,
+            unroutable_hops_are_road_replacement: false,
             sparql_country_codes: Vec::new(),
         }
     }

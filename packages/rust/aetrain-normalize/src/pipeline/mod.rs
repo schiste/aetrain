@@ -33,7 +33,8 @@ use crate::{
     TargetDefinition, bundle_from_basic_output, bundle_from_output,
     rail_geometry::{RailGeometryNetwork, RailNetworkArtifact, RailRouteTopologyDiagnostics},
     sncf::{
-        RailGeometryTier, SncfBuildInputs, build_gtfs_basic_dataset_with_rail_geometry_tiers,
+        RailGeometryTier, RailGeometryTiers, SncfBuildInputs,
+        build_gtfs_basic_dataset_with_rail_geometry_tiers,
         build_sncf_dataset_with_rail_geometry_tiers,
     },
 };

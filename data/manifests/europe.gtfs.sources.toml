@@ -665,6 +665,7 @@ id = "ch-national"
 adapter = "gtfs_basic"
 source_ids = [
   "ch-gtfs",
+  "ch-geofabrik-railways-pbf",
   "ch-geofabrik-railways-gpkg",
   "sncf-fr-rfn-lines",
   "fr-geofabrik-alsace-railways-gpkg",
@@ -754,6 +755,7 @@ source_ids = [
   "cz-geofabrik-vysocina-railways-gpkg",
   "cz-geofabrik-zlinsky-railways-gpkg",
 ]
+out_of_service_rail_geometry_source_ids = ["ch-geofabrik-railways-pbf"]
 fallback_rail_geometry_source_ids = [
   "sncf-fr-rfn-lines",
   "fr-geofabrik-alsace-railways-gpkg",
@@ -1191,6 +1193,17 @@ url = "https://download.geofabrik.de/europe/switzerland/switzerland-latest-free.
 file_name = "ch-geofabrik-railways.gpkg.zip"
 active = true
 notes = "Swiss domestic rail-geometry authority source using Geofabrik's country GeoPackage. Activated on 2026-05-15 for the first generic non-French authority onboarding pass."
+
+[[source]]
+id = "ch-geofabrik-railways-pbf"
+kind = "supplementary"
+country_code = "CH"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/switzerland/switzerland-latest.osm.pbf"
+file_name = "ch-geofabrik-railways.osm.pbf"
+active = true
+notes = "OpenStreetMap (ODbL) Switzerland extract from Geofabrik, read only for railway track that is in place but out of service (railway=construction/disused). Added 2026-12-06: the Sonceboz-Moutier line (SBB 226) is tagged railway=construction while the 2027 timetable runs R42 trains over it; the free GeoPackage drops such track."
 
 [[source]]
 id = "be-geofabrik-railways-gpkg"
@@ -2647,6 +2660,16 @@ file_name = "es-renfe-mainline-gtfs.zip"
 active = true
 role = "schedule"
 include_service_classes = ["intercity", "regional"]
+# Renfe publishes its rail-replacement buses as ordinary route_type 2 trips,
+# often inside the same trip as the train leg (no name, headsign or agency
+# tells them apart). Verified 2026-12-06 against OpenStreetMap: every hop of
+# this feed without an operating railway runs where the line is closed for
+# works (railway=construction/disused): Murcia-Lorca-Aguilas (AV works),
+# Archena-Murcia (Murcia access works), Almeria-Huercal Viator (AV works),
+# Alcoi-Ontinyent (Xativa-Alcoi works: track missing south of Ontinyent,
+# construction:railway at the station), FEVE Leon-La Asuncion (Leon urban
+# section closed, tram track disused).
+unroutable_hops_are_road_replacement = true
 notes = "Official Renfe GTFS feed for AVE, long-distance, and medium-distance services."
 
 [[source]]

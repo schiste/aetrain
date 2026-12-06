@@ -124,8 +124,8 @@ pub(super) fn build_route_geometry_anomaly_records(
             let to_city = cities_by_id.get(&geometry.to_city_id)?;
             let edge =
                 edge_by_id.get(&(geometry.from_city_id.clone(), geometry.to_city_id.clone()));
-            let metrics = route_geometry_metrics(
-                &geometry.points,
+            let metrics = edge_geometry_metrics(
+                geometry,
                 from_city.location,
                 to_city.location,
                 edge.map(|edge| edge.duration_min),
@@ -194,6 +194,52 @@ pub(super) fn route_geometry_metrics(
     let geometry_meters = edge_geometry_length_meters(points);
     let direct_meters = geo_distance_meters(from_location, to_location);
     route_geometry_metrics_from_distances(geometry_meters, direct_meters, duration_min)
+}
+
+/// Metrics of an edge geometry for plausibility checks and anomaly reports.
+///
+/// A drawn geometry (railway path or feed shape) runs between the two
+/// stations of the hop it was built for: its first and last points are those
+/// stations. Its detour is therefore measured against the straight distance
+/// between its own endpoints, exactly as the per-target geometry check did,
+/// rather than against the aggregate city locations, which can be kilometres
+/// away from the stations (merged or misplaced city points made real
+/// Trondheim-Vikhammer and Montbovon-Chateau-d'Oex track look like 6x-8x
+/// detours). Straight lines are measured between the city locations.
+pub(super) fn edge_geometry_metrics(
+    geometry: &EdgeGeometryRecord,
+    from_city_location: GeoPoint,
+    to_city_location: GeoPoint,
+    duration_min: Option<u32>,
+) -> RouteGeometryMetrics {
+    let (from_location, to_location) =
+        edge_geometry_endpoints(geometry).unwrap_or((from_city_location, to_city_location));
+    route_geometry_metrics(&geometry.points, from_location, to_location, duration_min)
+}
+
+fn edge_geometry_endpoints(geometry: &EdgeGeometryRecord) -> Option<(GeoPoint, GeoPoint)> {
+    if geometry.source == EdgeGeometrySource::StraightLineFallback || geometry.points.len() < 2 {
+        return None;
+    }
+    Some((
+        polyline_point_to_geo(geometry.points.first()?),
+        polyline_point_to_geo(geometry.points.last()?),
+    ))
+}
+
+/// Whether a drawn edge geometry passes the aggregate railway plausibility
+/// check for the edge's duration: plausible detour between its stations and
+/// no physically impossible implied speed.
+pub(super) fn edge_geometry_is_plausible_for_duration(
+    geometry: &EdgeGeometryRecord,
+    from_city_location: GeoPoint,
+    to_city_location: GeoPoint,
+    duration_min: Option<u32>,
+) -> bool {
+    let metrics =
+        edge_geometry_metrics(geometry, from_city_location, to_city_location, duration_min);
+    route_geometry_distance_metrics_are_plausible(metrics.geometry_meters, metrics.direct_meters)
+        && !route_geometry_speed_is_physically_impossible(&metrics)
 }
 
 pub(super) fn route_geometry_metrics_from_distances(

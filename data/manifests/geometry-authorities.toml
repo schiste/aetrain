@@ -8,6 +8,11 @@ loader = "geofabrik_railways_gpkg"
 notes = "Swiss domestic Geofabrik GeoPackage authority source."
 
 [[source]]
+source_id = "ch-geofabrik-railways-pbf"
+loader = "geofabrik_out_of_service_railways_pbf"
+notes = "Swiss out-of-service railway track (railway=construction/disused) from the full Geofabrik extract; out-of-service tier of ch-national only, never a country authority."
+
+[[source]]
 source_id = "be-geofabrik-railways-gpkg"
 loader = "geofabrik_railways_gpkg"
 notes = "Belgian domestic Geofabrik GeoPackage authority source."
