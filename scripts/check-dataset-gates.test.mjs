@@ -66,6 +66,21 @@ test("freshness: 14 day horizon boundary, exemption, undated source", () => {
   assert.equal(status(checks, "freshness:undated"), "fail");
 });
 
+test("freshness: dated exemption applies through `until`, then lapses", () => {
+  const sources = new Map([["late", { last: "20261212", patterns: 4 }]]);
+  const policy = {
+    ...DEFAULT_POLICY,
+    service_horizon_exempt_sources: [
+      { source_id: "late", until: "2026-12-31", reason: "next timetable not yet published" }
+    ]
+  };
+  assert.equal(status(evaluateFreshness(sources, policy, parseDay("2026-12-31")), "freshness:late"), "warn");
+  assert.equal(status(evaluateFreshness(sources, policy, parseDay("2027-01-01")), "freshness:late"), "fail");
+  assert.throws(() =>
+    evaluateFreshness(sources, { ...DEFAULT_POLICY, service_horizon_exempt_sources: [{ until: "2026-12-31" }] }, 0)
+  );
+});
+
 test("freshness: no sources at all fails", () => {
   const checks = evaluateFreshness(new Map(), DEFAULT_POLICY, parseDay("2026-12-05"));
   assert.equal(status(checks, "freshness:service-sources"), "fail");

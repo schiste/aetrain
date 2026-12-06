@@ -666,6 +666,10 @@ pub struct PipelineQualityReport {
     pub station_like_cities: Vec<PipelineCityQualityRecord>,
     pub zz_cities: Vec<PipelineCityQualityRecord>,
     pub authoritative_zero_edge_cities: Vec<PipelineCityQualityRecord>,
+    /// Zero-edge authoritative cities served only by replacement buses; reported
+    /// here instead of failing `authoritative_zero_edge_city_count_zero`.
+    #[serde(default)]
+    pub replacement_bus_only_cities: Vec<PipelineCityQualityRecord>,
     pub close_node_without_edge_summary: Vec<PipelineCloseNodeWithoutEdgeSummaryRecord>,
     pub close_node_without_edge_candidates: Vec<PipelineCloseNodeWithoutEdgeRecord>,
     pub abbreviation_candidates: Vec<PipelineAbbreviationCandidateRecord>,
@@ -756,6 +760,10 @@ impl PipelineQualityReportSummary {
                 quality_detail_artifact(
                     "authoritative-zero-edge-cities.json",
                     report.authoritative_zero_edge_cities.len(),
+                ),
+                quality_detail_artifact(
+                    "replacement-bus-only-cities.json",
+                    report.replacement_bus_only_cities.len(),
                 ),
                 quality_detail_artifact(
                     "station-layer-visibility-gaps.json",

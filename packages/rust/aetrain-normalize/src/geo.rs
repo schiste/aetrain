@@ -57,6 +57,11 @@ pub fn validate_lat_lon(lat: f64, lon: f64) -> Result<GeoPoint> {
     if !(-180.0..=180.0).contains(&lon) {
         bail!("longitude {lon} is outside [-180, 180]");
     }
+    if lat == 0.0 && lon == 0.0 {
+        // "Null Island": feeds write 0,0 for an unknown coordinate (OVapi
+        // does for foreign stop areas such as Milano Porta Garibaldi).
+        bail!("coordinate 0,0 is a missing-coordinate placeholder");
+    }
     GeoPoint::new(lat, lon).map_err(|error| anyhow::anyhow!("{error}"))
 }
 
@@ -124,6 +129,13 @@ mod tests {
         assert!(validate_lat_lon(0.0, -180.5).is_err());
         assert!(validate_lat_lon(f64::NAN, 0.0).is_err());
         assert!(validate_lat_lon(0.0, f64::INFINITY).is_err());
+    }
+
+    #[test]
+    fn rejects_null_island_placeholder_but_not_the_axes() {
+        assert!(validate_lat_lon(0.0, 0.0).is_err());
+        assert!(validate_lat_lon(0.0, 6.5).is_ok());
+        assert!(validate_lat_lon(51.48, 0.0).is_ok());
     }
 
     #[test]

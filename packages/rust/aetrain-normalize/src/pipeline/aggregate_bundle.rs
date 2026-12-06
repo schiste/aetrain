@@ -111,7 +111,7 @@ pub(super) fn build_aggregate_bundle(
         .map(load_previous_runtime_cities)
         .transpose()?;
 
-    let dependency_inputs = request
+    let mut dependency_inputs = request
         .target
         .input_target_ids
         .iter()
@@ -192,7 +192,18 @@ pub(super) fn build_aggregate_bundle(
         ),
     ]);
 
+    let mut misplaced_station_issues = Vec::new();
+    let misplaced_station_repairs = repair_misplaced_feed_stations(
+        &mut dependency_inputs,
+        request.target.id.as_str(),
+        &mut misplaced_station_issues,
+    );
+    counters.insert(
+        "misplaced_feed_station_repaired_count".to_string(),
+        misplaced_station_repairs.len() as u64,
+    );
     let mut merged_cities = merge_cities(&dependency_inputs, request.target.id.as_str());
+    merged_cities.issues.extend(misplaced_station_issues);
     counters.insert(
         "route_like_city_demoted_count".to_string(),
         merged_cities.route_like_demotion_stats.demoted_count,
@@ -221,10 +232,14 @@ pub(super) fn build_aggregate_bundle(
                 .collect::<BTreeMap<_, _>>()
         })
         .unwrap_or_default();
+    let settlement_names = enrichment_snapshot
+        .as_ref()
+        .map(SettlementNameIndex::from_snapshot);
     let cross_feed_identity = apply_cross_feed_identity(
         &dependency_inputs,
         &mut merged_cities,
         &external_station_qids,
+        settlement_names.as_ref(),
         request.target.id.as_str(),
     );
     insert_cross_feed_identity_counters(&mut counters, &cross_feed_identity);
@@ -374,6 +389,11 @@ pub(super) fn build_aggregate_bundle(
         "station_country_geometry_unresolved_count".to_string(),
         station_country_unresolved_count,
     );
+    let mut services = merge_service_patterns(
+        &dependency_inputs,
+        &merged_cities.city_id_remap,
+        station_id_remap,
+    );
     let mut edges = merge_edges(&dependency_inputs, &merged_cities.city_id_remap);
     let mut edge_geometries =
         merge_edge_geometries(&dependency_inputs, &merged_cities.city_id_remap);
@@ -391,12 +411,31 @@ pub(super) fn build_aggregate_bundle(
         request.target.id.as_str(),
         &mut merged_cities.issues,
     );
-    let impossible_edge_speed_rejected_count = reject_impossible_edge_speeds(
+    let plausible_link_durations =
+        plausible_service_link_durations(&services, &merged_cities.cities);
+    let impossible_edge_speed_stats = reject_impossible_edge_speeds(
         &mut edges,
         &mut edge_geometries,
         &merged_cities.cities,
+        &plausible_link_durations,
         request.target.id.as_str(),
         &mut merged_cities.issues,
+    );
+    let impossible_edge_speed_rejected_count = impossible_edge_speed_stats.rejected_count;
+    counters.insert(
+        "impossible_edge_speed_repaired_count".to_string(),
+        impossible_edge_speed_stats.repaired_count,
+    );
+    let duration_consistent_geometry_reselected_count = select_duration_consistent_edge_geometries(
+        &mut edge_geometries,
+        &dependency_inputs,
+        &merged_cities.city_id_remap,
+        &merged_cities.cities,
+        &edges,
+    );
+    counters.insert(
+        "duration_consistent_geometry_reselected_count".to_string(),
+        duration_consistent_geometry_reselected_count,
     );
     let invalid_railway_route_geometry_rejected_count = reject_invalid_railway_layer_geometries(
         &mut edge_geometries,
@@ -463,6 +502,8 @@ pub(super) fn build_aggregate_bundle(
             edge_geometries: &mut edge_geometries,
             station_mappings: &mut station_mappings,
         },
+        &services,
+        settlement_names.as_ref(),
         request.target.id.as_str(),
         &mut merged_cities.issues,
     );
@@ -494,6 +535,7 @@ pub(super) fn build_aggregate_bundle(
                 edge_geometries: &mut edge_geometries,
                 station_mappings: &mut station_mappings,
             },
+            &services,
             authority_registry.as_ref(),
             &aggregate_promoted_authority_networks,
             request.target.id.as_str(),
@@ -510,6 +552,31 @@ pub(super) fn build_aggregate_bundle(
     counters.insert(
         "quarantined_promoted_attachment_gap_city_count".to_string(),
         quarantined_promoted_attachment_gap_cities.len() as u64,
+    );
+    let zero_edge_settlement_duplicates = enrichment_snapshot
+        .as_ref()
+        .map(|snapshot| {
+            find_zero_edge_settlement_duplicates(&merged_cities.cities, &edges, snapshot)
+        })
+        .unwrap_or_default();
+    let folded_zero_edge_settlement_duplicate_count = fold_zero_edge_settlement_duplicates(
+        AggregateDatasetMut {
+            cities: &mut merged_cities.cities,
+            aliases: &mut merged_cities.aliases,
+            stations: &mut stations,
+            edges: &mut edges,
+            edge_geometries: &mut edge_geometries,
+            station_mappings: &mut station_mappings,
+        },
+        &mut services,
+        &mut merged_cities.city_id_remap,
+        &zero_edge_settlement_duplicates,
+        request.target.id.as_str(),
+        &mut merged_cities.issues,
+    );
+    counters.insert(
+        "folded_zero_edge_settlement_duplicate_count".to_string(),
+        folded_zero_edge_settlement_duplicate_count,
     );
     if request.target.customer_facing_scope_only {
         let customer_facing_scope_stats = apply_customer_facing_release_scope(
@@ -533,11 +600,6 @@ pub(super) fn build_aggregate_bundle(
             customer_facing_scope_stats.kept_edge_count
         ));
     }
-    let mut services = merge_service_patterns(
-        &dependency_inputs,
-        &merged_cities.city_id_remap,
-        station_id_remap,
-    );
     filter_service_patterns_to_cities(&mut services, &merged_cities.cities);
     counters.insert(
         "service_pattern_count".to_string(),

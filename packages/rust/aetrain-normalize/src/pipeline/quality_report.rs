@@ -85,10 +85,18 @@ pub(super) fn build_quality_report(inputs: QualityReportInputs<'_>) -> PipelineQ
             acc
         },
     );
-    let authoritative_zero_edge_cities = cities
+    let replacement_bus_only_city_ids = replacement_bus_only_city_ids(services);
+    let (replacement_bus_only_cities, authoritative_zero_edge_cities): (Vec<_>, Vec<_>) = cities
         .iter()
         .filter(|city| is_authoritative_city(city))
         .filter(|city| edge_degree_by_city.get(&city.city_id).copied().unwrap_or(0) == 0)
+        .partition(|city| replacement_bus_only_city_ids.contains(&city.city_id));
+    let replacement_bus_only_cities = replacement_bus_only_cities
+        .into_iter()
+        .map(city_quality_record)
+        .collect::<Vec<_>>();
+    let authoritative_zero_edge_cities = authoritative_zero_edge_cities
+        .into_iter()
         .map(city_quality_record)
         .collect::<Vec<_>>();
     let close_node_without_edge_candidates = build_close_node_without_edge_records(cities, edges);
@@ -248,6 +256,7 @@ pub(super) fn build_quality_report(inputs: QualityReportInputs<'_>) -> PipelineQ
                     })
         })
         .count() as u64;
+    let feed_city_coverage = FeedCityCoverage::from_edges(edges, cities);
     let foreign_domestic_feed_leakage_count = route_geometry_anomalies
         .iter()
         .filter(|record| {
@@ -258,8 +267,9 @@ pub(super) fn build_quality_report(inputs: QualityReportInputs<'_>) -> PipelineQ
                     .is_some_and(|(from_city, to_city)| {
                         is_foreign_domestic_feed_leakage_from_provenance(
                             &record.provenance,
-                            &from_city.country_code,
-                            &to_city.country_code,
+                            from_city,
+                            to_city,
+                            &feed_city_coverage,
                         )
                     })
         })
@@ -547,7 +557,7 @@ pub(super) fn build_quality_report(inputs: QualityReportInputs<'_>) -> PipelineQ
     gate_results.push(quality_gate_equals(
         "service_graph_audit_issue_count_zero",
         "service_graph_audit_issue_count",
-        service_graph_audit.len() as u64,
+        distinct_service_graph_issue_count(&service_graph_audit),
         0,
     ));
     if counters.contains_key("customer_facing_scope_edge_count") {
@@ -635,6 +645,7 @@ pub(super) fn build_quality_report(inputs: QualityReportInputs<'_>) -> PipelineQ
         station_like_cities,
         zz_cities,
         authoritative_zero_edge_cities,
+        replacement_bus_only_cities,
         close_node_without_edge_summary,
         close_node_without_edge_candidates,
         abbreviation_candidates,
@@ -853,6 +864,29 @@ pub(super) fn quality_gate_greater_than(
     }
 }
 
+/// Cities that service patterns reach only by replacement bus: they appear in
+/// at least one `ReplacementBus` pattern and in no rail pattern. Such a city has
+/// no rail edge because its line is currently closed (works, construction), not
+/// because of an identity or graph defect, so the zero-edge gate reports it
+/// separately (`replacement-bus-only-cities.json`). It counts again as soon as a
+/// rail pattern serves it.
+pub(super) fn replacement_bus_only_city_ids(
+    services: &ServicePatternArtifact,
+) -> BTreeSet<aetrain_domain::CityId> {
+    let mut rail = BTreeSet::new();
+    let mut bus = BTreeSet::new();
+    for pattern in &services.patterns {
+        let target = if pattern.mode == ServicePatternMode::ReplacementBus {
+            &mut bus
+        } else {
+            &mut rail
+        };
+        target.extend(pattern.stops.iter().filter_map(|stop| stop.city_id.clone()));
+    }
+    bus.retain(|city_id| !rail.contains(city_id));
+    bus
+}
+
 pub(super) fn city_quality_record(city: &aetrain_domain::City) -> PipelineCityQualityRecord {
     PipelineCityQualityRecord {
         city_id: city.city_id.clone(),
@@ -956,6 +990,25 @@ mod tests {
     use aetrain_domain::{City, CityId, StationId, TravelEdge};
 
     #[test]
+    fn replacement_bus_only_cities_exclude_any_city_a_rail_pattern_serves() {
+        use super::super::test_support::test_service_pattern;
+        // Pattern 1 is a bus over city-0001-a and city-0001-b; pattern 2 is rail
+        // and also stops at city-0001-b, so only city-0001-a is bus-only.
+        let bus = test_service_pattern(1, ServicePatternMode::ReplacementBus);
+        let mut rail = test_service_pattern(2, ServicePatternMode::Rail);
+        rail.stops[1].city_id = bus.stops[1].city_id.clone();
+        let services = ServicePatternArtifact {
+            patterns: vec![bus, rail],
+            ..ServicePatternArtifact::default()
+        };
+        let ids = replacement_bus_only_city_ids(&services);
+        assert_eq!(
+            ids.into_iter().map(|id| id.to_string()).collect::<Vec<_>>(),
+            vec!["city-0001-a-fr".to_string()]
+        );
+    }
+
+    #[test]
     fn customer_facing_geometry_hard_gate_blocks_failed_geometry_metrics() {
         let target = TargetDefinition {
             id: "customer-facing".to_string(),
@@ -970,6 +1023,8 @@ mod tests {
             registry_source_manifest_path: None,
             complete_registry_country_codes: Vec::new(),
             geometry_authority_registry_path: None,
+            fallback_rail_geometry_source_ids: Vec::new(),
+            out_of_service_rail_geometry_source_ids: Vec::new(),
             cross_border_corridor_gate: Default::default(),
             expected_cross_border_corridors: Vec::new(),
             notes: None,
@@ -1007,6 +1062,8 @@ mod tests {
             registry_source_manifest_path: None,
             complete_registry_country_codes: Vec::new(),
             geometry_authority_registry_path: None,
+            fallback_rail_geometry_source_ids: Vec::new(),
+            out_of_service_rail_geometry_source_ids: Vec::new(),
             cross_border_corridor_gate: Default::default(),
             expected_cross_border_corridors: Vec::new(),
             notes: None,

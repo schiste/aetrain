@@ -1270,7 +1270,8 @@ fn resolve_download_source(
         Some(SourceResolver::HtmlLatestMatch {
             page_url,
             href_pattern,
-        }) => resolve_html_latest_match(client, page_url, href_pattern),
+            timetable_year,
+        }) => resolve_html_latest_match(client, page_url, href_pattern, *timetable_year),
         Some(SourceResolver::UdataLatestResource {
             dataset_api_url,
             format,
@@ -1325,7 +1326,12 @@ fn resolve_directory_listing_cascade(
         let html = response
             .text()
             .context("failed to read directory listing response body")?;
-        let (next_url, href) = select_latest_href(&current_url, &html, &step.href_pattern)?;
+        let (next_url, href) = select_latest_href(
+            &current_url,
+            &html,
+            &step.href_pattern,
+            step.timetable_year.then(today_utc),
+        )?;
         current_url = next_url;
         latest_href = Some(href);
     }
@@ -1340,6 +1346,7 @@ fn resolve_html_latest_match(
     client: &Client,
     page_url: &str,
     href_pattern: &str,
+    timetable_year: bool,
 ) -> Result<ResolvedRemoteSource> {
     let current_url = Url::parse(page_url)
         .with_context(|| format!("invalid HTML resolver page URL {page_url}"))?;
@@ -1352,7 +1359,12 @@ fn resolve_html_latest_match(
     let html = response
         .text()
         .context("failed to read HTML resolver response body")?;
-    let (next_url, href) = select_latest_href(&current_url, &html, href_pattern)?;
+    let (next_url, href) = select_latest_href(
+        &current_url,
+        &html,
+        href_pattern,
+        timetable_year.then(today_utc),
+    )?;
     Ok(ResolvedRemoteSource {
         download_url: next_url.to_string(),
         resolver_version: Some(href),
@@ -1418,8 +1430,39 @@ fn resolve_ckan_latest_resource(
     })
 }
 
-fn select_latest_href(base_url: &Url, html: &str, href_pattern: &str) -> Result<(Url, String)> {
-    let href_regex = Regex::new(r#"href="([^"]+)""#).context("invalid href extraction regex")?;
+/// Days the resolver looks ahead when deciding which timetable year is in
+/// effect: more than the 14-day service-horizon release gate plus a weekly
+/// refresh interval, so the switch happens on the last refresh that would
+/// otherwise fail the horizon gate.
+pub(crate) const TIMETABLE_YEAR_LOOKAHEAD_DAYS: i64 = 21;
+
+fn today_utc() -> time::Date {
+    OffsetDateTime::now_utc().date()
+}
+
+/// The European timetable year runs from the second Sunday of December of
+/// the previous year (e.g. timetable 2027 starts on 2026-12-13). Returns the
+/// year in effect `TIMETABLE_YEAR_LOOKAHEAD_DAYS` after `today`.
+pub(crate) fn timetable_year_in_effect(today: time::Date) -> i32 {
+    let date = today + time::Duration::days(TIMETABLE_YEAR_LOOKAHEAD_DAYS);
+    let year = date.year();
+    let first_of_december =
+        time::Date::from_calendar_date(year, time::Month::December, 1).expect("valid date");
+    let days_to_sunday = (7 - first_of_december.weekday().number_days_from_sunday()) % 7;
+    let change_day = first_of_december + time::Duration::days(i64::from(days_to_sunday) + 7);
+    if date >= change_day { year + 1 } else { year }
+}
+
+fn select_latest_href(
+    base_url: &Url,
+    html: &str,
+    href_pattern: &str,
+    timetable_year_today: Option<time::Date>,
+) -> Result<(Url, String)> {
+    // `data-download` covers portals (data.oebb.at) that put the file link on
+    // a button attribute instead of an anchor.
+    let href_regex = Regex::new(r#"(?:href|data-download)="([^"]+)""#)
+        .context("invalid href extraction regex")?;
     let pattern = Regex::new(href_pattern)
         .with_context(|| format!("invalid directory listing href pattern {href_pattern}"))?;
 
@@ -1427,7 +1470,34 @@ fn select_latest_href(base_url: &Url, html: &str, href_pattern: &str) -> Result<
         .captures_iter(html)
         .filter_map(|capture| capture.get(1).map(|m| m.as_str().to_string()))
         .filter(|href| pattern.is_match(href))
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
         .collect::<Vec<_>>();
+    if let Some(today) = timetable_year_today {
+        if pattern.capture_names().all(|name| name != Some("year")) {
+            bail!("timetable_year resolver pattern {href_pattern} must capture (?P<year>...)");
+        }
+        let in_effect = timetable_year_in_effect(today);
+        let year_of = |href: &str| {
+            pattern
+                .captures(href)
+                .and_then(|captures| captures.name("year"))
+                .and_then(|year| year.as_str().parse::<i32>().ok())
+        };
+        // Skip timetable years that have not started yet, unless nothing
+        // else matches (then the newest published year is still the best).
+        if matches
+            .iter()
+            .any(|href| year_of(href).is_some_and(|year| year <= in_effect))
+        {
+            matches.retain(|href| year_of(href).is_some_and(|year| year <= in_effect));
+        }
+        // Rank by year first: the file names of different years need not
+        // sort chronologically.
+        matches.sort_by_key(|href| year_of(href));
+        let newest_year = matches.last().and_then(|href| year_of(href));
+        matches.retain(|href| year_of(href) == newest_year);
+    }
     // Rank by the last path segment (the file or directory name), not the whole
     // href: CKAN-style links start with random dataset/resource UUIDs, which
     // made a full-string sort pick an arbitrary (often months-old) file.
@@ -1665,6 +1735,7 @@ mod tests {
             converter: None,
             probe: true,
             refresh_after_hours: None,
+            unroutable_hops_are_road_replacement: false,
         }
     }
 
@@ -1710,7 +1781,7 @@ mod tests {
         "#;
 
         let (url, href) =
-            select_latest_href(&base, html, r"^20\d{2}/$").expect("href should resolve");
+            select_latest_href(&base, html, r"^20\d{2}/$", None).expect("href should resolve");
         assert_eq!(href, "2025/");
         assert_eq!(url.as_str(), "https://example.invalid/archive/2025/");
     }
@@ -1729,6 +1800,7 @@ mod tests {
             &base,
             html,
             r"^https://cdn\.example\.invalid/gtfs_\d{8}\.zip$",
+            None,
         )
         .expect("href should resolve");
         assert_eq!(href, "https://cdn.example.invalid/gtfs_20260508.zip");
@@ -1745,9 +1817,74 @@ mod tests {
             <a href="https://example.invalid/dataset/ffff-1/resource/ffff-2/download/gtfs_fp2026_20260620.zip">old</a>
             <a href="https://example.invalid/dataset/aaaa-1/resource/aaaa-2/download/gtfs_fp2026_20261202.zip">new</a>
         "#;
-        let (_, href) = select_latest_href(&base, html, r"gtfs_fp2026_\d{8}\.zip$")
+        let (_, href) = select_latest_href(&base, html, r"gtfs_fp2026_\d{8}\.zip$", None)
             .expect("href should resolve");
         assert!(href.ends_with("gtfs_fp2026_20261202.zip"), "{href}");
+    }
+
+    #[test]
+    fn timetable_year_switches_three_weeks_before_the_december_change() {
+        use time::macros::date;
+        // Timetable 2027 starts on Sunday 2026-12-13.
+        assert_eq!(timetable_year_in_effect(date!(2026 - 11 - 21)), 2026);
+        assert_eq!(timetable_year_in_effect(date!(2026 - 11 - 22)), 2027);
+        assert_eq!(timetable_year_in_effect(date!(2026 - 12 - 05)), 2027);
+        assert_eq!(timetable_year_in_effect(date!(2027 - 06 - 01)), 2027);
+        // Timetable 2028 starts on Sunday 2027-12-12.
+        assert_eq!(timetable_year_in_effect(date!(2027 - 11 - 20)), 2027);
+        assert_eq!(timetable_year_in_effect(date!(2027 - 11 - 21)), 2028);
+    }
+
+    #[test]
+    fn timetable_year_selector_skips_years_not_yet_in_effect() {
+        use time::macros::date;
+        let base = Url::parse("https://data.example.invalid/dataset/?q=gtfs2020")
+            .expect("base URL should parse");
+        let html = r#"
+            <a href="/dataset/timetable-2026-gtfs2020">2026</a>
+            <a href="/dataset/timetable-2027-gtfs2020">2027</a>
+            <a href="/dataset/timetable-2027-gtfs2020">2027 again</a>
+        "#;
+        let pattern = r"^/dataset/timetable-(?P<year>\d{4})-gtfs2020$";
+        // Summer 2026: 2027 is published early but not in effect yet.
+        let (_, href) = select_latest_href(&base, html, pattern, Some(date!(2026 - 08 - 01)))
+            .expect("href should resolve");
+        assert_eq!(href, "/dataset/timetable-2026-gtfs2020");
+        // Early December: the next year takes over before the horizon runs out.
+        let (url, href) = select_latest_href(&base, html, pattern, Some(date!(2026 - 12 - 05)))
+            .expect("href should resolve");
+        assert_eq!(href, "/dataset/timetable-2027-gtfs2020");
+        assert_eq!(
+            url.as_str(),
+            "https://data.example.invalid/dataset/timetable-2027-gtfs2020"
+        );
+        // Only a future year published: still better than nothing.
+        let only_future = r#"<a href="/dataset/timetable-2028-gtfs2020">2028</a>"#;
+        let (_, href) =
+            select_latest_href(&base, only_future, pattern, Some(date!(2026 - 08 - 01)))
+                .expect("href should resolve");
+        assert_eq!(href, "/dataset/timetable-2028-gtfs2020");
+        // A pattern without a year group is a manifest error.
+        assert!(
+            select_latest_href(&base, html, r"timetable", Some(date!(2026 - 08 - 01))).is_err()
+        );
+    }
+
+    #[test]
+    fn selector_reads_data_download_attributes() {
+        use time::macros::date;
+        let base = Url::parse("https://data.example.invalid/datensaetze").expect("base URL");
+        let html = r#"
+            <details data-download="https://static.example.invalid/GTFS_Fahrplan_2026.zip">
+            <details data-download="https://static.example.invalid/GTFS_Fahrplan_2027.zip">
+        "#;
+        let pattern = r"/GTFS_Fahrplan_(?P<year>\d{4})\.zip$";
+        let (_, href) = select_latest_href(&base, html, pattern, Some(date!(2026 - 07 - 01)))
+            .expect("href should resolve");
+        assert!(href.ends_with("GTFS_Fahrplan_2026.zip"), "{href}");
+        let (_, href) = select_latest_href(&base, html, pattern, Some(date!(2026 - 12 - 01)))
+            .expect("href should resolve");
+        assert!(href.ends_with("GTFS_Fahrplan_2027.zip"), "{href}");
     }
 
     #[test]
@@ -1998,6 +2135,7 @@ mod auth_tests {
             converter: None,
             probe: true,
             refresh_after_hours: None,
+            unroutable_hops_are_road_replacement: false,
             sparql_country_codes: Vec::new(),
         }
     }
@@ -2267,6 +2405,7 @@ mod hardening_tests {
             converter: None,
             probe: true,
             refresh_after_hours: None,
+            unroutable_hops_are_road_replacement: false,
             sparql_country_codes: Vec::new(),
         }
     }
@@ -2450,6 +2589,7 @@ mod hardening_tests {
         def.resolver = Some(SourceResolver::HtmlLatestMatch {
             page_url: format!("{page}/index.html"),
             href_pattern: r"\.zip$".to_string(),
+            timetable_year: false,
         });
         def
     }

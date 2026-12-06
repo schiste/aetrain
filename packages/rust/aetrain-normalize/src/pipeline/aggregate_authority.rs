@@ -166,17 +166,11 @@ pub(super) fn load_aggregate_rail_geometry_network(
         };
         let path =
             resolve_pipeline_source_artifact_path(artifact, &input.manifest.outputs.target_root);
-        let network = match authority_loader_for_source_id(authority_registry, &artifact.source_id)
-        {
-            Some(GeometryAuthorityLoader::SncfRfnGeojson) => {
-                RailGeometryNetwork::load_sncf_rfn_geojson(&path)
-            }
-            Some(GeometryAuthorityLoader::GeofabrikRailwaysGpkg) => {
-                RailGeometryNetwork::load_geofabrik_railways_gpkg(&path)
-            }
-            None => continue,
-        }
-        .with_context(|| {
+        let Some(loader) = authority_loader_for_source_id(authority_registry, &artifact.source_id)
+        else {
+            continue;
+        };
+        let network = RailGeometryNetwork::load_with_loader(&path, &loader).with_context(|| {
             format!(
                 "failed to load aggregate rail geometry authority {} from {}",
                 artifact.source_id,
@@ -232,15 +226,7 @@ pub(super) fn load_aggregate_promoted_country_authority_networks(
         };
         let path =
             resolve_pipeline_source_artifact_path(artifact, &input.manifest.outputs.target_root);
-        let network = match loader {
-            GeometryAuthorityLoader::SncfRfnGeojson => {
-                RailGeometryNetwork::load_sncf_rfn_geojson(&path)
-            }
-            GeometryAuthorityLoader::GeofabrikRailwaysGpkg => {
-                RailGeometryNetwork::load_geofabrik_railways_gpkg(&path)
-            }
-        }
-        .with_context(|| {
+        let network = RailGeometryNetwork::load_with_loader(&path, loader).with_context(|| {
             format!(
                 "failed to load aggregate promoted authority {} from {}",
                 artifact.source_id,
@@ -588,6 +574,81 @@ mod tests {
         assert!(issues.is_empty());
     }
 
+    fn leakage_city(id: &str, country: &str, lat: f64, lon: f64) -> City {
+        City {
+            city_id: CityId::new(id).expect("valid city id"),
+            slug: id.to_string(),
+            display_name: id.to_string(),
+            country_code: country.to_string(),
+            location: crate::test_util::point(lat, lon),
+            wikidata_qid: None,
+            population: None,
+            interest_score: None,
+            station_ids: Vec::new(),
+            aliases: Vec::new(),
+        }
+    }
+
+    fn leakage_edge(from: &City, to: &City, provenance: &str) -> TravelEdge {
+        TravelEdge {
+            from_city_id: from.city_id.clone(),
+            to_city_id: to.city_id.clone(),
+            duration_min: 10,
+            service_kind: ServiceKind::Rail,
+            service_class: ServiceClass::Regional,
+            change_count_estimate: Some(0),
+            itinerary: Default::default(),
+            source_confidence: 100,
+            provenance: vec![provenance.to_string()],
+        }
+    }
+
+    #[test]
+    fn foreign_feed_edge_where_domestic_feed_serves_neither_city_is_kept() {
+        // DB serves the Außerfernbahn in Tirol; no ÖBB edge reaches it.
+        let lermoos = leakage_city("lermoos-at", "AT", 47.4054, 10.8786);
+        let ehrwald = leakage_city("ehrwald-at", "AT", 47.4000, 10.9200);
+        // Leonding is served by ÖBB: DELFI's copy of the Westbahn hop is leakage.
+        let linz = leakage_city("linz-at", "AT", 48.2900, 14.2900);
+        let leonding = leakage_city("leonding-at", "AT", 48.2740, 14.2539);
+        let mut edges = vec![
+            leakage_edge(&lermoos, &ehrwald, "de-delfi-gtfs:RB-6"),
+            leakage_edge(&leonding, &linz, "de-delfi-gtfs:WB"),
+            // An ÖBB edge makes AT a country with its own feed.
+            leakage_edge(&linz, &leonding, "at-oebb-gtfs:R-1"),
+        ];
+        let mut edge_geometries = EdgeGeometryArtifact {
+            geometries: Vec::new(),
+        };
+        let mut issues = Vec::new();
+
+        let rejected = reject_foreign_domestic_feed_leakage(
+            &mut edges,
+            &mut edge_geometries,
+            &[
+                lermoos.clone(),
+                ehrwald.clone(),
+                linz.clone(),
+                leonding.clone(),
+            ],
+            "europe-validated",
+            &mut issues,
+        );
+
+        assert_eq!(rejected, 1);
+        assert!(
+            edges
+                .iter()
+                .any(|edge| edge.from_city_id == lermoos.city_id
+                    && edge.to_city_id == ehrwald.city_id)
+        );
+        assert!(
+            !edges.iter().any(
+                |edge| edge.from_city_id == leonding.city_id && edge.to_city_id == linz.city_id
+            )
+        );
+    }
+
     #[test]
     fn reject_foreign_cross_border_feed_leakage_removes_edge_and_geometry() {
         let amsterdam = City {
@@ -625,6 +686,27 @@ mod tests {
             source_confidence: 100,
             provenance: vec!["ch-gtfs:test".to_string()],
         }];
+        // Neither NL nor DE has its own feed yet: the CH feed is the only
+        // evidence for this hop and it is kept.
+        let mut uncovered_edges = edges.clone();
+        let rejected = reject_foreign_cross_border_feed_leakage(
+            &mut uncovered_edges,
+            &mut EdgeGeometryArtifact::default(),
+            &[amsterdam.clone(), offenburg.clone()],
+            "europe-validated",
+            &mut Vec::new(),
+        );
+        assert_eq!(rejected, 0);
+        assert_eq!(uncovered_edges.len(), 1);
+        // Once the Dutch feed is in the build, its own border services are
+        // authoritative and the CH feed's hop is leakage.
+        let dutch_edge = TravelEdge {
+            from_city_id: offenburg.city_id.clone(),
+            to_city_id: amsterdam.city_id.clone(),
+            provenance: vec!["nl-ovapi-gtfs:test".to_string()],
+            ..edges[0].clone()
+        };
+        edges.push(dutch_edge.clone());
         let mut edge_geometries = EdgeGeometryArtifact {
             geometries: vec![EdgeGeometryRecord {
                 from_city_id: amsterdam.city_id.clone(),
@@ -648,7 +730,7 @@ mod tests {
         );
 
         assert_eq!(rejected, 1);
-        assert!(edges.is_empty());
+        assert_eq!(edges, vec![dutch_edge]);
         assert!(edge_geometries.geometries.is_empty());
         assert_eq!(issues.len(), 1);
     }
@@ -704,15 +786,17 @@ mod tests {
         };
         let mut issues = Vec::new();
 
-        let rejected = reject_impossible_edge_speeds(
+        let stats = reject_impossible_edge_speeds(
             &mut edges,
             &mut edge_geometries,
             &[madrid, leon],
+            &PlausibleLinkDurations::default(),
             "europe-validated",
             &mut issues,
         );
 
-        assert_eq!(rejected, 1);
+        assert_eq!(stats.rejected_count, 1);
+        assert_eq!(stats.repaired_count, 0);
         assert!(edges.is_empty());
         assert!(edge_geometries.geometries.is_empty());
         assert_eq!(issues.len(), 1);

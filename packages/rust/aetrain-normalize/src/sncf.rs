@@ -255,6 +255,257 @@ struct StopVisit {
     location: GeoPoint,
 }
 
+/// The last stop of a trip seen so far in `stop_times.txt`, plus a pending
+/// run of hops with impossible times.
+struct TripCursor {
+    last: StopVisit,
+    impossible_run: Option<ImpossibleRun>,
+}
+
+/// How many stops after the anchor an impossible run may span before it is
+/// abandoned.
+const MAX_INTERPOLATED_RUN_STOPS: usize = 4;
+
+/// Stops reached from `anchor` with impossible stop times (Entur's SJ night
+/// train: Örnsköldsvik 01:02, Nordmaling 01:03, Umeå Östra 01:04, Umeå C
+/// 02:08). The train does call there, the times are wrong: when a later stop
+/// makes the whole span from the anchor plausible, the span time is spread
+/// over its hops by distance, like GTFS stop time interpolation.
+struct ImpossibleRun {
+    anchor: StopVisit,
+    stops: Vec<StopVisit>,
+}
+
+impl ImpossibleRun {
+    /// Interpolated minutes per hop of anchor -> stops -> `end`, when the
+    /// span ending at `end` is plausible.
+    fn interpolate_to(&self, end: &StopVisit, end_arrival_seconds: u32) -> Option<Vec<u32>> {
+        let span_seconds = end_arrival_seconds.checked_sub(self.anchor.departure_seconds)?;
+        let span_minutes = gtfs_hop_duration_min(span_seconds);
+        let path = std::iter::once(&self.anchor)
+            .chain(self.stops.iter())
+            .chain(std::iter::once(end))
+            .collect::<Vec<_>>();
+        let hop_meters = path
+            .windows(2)
+            .map(|hop| haversine_meters(hop[0].location, hop[1].location))
+            .collect::<Vec<_>>();
+        let span_meters = hop_meters.iter().sum::<f64>();
+        if span_meters < 1.0 || span_minutes < hop_meters.len() as u32 {
+            return None;
+        }
+        let implied_speed_kmh = (span_meters / 1_000.0) / (span_minutes as f64 / 60.0);
+        if implied_speed_kmh > 380.0 {
+            return None;
+        }
+        Some(
+            hop_meters
+                .iter()
+                .map(|meters| ((span_minutes as f64 * meters / span_meters).round() as u32).max(1))
+                .collect(),
+        )
+    }
+}
+
+/// Turns accepted stop hops, observed or interpolated, into city edges:
+/// leakage check, geometry, rail-replacement road hop detection and the
+/// choice of the hop that represents each city pair.
+struct HopRecorder<'a, 'r> {
+    gtfs_source_id: &'a str,
+    source_country_code: &'a str,
+    city_country_by_id: &'a HashMap<CityId, String>,
+    station_key_confidence: &'a HashMap<String, u8>,
+    shapes_by_id: &'a HashMap<String, Vec<GeoPoint>>,
+    primary_router: Option<RailGeometryRouter<'r>>,
+    fallback_router: Option<RailGeometryRouter<'r>>,
+    /// Never set for feeds whose unroutable hops are road replacements:
+    /// for them, no operating railway means no train.
+    out_of_service_router: Option<RailGeometryRouter<'r>>,
+    /// See `SourceDefinition::unroutable_hops_are_road_replacement`.
+    unroutable_hops_are_road_replacement: bool,
+    /// Hops recognised as rail-replacement road services (never rail edges).
+    road_replacement_hops: BTreeSet<StationHop>,
+    edge_map: BTreeMap<(CityId, CityId), EdgeAccumulator>,
+}
+
+impl HopRecorder<'_, '_> {
+    fn record_interpolated_run(
+        &mut self,
+        run: &ImpossibleRun,
+        end: &StopVisit,
+        hop_minutes: &[u32],
+        trip_descriptor: &TripDescriptor,
+        issues: &mut Vec<NormalizationIssue>,
+    ) {
+        let path = std::iter::once(&run.anchor)
+            .chain(run.stops.iter())
+            .chain(std::iter::once(end))
+            .collect::<Vec<_>>();
+        // Consecutive stops of one city (Umeå Östra, Umeå C) make no edge:
+        // the edge into the city ends at its first stop, like observed hops.
+        let mut from = path[0];
+        let mut minutes = 0u32;
+        for (to, hop_minutes) in path[1..].iter().zip(hop_minutes) {
+            minutes += hop_minutes;
+            if to.city_id == from.city_id {
+                from = to;
+                minutes = 0;
+                continue;
+            }
+            if direct_edge_speed_is_physically_impossible(from.location, to.location, minutes) {
+                return;
+            }
+            self.record(from, to, minutes, true, trip_descriptor, issues);
+            from = to;
+            minutes = 0;
+        }
+        issues.push(NormalizationIssue {
+            severity: IssueSeverity::Info,
+            source_id: self.gtfs_source_id.to_string(),
+            entity_ref: format!("{}->{}", run.anchor.city_id, end.city_id),
+            message: format!(
+                "interpolated impossible stop times {} -> {} from {} over {} hops",
+                run.anchor.city_id,
+                end.city_id,
+                self.gtfs_source_id,
+                hop_minutes.len()
+            ),
+        });
+    }
+
+    /// Records one hop. Its geometry is always built, even when the hop will
+    /// not represent the edge, because a hop no railway connects is a
+    /// rail-replacement road hop whatever its duration. The representing hop
+    /// is chosen by `hop_should_represent_edge`.
+    fn record(
+        &mut self,
+        from: &StopVisit,
+        to: &StopVisit,
+        duration_min: u32,
+        interpolated: bool,
+        trip_descriptor: &TripDescriptor,
+        issues: &mut Vec<NormalizationIssue>,
+    ) {
+        let previous_country_code = self
+            .city_country_by_id
+            .get(&from.city_id)
+            .map(String::as_str)
+            .unwrap_or(self.source_country_code);
+        let current_country_code = self
+            .city_country_by_id
+            .get(&to.city_id)
+            .map(String::as_str)
+            .unwrap_or(self.source_country_code);
+        if is_foreign_domestic_feed_leakage(
+            self.source_country_code,
+            previous_country_code,
+            current_country_code,
+        ) {
+            issues.push(NormalizationIssue {
+                severity: IssueSeverity::Warning,
+                source_id: self.gtfs_source_id.to_string(),
+                entity_ref: format!("{}->{}", from.city_id, to.city_id),
+                message: format!(
+                    "rejected foreign-domestic edge {} -> {} from {}: {} -> {} while source country is {}",
+                    from.city_id,
+                    to.city_id,
+                    self.gtfs_source_id,
+                    previous_country_code,
+                    current_country_code,
+                    self.source_country_code
+                ),
+            });
+            return;
+        }
+        let mut ctx = EdgeGeometryContext {
+            shape_points: trip_descriptor
+                .shape_id
+                .as_deref()
+                .and_then(|shape_id| self.shapes_by_id.get(shape_id)),
+            primary: self.primary_router.as_mut(),
+            fallback: self.fallback_router.as_mut(),
+            out_of_service: self.out_of_service_router.as_mut(),
+        };
+        let (geometry_points, geometry_source, geometry_provenance) = build_edge_geometry(
+            from.location,
+            to.location,
+            &from.station_key,
+            &to.station_key,
+            duration_min,
+            &mut ctx,
+        );
+        if self.unroutable_hops_are_road_replacement
+            && geometry_source == EdgeGeometrySource::StraightLineFallback
+            && hop_has_no_railway_in_any_tier(
+                from.location,
+                to.location,
+                &from.station_key,
+                &to.station_key,
+                &mut ctx,
+            )
+        {
+            let hop = (from.station_key.clone(), to.station_key.clone());
+            if self.road_replacement_hops.insert(hop) {
+                issues.push(NormalizationIssue {
+                    severity: IssueSeverity::Info,
+                    source_id: self.gtfs_source_id.to_string(),
+                    entity_ref: format!("{}->{}", from.city_id, to.city_id),
+                    message: format!(
+                        "rail-replacement road hop {} -> {} on route {}: no operating railway connects the stations; kept as a replacement bus, not a rail edge",
+                        from.station_key, to.station_key, trip_descriptor.route_id
+                    ),
+                });
+            }
+            return;
+        }
+
+        let key = (from.city_id.clone(), to.city_id.clone());
+        if let Some(existing) = self.edge_map.get(&key)
+            && !hop_should_represent_edge(
+                HopCandidate {
+                    duration_min,
+                    geometry_source: &geometry_source,
+                    interpolated,
+                },
+                HopCandidate {
+                    duration_min: existing.duration_min,
+                    geometry_source: &existing.geometry_source,
+                    interpolated: existing.interpolated,
+                },
+            )
+        {
+            return;
+        }
+        let confidence = self
+            .station_key_confidence
+            .get(&from.station_key)
+            .copied()
+            .unwrap_or(50)
+            .min(
+                self.station_key_confidence
+                    .get(&to.station_key)
+                    .copied()
+                    .unwrap_or(50),
+            );
+        let mut provenance = vec![format!(
+            "{}:{}",
+            self.gtfs_source_id, trip_descriptor.route_id
+        )];
+        provenance.extend(geometry_provenance);
+        self.edge_map.insert(
+            key,
+            EdgeAccumulator {
+                duration_min,
+                source_confidence: confidence,
+                provenance,
+                geometry_points,
+                geometry_source,
+                interpolated,
+            },
+        );
+    }
+}
+
 #[derive(Clone, Debug)]
 struct EdgeAccumulator {
     duration_min: u32,
@@ -262,6 +513,8 @@ struct EdgeAccumulator {
     provenance: Vec<String>,
     geometry_points: Vec<GeoPoint>,
     geometry_source: EdgeGeometrySource,
+    /// Duration spread over a span of impossible stop times, not observed.
+    interpolated: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -286,6 +539,8 @@ struct GtfsStopRow {
 struct GtfsRouteRow {
     route_id: String,
     route_type: i16,
+    #[serde(default)]
+    route_short_name: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -407,14 +662,71 @@ pub fn build_sncf_dataset(
     source_snapshots: Vec<SourceSnapshot>,
     overrides: &ManualOverrideRegistry,
 ) -> Result<SncfBuildOutput> {
+    let rail_geometry_network = rail_geometry_path
+        .map(RailGeometryNetwork::load_sncf_rfn_geojson)
+        .transpose()?;
+    build_sncf_dataset_with_rail_geometry_tiers(
+        SncfBuildInputs {
+            gtfs_path,
+            stations_csv_path,
+            gtfs_source_id,
+            station_reference_source_id,
+            dataset_version,
+            generated_at,
+            source_snapshots,
+            overrides,
+        },
+        rail_geometry_network
+            .as_ref()
+            .map(|network| RailGeometryTier {
+                network,
+                source_id: rail_geometry_source_id,
+            }),
+        None,
+    )
+}
+
+/// A loaded rail network and the source id recorded in geometry provenance.
+#[derive(Clone, Copy)]
+pub(crate) struct RailGeometryTier<'a> {
+    pub(crate) network: &'a RailGeometryNetwork,
+    pub(crate) source_id: Option<&'a str>,
+}
+
+/// Inputs for [`build_sncf_dataset_with_rail_geometry_tiers`].
+pub(crate) struct SncfBuildInputs<'a> {
+    pub(crate) gtfs_path: &'a Path,
+    pub(crate) stations_csv_path: &'a Path,
+    pub(crate) gtfs_source_id: &'a str,
+    pub(crate) station_reference_source_id: &'a str,
+    pub(crate) dataset_version: &'a str,
+    pub(crate) generated_at: &'a str,
+    pub(crate) source_snapshots: Vec<SourceSnapshot>,
+    pub(crate) overrides: &'a ManualOverrideRegistry,
+}
+
+/// SNCF build with an explicit geometry fallback order: primary authority,
+/// then GTFS shapes, then the fallback network, and only then a straight line.
+pub(crate) fn build_sncf_dataset_with_rail_geometry_tiers(
+    inputs: SncfBuildInputs<'_>,
+    primary_rail_geometry: Option<RailGeometryTier<'_>>,
+    fallback_rail_geometry: Option<RailGeometryTier<'_>>,
+) -> Result<SncfBuildOutput> {
+    let SncfBuildInputs {
+        gtfs_path,
+        stations_csv_path,
+        gtfs_source_id,
+        station_reference_source_id,
+        dataset_version,
+        generated_at,
+        source_snapshots,
+        overrides,
+    } = inputs;
     let (station_references, station_reference_drops) = load_station_references(stations_csv_path)?;
     let (gtfs_stations, stop_to_station_key, gtfs_stop_drops) = load_gtfs_stations(gtfs_path)?;
     let all_gtfs_stations = gtfs_stations.clone();
     let trip_descriptors = load_trip_descriptors_from_gtfs(gtfs_path, gtfs_source_id)?;
     let shapes_by_id = load_gtfs_shapes_from_gtfs(gtfs_path)?;
-    let rail_geometry_network = rail_geometry_path
-        .map(RailGeometryNetwork::load_sncf_rfn_geojson)
-        .transpose()?;
     let used_station_keys =
         collect_used_station_keys(gtfs_path, &trip_descriptors, &stop_to_station_key)?;
     let gtfs_stations = gtfs_stations
@@ -450,20 +762,26 @@ pub fn build_sncf_dataset(
         .map(|city| (city.city_id.clone(), city.country_code.clone()))
         .collect::<HashMap<_, _>>();
 
-    let (edges, edge_geometries) = build_city_edges(
+    let CityEdgesOutput {
+        edges,
+        edge_geometries,
+        road_replacement_hops,
+    } = build_city_edges(
         BuildCityEdgesInputs {
             gtfs_path,
             gtfs_source_id,
             source_country_code: "FR",
             trip_descriptors: &trip_descriptors,
             shapes_by_id: &shapes_by_id,
-            rail_geometry_network: rail_geometry_network.as_ref(),
-            rail_geometry_source_id,
+            primary_rail_geometry,
+            fallback_rail_geometry,
+            out_of_service_rail_geometry: None,
             stop_to_station_key: &stop_to_station_key,
             station_locations: &station_locations,
             station_key_to_city: &station_key_to_city,
             city_country_by_id: &city_country_by_id,
             station_key_confidence: &station_key_confidence,
+            unroutable_hops_are_road_replacement: false,
         },
         &mut issues,
     )?;
@@ -474,6 +792,7 @@ pub fn build_sncf_dataset(
         &all_gtfs_stations,
         &station_mappings,
         &station_key_to_city,
+        &road_replacement_hops,
     )?;
     let duplicates =
         detect_duplicate_cities(&cities, generated_at, DEFAULT_DUPLICATE_DISTANCE_METERS);
@@ -550,6 +869,7 @@ pub fn build_gtfs_basic_dataset(
             generated_at,
             source_snapshots,
             overrides,
+            unroutable_hops_are_road_replacement: false,
         },
         None,
         None,
@@ -566,6 +886,8 @@ pub struct GtfsBasicBuildInputs<'a> {
     pub generated_at: &'a str,
     pub source_snapshots: Vec<SourceSnapshot>,
     pub overrides: &'a ManualOverrideRegistry,
+    /// See `SourceDefinition::unroutable_hops_are_road_replacement`.
+    pub unroutable_hops_are_road_replacement: bool,
 }
 
 pub fn build_gtfs_basic_dataset_with_rail_geometry(
@@ -576,14 +898,7 @@ pub fn build_gtfs_basic_dataset_with_rail_geometry(
 ) -> Result<BasicGtfsBuildOutput> {
     let rail_geometry_network = rail_geometry_path
         .zip(rail_geometry_loader.as_ref())
-        .map(|(path, loader)| match loader {
-            GeometryAuthorityLoader::SncfRfnGeojson => {
-                RailGeometryNetwork::load_sncf_rfn_geojson(path)
-            }
-            GeometryAuthorityLoader::GeofabrikRailwaysGpkg => {
-                RailGeometryNetwork::load_geofabrik_railways_gpkg(path)
-            }
-        })
+        .map(|(path, loader)| RailGeometryNetwork::load_with_loader(path, loader))
         .transpose()?;
     build_gtfs_basic_dataset_with_loaded_rail_geometry(
         inputs,
@@ -597,6 +912,41 @@ pub fn build_gtfs_basic_dataset_with_loaded_rail_geometry(
     rail_geometry_network: Option<&RailGeometryNetwork>,
     rail_geometry_source_id: Option<&str>,
 ) -> Result<BasicGtfsBuildOutput> {
+    build_gtfs_basic_dataset_with_rail_geometry_tiers(
+        inputs,
+        RailGeometryTiers {
+            primary: rail_geometry_network.map(|network| RailGeometryTier {
+                network,
+                source_id: rail_geometry_source_id,
+            }),
+            fallback: None,
+            out_of_service: None,
+        },
+    )
+}
+
+/// The rail geometry tiers of a target, in fallback order (the feed's own
+/// shape is tried between the primary and the fallback tier).
+pub(crate) struct RailGeometryTiers<'a> {
+    pub(crate) primary: Option<RailGeometryTier<'a>>,
+    pub(crate) fallback: Option<RailGeometryTier<'a>>,
+    /// Primary merged with out-of-service track (closed for works or
+    /// disused): the last tier before a straight line.
+    pub(crate) out_of_service: Option<RailGeometryTier<'a>>,
+}
+
+/// GTFS build with an explicit geometry fallback order: primary authority,
+/// then GTFS shapes, then the fallback network, then out-of-service track,
+/// and only then a straight line.
+pub(crate) fn build_gtfs_basic_dataset_with_rail_geometry_tiers(
+    inputs: GtfsBasicBuildInputs<'_>,
+    tiers: RailGeometryTiers<'_>,
+) -> Result<BasicGtfsBuildOutput> {
+    let RailGeometryTiers {
+        primary: primary_rail_geometry,
+        fallback: fallback_rail_geometry,
+        out_of_service: out_of_service_rail_geometry,
+    } = tiers;
     let GtfsBasicBuildInputs {
         gtfs_path,
         gtfs_source_id,
@@ -605,6 +955,7 @@ pub fn build_gtfs_basic_dataset_with_loaded_rail_geometry(
         generated_at,
         source_snapshots,
         overrides,
+        unroutable_hops_are_road_replacement,
     } = inputs;
     let (gtfs_stations, stop_to_station_key, gtfs_stop_drops) = load_gtfs_stations(gtfs_path)?;
     let all_gtfs_stations = gtfs_stations.clone();
@@ -624,7 +975,7 @@ pub fn build_gtfs_basic_dataset_with_loaded_rail_geometry(
     let mut issues = Vec::new();
     let (
         cities,
-        stations,
+        mut stations,
         station_mappings,
         rejected_city_candidates,
         aliases,
@@ -641,20 +992,26 @@ pub fn build_gtfs_basic_dataset_with_loaded_rail_geometry(
         .iter()
         .map(|city| (city.city_id.clone(), city.country_code.clone()))
         .collect::<HashMap<_, _>>();
-    let (edges, edge_geometries) = build_city_edges(
+    let CityEdgesOutput {
+        edges,
+        edge_geometries,
+        road_replacement_hops,
+    } = build_city_edges(
         BuildCityEdgesInputs {
             gtfs_path,
             gtfs_source_id,
             source_country_code: country_code,
             trip_descriptors: &trip_descriptors,
             shapes_by_id: &shapes_by_id,
-            rail_geometry_network,
-            rail_geometry_source_id,
+            primary_rail_geometry,
+            fallback_rail_geometry,
+            out_of_service_rail_geometry,
             stop_to_station_key: &stop_to_station_key,
             station_locations: &station_locations,
             station_key_to_city: &station_key_to_city,
             city_country_by_id: &city_country_by_id,
             station_key_confidence: &station_key_confidence,
+            unroutable_hops_are_road_replacement,
         },
         &mut issues,
     )?;
@@ -665,7 +1022,9 @@ pub fn build_gtfs_basic_dataset_with_loaded_rail_geometry(
         &all_gtfs_stations,
         &station_mappings,
         &station_key_to_city,
+        &road_replacement_hops,
     )?;
+    assign_station_operators(&mut stations, &services.patterns);
     let duplicates =
         detect_duplicate_cities(&cities, generated_at, DEFAULT_DUPLICATE_DISTANCE_METERS);
 
@@ -789,13 +1148,32 @@ fn load_gtfs_stations(path: &Path) -> Result<LoadedGtfsStations> {
         .by_name(&stops_entry)
         .context("missing stops.txt in GTFS archive")?;
     let mut reader = ReaderBuilder::new().trim(Trim::All).from_reader(stops);
+    let rows = reader
+        .deserialize::<GtfsStopRow>()
+        .map(|row| row.context("failed to parse GTFS stop"))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(collect_gtfs_station_areas(rows))
+}
 
+/// Folds GTFS `stops.txt` rows into one station area per station key (the
+/// parent station, or the stop itself when it has none).
+///
+/// The parent row (`location_type = 1`) is the station's own record: its name
+/// and coordinate win over whichever child row happened to come first in the
+/// file. Feeds list children before parents, and a child can be a bus bay of
+/// the rail stop area ("[Woerden] OV halte Stationsplein Zuid" under the
+/// `Woerden` stop area) or a platform 100 m down the line, so "first row wins"
+/// gave stations a bus-stop name and a platform-end coordinate. Entrances,
+/// generic nodes and boarding areas (`location_type` 2-4, ÖBB's "Zugang") never
+/// name or place a station. The station area keeps the UIC code of its first
+/// row, so station ids do not move.
+fn collect_gtfs_station_areas(rows: Vec<GtfsStopRow>) -> LoadedGtfsStations {
     let mut stop_to_station_key = HashMap::new();
-    let mut areas = BTreeMap::<String, GtfsStationArea>::new();
+    let mut areas = BTreeMap::<String, (GtfsStationArea, bool)>::new();
+    let mut unplaced_parent_names = HashMap::<String, String>::new();
     let mut drops = IngestDropStats::default();
 
-    for row in reader.deserialize::<GtfsStopRow>() {
-        let row = row.context("failed to parse GTFS stop")?;
+    for row in rows {
         let location_type = row.location_type.unwrap_or(0);
         let stop_id = row.stop_id.trim().to_string();
         let station_key = if location_type == 1 {
@@ -809,16 +1187,47 @@ fn load_gtfs_stations(path: &Path) -> Result<LoadedGtfsStations> {
                 .to_string()
         };
         stop_to_station_key.insert(stop_id.clone(), station_key.clone());
+        if location_type >= 2 {
+            continue;
+        }
+        let is_parent = location_type == 1;
 
         let display_name = row.stop_name.trim().to_string();
-        if is_placeholder_station_name(&display_name) {
-            drops.placeholder_station_name_count += 1;
+        let usable_name = !is_placeholder_station_name(&display_name);
+        let location = validate_lat_lon(row.stop_lat, row.stop_lon).ok();
+
+        if is_parent
+            && let Some((area, from_parent)) = areas.get_mut(&station_key)
+            && !*from_parent
+        {
+            // The parent arrives after a child: it names and places the area.
+            if usable_name {
+                area.display_name = display_name;
+            }
+            if let Some(location) = location {
+                area.location = location;
+            }
+            *from_parent = true;
+            drops.record_duplicate_station_key(&station_key);
             continue;
         }
 
-        let Ok(location) = validate_lat_lon(row.stop_lat, row.stop_lon) else {
-            drops.invalid_coordinate_count += 1;
+        if !usable_name {
+            drops.placeholder_station_name_count += 1;
             continue;
+        }
+        let Some(location) = location else {
+            drops.invalid_coordinate_count += 1;
+            if is_parent {
+                // A parent without a usable coordinate still names the area
+                // its children will place.
+                unplaced_parent_names.insert(station_key, display_name);
+            }
+            continue;
+        };
+        let (display_name, named_by_parent) = match unplaced_parent_names.remove(&station_key) {
+            Some(parent_name) if !is_parent => (parent_name, true),
+            _ => (display_name, is_parent),
         };
 
         let candidate = GtfsStationArea {
@@ -830,16 +1239,21 @@ fn load_gtfs_stations(path: &Path) -> Result<LoadedGtfsStations> {
 
         match areas.entry(station_key) {
             std::collections::btree_map::Entry::Vacant(slot) => {
-                slot.insert(candidate);
+                slot.insert((candidate, named_by_parent));
             }
             std::collections::btree_map::Entry::Occupied(slot) => {
-                // First occurrence wins; record the key so the collapse is visible.
+                // Otherwise the first occurrence wins; record the key so the
+                // collapse is visible.
                 drops.record_duplicate_station_key(slot.key());
             }
         }
     }
 
-    Ok((areas.into_values().collect(), stop_to_station_key, drops))
+    (
+        areas.into_values().map(|(area, _)| area).collect(),
+        stop_to_station_key,
+        drops,
+    )
 }
 
 type NormalizeStationsResult = (
@@ -1060,7 +1474,7 @@ fn normalize_stations(
     })?;
 
     let (stations, station_mappings) =
-        build_stations_from_pending(pending_stations, &city_id_by_cluster)?;
+        build_stations_from_pending(pending_stations, &city_id_by_cluster, &["SNCF".to_string()])?;
 
     for override_entry in &overrides.city_overrides {
         if !applied_override_ids.contains(&override_entry.id) {
@@ -1187,12 +1601,9 @@ fn normalize_gtfs_only_stations(
         }
         cluster.station_keys.push(station.station_key.clone());
         cluster.station_ids.push(station_id);
-        cluster.display_names.push(station.display_name.clone());
-        record_display_name_priority(
-            &mut cluster.display_name_priorities,
-            &station.display_name,
-            0,
-        );
+        let city_basis_name = gtfs_city_basis_name(&station.display_name);
+        record_display_name_priority(&mut cluster.display_name_priorities, &city_basis_name, 0);
+        cluster.display_names.push(city_basis_name);
         cluster.aliases.insert(station.display_name.clone());
         cluster.lat_sum += station.location.lat();
         cluster.lon_sum += station.location.lon();
@@ -1220,8 +1631,10 @@ fn normalize_gtfs_only_stations(
         )
     })?;
 
+    // Operators come from the agencies of the trips serving each station,
+    // assigned once service patterns exist (see `assign_station_operators`).
     let (stations, station_mappings) =
-        build_stations_from_pending(pending_stations, &city_id_by_cluster)?;
+        build_stations_from_pending(pending_stations, &city_id_by_cluster, &[])?;
 
     for override_entry in &overrides.city_overrides {
         if !applied_override_ids.contains(&override_entry.id) {
@@ -1254,32 +1667,49 @@ struct BuildCityEdgesInputs<'a> {
     source_country_code: &'a str,
     trip_descriptors: &'a HashMap<String, TripDescriptor>,
     shapes_by_id: &'a HashMap<String, Vec<GeoPoint>>,
-    rail_geometry_network: Option<&'a RailGeometryNetwork>,
-    rail_geometry_source_id: Option<&'a str>,
+    primary_rail_geometry: Option<RailGeometryTier<'a>>,
+    fallback_rail_geometry: Option<RailGeometryTier<'a>>,
+    /// Never consulted for feeds whose unroutable hops are road
+    /// replacements: for them, no operating railway means no train.
+    out_of_service_rail_geometry: Option<RailGeometryTier<'a>>,
     stop_to_station_key: &'a HashMap<String, String>,
     station_locations: &'a HashMap<String, GeoPoint>,
     station_key_to_city: &'a HashMap<String, CityId>,
     city_country_by_id: &'a HashMap<CityId, String>,
     station_key_confidence: &'a HashMap<String, u8>,
+    /// See `SourceDefinition::unroutable_hops_are_road_replacement`.
+    unroutable_hops_are_road_replacement: bool,
+}
+
+/// Station-key pair `(from, to)` of a hop.
+type StationHop = (String, String);
+
+struct CityEdgesOutput {
+    edges: Vec<TravelEdge>,
+    edge_geometries: EdgeGeometryArtifact,
+    /// Hops recognised as rail-replacement road services (never rail edges).
+    road_replacement_hops: BTreeSet<StationHop>,
 }
 
 fn build_city_edges(
     inputs: BuildCityEdgesInputs<'_>,
     issues: &mut Vec<NormalizationIssue>,
-) -> Result<(Vec<TravelEdge>, EdgeGeometryArtifact)> {
+) -> Result<CityEdgesOutput> {
     let BuildCityEdgesInputs {
         gtfs_path,
         gtfs_source_id,
         source_country_code,
         trip_descriptors,
         shapes_by_id,
-        rail_geometry_network,
-        rail_geometry_source_id,
+        primary_rail_geometry,
+        fallback_rail_geometry,
+        out_of_service_rail_geometry,
         stop_to_station_key,
         station_locations,
         station_key_to_city,
         city_country_by_id,
         station_key_confidence,
+        unroutable_hops_are_road_replacement,
     } = inputs;
     let file =
         File::open(gtfs_path).with_context(|| format!("failed to open {}", gtfs_path.display()))?;
@@ -1291,31 +1721,24 @@ fn build_city_edges(
         .by_name(&stop_times_entry)
         .context("missing stop_times.txt in GTFS archive")?;
     let mut reader = ReaderBuilder::new().trim(Trim::All).from_reader(stop_times);
-    let mut edge_map = BTreeMap::<(CityId, CityId), EdgeAccumulator>::new();
-    let mut previous_by_trip = HashMap::<String, StopVisit>::new();
-    let mut geometry_cache = HashMap::<(String, String), Option<Vec<GeoPoint>>>::new();
-    let station_snap_candidates = rail_geometry_network.map(|network| {
-        station_locations
-            .iter()
-            .map(|(station_key, location)| {
-                (
-                    station_key.clone(),
-                    network.route_snap_candidates(*location),
-                )
-            })
-            .collect::<HashMap<_, _>>()
-    });
-    let expanded_station_snap_candidates = rail_geometry_network.map(|network| {
-        station_locations
-            .iter()
-            .map(|(station_key, location)| {
-                (
-                    station_key.clone(),
-                    network.expanded_route_snap_candidates(*location),
-                )
-            })
-            .collect::<HashMap<_, _>>()
-    });
+    let mut cursor_by_trip = HashMap::<String, TripCursor>::new();
+    let mut recorder = HopRecorder {
+        gtfs_source_id,
+        source_country_code,
+        city_country_by_id,
+        station_key_confidence,
+        shapes_by_id,
+        primary_router: primary_rail_geometry
+            .map(|tier| RailGeometryRouter::new(tier, station_locations)),
+        fallback_router: fallback_rail_geometry
+            .map(|tier| RailGeometryRouter::new(tier, station_locations)),
+        out_of_service_router: out_of_service_rail_geometry
+            .filter(|_| !unroutable_hops_are_road_replacement)
+            .map(|tier| RailGeometryRouter::new(tier, station_locations)),
+        unroutable_hops_are_road_replacement,
+        road_replacement_hops: BTreeSet::new(),
+        edge_map: BTreeMap::new(),
+    };
     let mut missing_stop_mappings = 0usize;
 
     for row in reader.deserialize::<GtfsStopTimeRow>() {
@@ -1345,124 +1768,91 @@ fn build_city_edges(
             None => continue,
         };
 
-        if let Some(previous) = previous_by_trip.insert(
-            row.trip_id.clone(),
-            StopVisit {
-                station_key: station_key.clone(),
-                city_id: city_id.clone(),
-                departure_seconds,
-                stop_sequence: row.stop_sequence,
-                location,
-            },
-        ) {
-            if row.stop_sequence <= previous.stop_sequence || previous.city_id == *city_id {
-                continue;
-            }
-
-            let duration_seconds = arrival_seconds.saturating_sub(previous.departure_seconds);
-            if duration_seconds == 0 {
-                continue;
-            }
-            let duration_min = duration_seconds.div_ceil(60);
-            if direct_edge_speed_is_physically_impossible(previous.location, location, duration_min)
-            {
-                issues.push(NormalizationIssue {
-                    severity: IssueSeverity::Warning,
-                    source_id: gtfs_source_id.to_string(),
-                    entity_ref: format!("{}->{}", previous.city_id, city_id),
-                    message: format!(
-                        "rejected impossible direct edge {} -> {} from {}: {}km in {}min",
-                        previous.city_id,
-                        city_id,
-                        gtfs_source_id,
-                        (haversine_meters(previous.location, location) / 1_000.0).round(),
-                        duration_min
-                    ),
-                });
-                continue;
-            }
-            let previous_country_code = city_country_by_id
-                .get(&previous.city_id)
-                .map(String::as_str)
-                .unwrap_or(source_country_code);
-            let current_country_code = city_country_by_id
-                .get(city_id)
-                .map(String::as_str)
-                .unwrap_or(source_country_code);
-            if is_foreign_domestic_feed_leakage(
-                source_country_code,
-                previous_country_code,
-                current_country_code,
-            ) {
-                issues.push(NormalizationIssue {
-                    severity: IssueSeverity::Warning,
-                    source_id: gtfs_source_id.to_string(),
-                    entity_ref: format!("{}->{}", previous.city_id, city_id),
-                    message: format!(
-                        "rejected foreign-domestic edge {} -> {} from {}: {} -> {} while source country is {}",
-                        previous.city_id,
-                        city_id,
-                        gtfs_source_id,
-                        previous_country_code,
-                        current_country_code,
-                        source_country_code
-                    ),
-                });
-                continue;
-            }
-            let confidence = previous
-                .station_key
-                .as_str()
-                .pipe(|key| station_key_confidence.get(key).copied().unwrap_or(50))
-                .min(
-                    station_key_confidence
-                        .get(station_key)
-                        .copied()
-                        .unwrap_or(50),
-                );
-            let mut ctx = EdgeGeometryContext {
-                shape_points: trip_descriptor
-                    .shape_id
-                    .as_deref()
-                    .and_then(|shape_id| shapes_by_id.get(shape_id)),
-                rail_geometry_network,
-                rail_geometry_source_id,
-                geometry_cache: &mut geometry_cache,
-                station_snap_candidates: station_snap_candidates.as_ref(),
-                expanded_station_snap_candidates: expanded_station_snap_candidates.as_ref(),
-            };
-            let (geometry_points, geometry_source, geometry_provenance) = build_edge_geometry(
-                previous.location,
-                location,
-                &previous.station_key,
-                station_key,
-                duration_min,
-                &mut ctx,
+        let current = StopVisit {
+            station_key: station_key.clone(),
+            city_id: city_id.clone(),
+            departure_seconds,
+            stop_sequence: row.stop_sequence,
+            location,
+        };
+        let Some(cursor) = cursor_by_trip.get_mut(&row.trip_id) else {
+            cursor_by_trip.insert(
+                row.trip_id.clone(),
+                TripCursor {
+                    last: current,
+                    impossible_run: None,
+                },
             );
-
-            let key = (previous.city_id.clone(), city_id.clone());
-            let mut provenance = vec![format!("{gtfs_source_id}:{}", trip_descriptor.route_id)];
-            provenance.extend(geometry_provenance);
-            edge_map
-                .entry(key)
-                .and_modify(|edge| {
-                    if duration_min < edge.duration_min {
-                        edge.duration_min = duration_min;
-                        edge.provenance = provenance.clone();
-                        edge.source_confidence = confidence;
-                        edge.geometry_points = geometry_points.clone();
-                        edge.geometry_source = geometry_source.clone();
-                    }
-                })
-                .or_insert(EdgeAccumulator {
-                    duration_min,
-                    source_confidence: confidence,
-                    provenance,
-                    geometry_points,
-                    geometry_source,
-                });
+            continue;
+        };
+        let previous = std::mem::replace(&mut cursor.last, current.clone());
+        if row.stop_sequence <= previous.stop_sequence
+            || arrival_seconds < previous.departure_seconds
+        {
+            cursor.impossible_run = None;
+            continue;
         }
+
+        if let Some(run) = cursor.impossible_run.as_mut() {
+            if let Some(hops) = run.interpolate_to(&current, arrival_seconds) {
+                let run = cursor.impossible_run.take().expect("pending run");
+                recorder.record_interpolated_run(&run, &current, &hops, trip_descriptor, issues);
+                continue;
+            }
+            if run.stops.len() < MAX_INTERPOLATED_RUN_STOPS {
+                run.stops.push(current);
+                continue;
+            }
+            // No plausible span within a few stops (a stop placed far away,
+            // a broken trip): give up on the run, the hops stay rejected.
+            cursor.impossible_run = None;
+        }
+
+        if previous.city_id == *city_id {
+            continue;
+        }
+        // Timetables are published to the minute, so two close stops can
+        // share the same time (SBB, DELFI). Such a hop is under a minute,
+        // not missing: count it as one minute instead of dropping the
+        // edge (the speed check below still rejects a far "0 min" hop).
+        let duration_min = gtfs_hop_duration_min(arrival_seconds - previous.departure_seconds);
+        if direct_edge_speed_is_physically_impossible(previous.location, location, duration_min) {
+            issues.push(NormalizationIssue {
+                severity: IssueSeverity::Warning,
+                source_id: gtfs_source_id.to_string(),
+                entity_ref: format!("{}->{}", previous.city_id, city_id),
+                message: format!(
+                    "rejected impossible direct edge {} -> {} from {}: {}km in {}min",
+                    previous.city_id,
+                    city_id,
+                    gtfs_source_id,
+                    (haversine_meters(previous.location, location) / 1_000.0).round(),
+                    duration_min
+                ),
+            });
+            // The stop times may be wrong rather than the stop: if a later
+            // stop of the trip makes the whole span plausible, the hops of
+            // the span get distance-interpolated times (see `ImpossibleRun`).
+            cursor.impossible_run = Some(ImpossibleRun {
+                anchor: previous,
+                stops: vec![current],
+            });
+            continue;
+        }
+        recorder.record(
+            &previous,
+            &current,
+            duration_min,
+            false,
+            trip_descriptor,
+            issues,
+        );
     }
+    let HopRecorder {
+        edge_map,
+        road_replacement_hops,
+        ..
+    } = recorder;
 
     if missing_stop_mappings > 0 {
         issues.push(NormalizationIssue {
@@ -1502,32 +1892,130 @@ fn build_city_edges(
         });
     }
 
-    Ok((edges, EdgeGeometryArtifact { geometries }))
+    Ok(CityEdgesOutput {
+        edges,
+        edge_geometries: EdgeGeometryArtifact { geometries },
+        road_replacement_hops,
+    })
 }
 
-struct EdgeGeometryContext<'a> {
-    shape_points: Option<&'a Vec<GeoPoint>>,
-    rail_geometry_network: Option<&'a RailGeometryNetwork>,
-    rail_geometry_source_id: Option<&'a str>,
-    geometry_cache: &'a mut HashMap<(String, String), Option<Vec<GeoPoint>>>,
-    station_snap_candidates: Option<&'a HashMap<String, Vec<(usize, u32)>>>,
-    expanded_station_snap_candidates: Option<&'a HashMap<String, Vec<(usize, u32)>>>,
-}
-
-const INVALID_RAILWAY_GEOMETRY_REJECTED_PROVENANCE: &str = "geometry:invalid-railway-path-rejected";
-const REJECTED_RAIL_METRICS_PROVENANCE_PREFIX: &str = "geometry:rejected-rail-metrics:";
-
-fn build_edge_geometry(
+/// True when no rail geometry tier knows a railway path between the two
+/// stations: neither the primary authority nor the fallback networks have a
+/// path within the plausible length for the station distance, and the trip's
+/// own shape has no segment between them.
+/// Without any rail network there is no evidence either way, so false.
+fn hop_has_no_railway_in_any_tier(
     from_location: GeoPoint,
     to_location: GeoPoint,
     from_station_key: &str,
     to_station_key: &str,
+    ctx: &mut EdgeGeometryContext<'_, '_>,
+) -> bool {
+    if ctx.primary.is_none() && ctx.fallback.is_none() {
+        return false;
+    }
+    if ctx
+        .shape_points
+        .is_some_and(|shape| extract_shape_segment(shape, from_location, to_location).is_some())
+    {
+        return false;
+    }
+    [ctx.primary.as_deref_mut(), ctx.fallback.as_deref_mut()]
+        .into_iter()
+        .flatten()
+        .all(|router| {
+            router
+                .route(from_location, to_location, from_station_key, to_station_key)
+                .is_none()
+        })
+}
+
+/// The facts about a hop that decide whether it represents its city pair.
+#[derive(Clone, Copy)]
+struct HopCandidate<'a> {
     duration_min: u32,
-    ctx: &mut EdgeGeometryContext<'_>,
-) -> (Vec<GeoPoint>, EdgeGeometrySource, Vec<String>) {
-    let mut rejected_rail_provenance = Vec::<String>::new();
-    if let Some(rail_geometry_network) = ctx.rail_geometry_network {
+    geometry_source: &'a EdgeGeometrySource,
+    /// Duration spread over a span of impossible stop times, not observed.
+    interpolated: bool,
+}
+
+/// Whether a newly recorded hop replaces the hop currently representing a
+/// city-pair edge (its duration and geometry travel together).
+///
+/// A hop that can be drawn on real track beats one that can only be drawn as
+/// a straight line, whatever their durations: a straight line means no
+/// railway path fits the hop's timing (a one-minute hop between two stations
+/// 14 km apart along the track, as Renfe publishes for one León-Gijón trip
+/// over the Pajares ramp), so its timing is not the edge's. Next, an
+/// observed duration beats one interpolated over impossible stop times.
+/// Among otherwise equal hops the fastest wins.
+fn hop_should_represent_edge(incoming: HopCandidate<'_>, current: HopCandidate<'_>) -> bool {
+    let rank = |hop: &HopCandidate<'_>| {
+        (
+            *hop.geometry_source != EdgeGeometrySource::StraightLineFallback,
+            !hop.interpolated,
+        )
+    };
+    match rank(&incoming).cmp(&rank(&current)) {
+        std::cmp::Ordering::Greater => true,
+        std::cmp::Ordering::Less => false,
+        std::cmp::Ordering::Equal => incoming.duration_min < current.duration_min,
+    }
+}
+
+/// One rail network plus its per-station snap candidates and a route cache
+/// keyed by station pair, so each pair is routed at most once per network.
+struct RailGeometryRouter<'a> {
+    tier: RailGeometryTier<'a>,
+    snap_candidates: HashMap<String, Vec<(usize, u32)>>,
+    expanded_snap_candidates: HashMap<String, Vec<(usize, u32)>>,
+    cache: HashMap<(String, String), Option<Vec<GeoPoint>>>,
+}
+
+impl<'a> RailGeometryRouter<'a> {
+    fn new(tier: RailGeometryTier<'a>, station_locations: &HashMap<String, GeoPoint>) -> Self {
+        let network = tier.network;
+        let snap_candidates = station_locations
+            .iter()
+            .map(|(station_key, location)| {
+                (
+                    station_key.clone(),
+                    network.route_snap_candidates(*location),
+                )
+            })
+            .collect();
+        let expanded_snap_candidates = station_locations
+            .iter()
+            .map(|(station_key, location)| {
+                (
+                    station_key.clone(),
+                    network.expanded_route_snap_candidates(*location),
+                )
+            })
+            .collect();
+        Self {
+            tier,
+            snap_candidates,
+            expanded_snap_candidates,
+            cache: HashMap::new(),
+        }
+    }
+
+    /// Bounded route between two stations: local snap candidates first, then
+    /// the expanded candidate set when the local route is missing or
+    /// implausible. The caller still checks plausibility of the result.
+    fn route(
+        &mut self,
+        from_location: GeoPoint,
+        to_location: GeoPoint,
+        from_station_key: &str,
+        to_station_key: &str,
+    ) -> Option<Vec<GeoPoint>> {
         let cache_key = (from_station_key.to_string(), to_station_key.to_string());
+        if let Some(cached) = self.cache.get(&cache_key) {
+            return cached.clone();
+        }
+        let network = self.tier.network;
         let max_geometry_distance_meters =
             max_plausible_route_geometry_meters(haversine_meters(from_location, to_location))
                 .ceil()
@@ -1535,99 +2023,163 @@ fn build_edge_geometry(
         // Saturate explicitly (non-finite input falls back to "unbounded").
         let max_geometry_distance_meters =
             try_round_u32(max_geometry_distance_meters).unwrap_or(u32::MAX);
-        let start_candidates = ctx
-            .station_snap_candidates
-            .and_then(|snap_candidates| snap_candidates.get(from_station_key));
-        let end_candidates = ctx
-            .station_snap_candidates
-            .and_then(|snap_candidates| snap_candidates.get(to_station_key));
-        let expanded_start_candidates = ctx
-            .expanded_station_snap_candidates
-            .and_then(|snap_candidates| snap_candidates.get(from_station_key));
-        let expanded_end_candidates = ctx
-            .expanded_station_snap_candidates
-            .and_then(|snap_candidates| snap_candidates.get(to_station_key));
-        let cached = ctx
-            .geometry_cache
-            .entry(cache_key.clone())
-            .or_insert_with(|| match (start_candidates, end_candidates) {
-                (Some(start_candidates), Some(end_candidates))
-                    if !start_candidates.is_empty() && !end_candidates.is_empty() =>
-                {
-                    let local_route = rail_geometry_network
-                        .route_polyline_for_snap_candidates_bounded(
-                            from_location,
-                            to_location,
-                            start_candidates,
-                            end_candidates,
-                            max_geometry_distance_meters,
-                        );
-                    if local_route.as_ref().is_some_and(|points| {
-                        route_geometry_distance_is_plausible(points, from_location, to_location)
-                    }) {
-                        local_route
-                    } else {
-                        match (expanded_start_candidates, expanded_end_candidates) {
-                            (Some(expanded_start_candidates), Some(expanded_end_candidates))
-                                if !expanded_start_candidates.is_empty()
-                                    && !expanded_end_candidates.is_empty() =>
-                            {
-                                rail_geometry_network.route_polyline_for_snap_candidates_bounded(
-                                    from_location,
-                                    to_location,
-                                    expanded_start_candidates,
-                                    expanded_end_candidates,
-                                    max_geometry_distance_meters,
-                                )
-                            }
-                            _ => local_route,
-                        }
-                    }
-                }
-                _ => match (expanded_start_candidates, expanded_end_candidates) {
-                    (Some(expanded_start_candidates), Some(expanded_end_candidates))
-                        if !expanded_start_candidates.is_empty()
-                            && !expanded_end_candidates.is_empty() =>
-                    {
-                        rail_geometry_network.route_polyline_for_snap_candidates_bounded(
-                            from_location,
-                            to_location,
-                            expanded_start_candidates,
-                            expanded_end_candidates,
-                            max_geometry_distance_meters,
-                        )
-                    }
-                    _ => rail_geometry_network.route_polyline(from_location, to_location),
-                },
-            })
-            .clone();
-        if let Some(points) = cached {
-            if route_geometry_distance_is_plausible(&points, from_location, to_location) {
-                let mut provenance = Vec::new();
-                if let Some(source_id) = ctx.rail_geometry_source_id {
-                    provenance.push(format!("geometry:{source_id}"));
-                }
-                return (
-                    points,
-                    EdgeGeometrySource::InfrastructureGraphFallback,
-                    provenance,
+        let non_empty = |candidates: Option<&Vec<(usize, u32)>>| {
+            candidates
+                .filter(|candidates| !candidates.is_empty())
+                .cloned()
+        };
+        let start_candidates = non_empty(self.snap_candidates.get(from_station_key));
+        let end_candidates = non_empty(self.snap_candidates.get(to_station_key));
+        let expanded_start_candidates =
+            non_empty(self.expanded_snap_candidates.get(from_station_key));
+        let expanded_end_candidates = non_empty(self.expanded_snap_candidates.get(to_station_key));
+        let expanded_route = || match (&expanded_start_candidates, &expanded_end_candidates) {
+            (Some(start), Some(end)) => Some(network.route_polyline_for_snap_candidates_bounded(
+                from_location,
+                to_location,
+                start,
+                end,
+                max_geometry_distance_meters,
+            )),
+            _ => None,
+        };
+        let route = match (&start_candidates, &end_candidates) {
+            (Some(start), Some(end)) => {
+                let local_route = network.route_polyline_for_snap_candidates_bounded(
+                    from_location,
+                    to_location,
+                    start,
+                    end,
+                    max_geometry_distance_meters,
                 );
+                if local_route.as_ref().is_some_and(|points| {
+                    route_geometry_distance_is_plausible(points, from_location, to_location)
+                }) {
+                    local_route
+                } else {
+                    expanded_route().unwrap_or(local_route)
+                }
             }
-            let metrics =
-                route_geometry_metrics(&points, from_location, to_location, Some(duration_min));
-            rejected_rail_provenance.push(INVALID_RAILWAY_GEOMETRY_REJECTED_PROVENANCE.to_string());
-            rejected_rail_provenance.push(build_rejected_geometry_metrics_provenance(&metrics));
-            if let Some(source_id) = ctx.rail_geometry_source_id {
-                rejected_rail_provenance.push(format!("geometry:{source_id}"));
+            _ => expanded_route()
+                .unwrap_or_else(|| network.route_polyline(from_location, to_location)),
+        };
+        self.cache.insert(cache_key, route.clone());
+        route
+    }
+}
+
+struct EdgeGeometryContext<'a, 'r> {
+    shape_points: Option<&'a Vec<GeoPoint>>,
+    primary: Option<&'a mut RailGeometryRouter<'r>>,
+    fallback: Option<&'a mut RailGeometryRouter<'r>>,
+    out_of_service: Option<&'a mut RailGeometryRouter<'r>>,
+}
+
+const INVALID_RAILWAY_GEOMETRY_REJECTED_PROVENANCE: &str = "geometry:invalid-railway-path-rejected";
+const REJECTED_RAIL_METRICS_PROVENANCE_PREFIX: &str = "geometry:rejected-rail-metrics:";
+/// Marks a geometry produced by the fallback (OpenStreetMap) network tier.
+pub(crate) const FALLBACK_RAIL_GEOMETRY_TIER_PROVENANCE: &str = "geometry:fallback-tier";
+/// Marks a geometry drawn over railway track that OpenStreetMap shows as
+/// out of service (closed for works or disused) while the timetable runs
+/// trains on it.
+pub(crate) const OUT_OF_SERVICE_RAIL_GEOMETRY_TIER_PROVENANCE: &str =
+    "geometry:out-of-service-track-tier";
+/// Records that the primary authority produced an implausible path for an
+/// edge that the fallback tier then resolved (`<prefix><source_id>`).
+pub(crate) const REJECTED_PRIMARY_AUTHORITY_PROVENANCE_PREFIX: &str =
+    "geometry:rejected-primary-authority:";
+
+/// Geometry fallback order for one edge:
+/// 1. primary rail authority (infrastructure graph),
+/// 2. the feed's own GTFS shape,
+/// 3. the fallback network tier (primary merged with OpenStreetMap networks),
+/// 4. the out-of-service track tier (primary merged with track that
+///    OpenStreetMap shows as closed for works or disused),
+/// 5. a straight line, only when no plausible railway path exists anywhere.
+fn build_edge_geometry(
+    from_location: GeoPoint,
+    to_location: GeoPoint,
+    from_station_key: &str,
+    to_station_key: &str,
+    duration_min: u32,
+    ctx: &mut EdgeGeometryContext<'_, '_>,
+) -> (Vec<GeoPoint>, EdgeGeometrySource, Vec<String>) {
+    let mut rejected_rail_provenance = Vec::<String>::new();
+    let mut rejected_primary_source_id = None;
+    if let Some(router) = ctx.primary.as_deref_mut()
+        && let Some(points) =
+            router.route(from_location, to_location, from_station_key, to_station_key)
+    {
+        if rail_path_is_plausible(&points, from_location, to_location, duration_min) {
+            let mut provenance = Vec::new();
+            if let Some(source_id) = router.tier.source_id {
+                provenance.push(format!("geometry:{source_id}"));
             }
+            return (
+                points,
+                EdgeGeometrySource::InfrastructureGraphFallback,
+                provenance,
+            );
         }
+        let metrics =
+            route_geometry_metrics(&points, from_location, to_location, Some(duration_min));
+        rejected_rail_provenance.push(INVALID_RAILWAY_GEOMETRY_REJECTED_PROVENANCE.to_string());
+        rejected_rail_provenance.push(build_rejected_geometry_metrics_provenance(&metrics));
+        if let Some(source_id) = router.tier.source_id {
+            rejected_rail_provenance.push(format!("geometry:{source_id}"));
+        }
+        rejected_primary_source_id = Some(router.tier.source_id.unwrap_or("unknown"));
     }
 
     if let Some(shape_points) = ctx.shape_points
         && let Some(points) = extract_shape_segment(shape_points, from_location, to_location)
-        && route_geometry_distance_is_plausible(&points, from_location, to_location)
+        && rail_path_is_plausible(&points, from_location, to_location, duration_min)
     {
         return (points, EdgeGeometrySource::GtfsShapeSegment, Vec::new());
+    }
+
+    if let Some(router) = ctx.fallback.as_deref_mut()
+        && let Some(points) =
+            router.route(from_location, to_location, from_station_key, to_station_key)
+        && rail_path_is_plausible(&points, from_location, to_location, duration_min)
+    {
+        let mut provenance = Vec::new();
+        if let Some(source_id) = router.tier.source_id {
+            provenance.push(format!("geometry:{source_id}"));
+        }
+        provenance.push(FALLBACK_RAIL_GEOMETRY_TIER_PROVENANCE.to_string());
+        if let Some(source_id) = rejected_primary_source_id {
+            provenance.push(format!(
+                "{REJECTED_PRIMARY_AUTHORITY_PROVENANCE_PREFIX}{source_id}"
+            ));
+        }
+        return (
+            points,
+            EdgeGeometrySource::InfrastructureGraphFallback,
+            provenance,
+        );
+    }
+
+    if let Some(router) = ctx.out_of_service.as_deref_mut()
+        && let Some(points) =
+            router.route(from_location, to_location, from_station_key, to_station_key)
+        && rail_path_is_plausible(&points, from_location, to_location, duration_min)
+    {
+        let mut provenance = Vec::new();
+        if let Some(source_id) = router.tier.source_id {
+            provenance.push(format!("geometry:{source_id}"));
+        }
+        provenance.push(OUT_OF_SERVICE_RAIL_GEOMETRY_TIER_PROVENANCE.to_string());
+        if let Some(source_id) = rejected_primary_source_id {
+            provenance.push(format!(
+                "{REJECTED_PRIMARY_AUTHORITY_PROVENANCE_PREFIX}{source_id}"
+            ));
+        }
+        return (
+            points,
+            EdgeGeometrySource::InfrastructureGraphFallback,
+            provenance,
+        );
     }
 
     (
@@ -1686,6 +2238,29 @@ fn build_rejected_geometry_metrics_provenance(metrics: &RouteGeometryMetrics) ->
     )
 }
 
+/// Highest implied speed (km/h) a railway path may imply for the edge's
+/// scheduled duration. Matches the aggregate's
+/// `route_geometry_speed_is_physically_impossible` gate, so a path accepted
+/// here is not downgraded to a straight line later; a path that is too long
+/// for the timetable falls through to the next geometry tier instead.
+const MAX_PLAUSIBLE_IMPLIED_SPEED_KMH: u32 = 380;
+
+/// Distance plausibility plus the physical speed check against the
+/// scheduled duration (skipped when the duration is unknown or zero).
+fn rail_path_is_plausible(
+    points: &[GeoPoint],
+    from_location: GeoPoint,
+    to_location: GeoPoint,
+    duration_min: u32,
+) -> bool {
+    if !route_geometry_distance_is_plausible(points, from_location, to_location) {
+        return false;
+    }
+    route_geometry_metrics(points, from_location, to_location, Some(duration_min))
+        .implied_speed_kmh
+        .is_none_or(|speed| speed <= MAX_PLAUSIBLE_IMPLIED_SPEED_KMH)
+}
+
 fn route_geometry_distance_is_plausible(
     points: &[GeoPoint],
     from_location: GeoPoint,
@@ -1725,6 +2300,12 @@ fn max_plausible_route_geometry_meters(direct_meters: f64) -> f64 {
     direct_meters * 2.5
 }
 
+/// Minutes of a GTFS hop, rounded up, with a floor of one minute: stops that
+/// share the same published minute are less than a minute apart.
+pub(crate) fn gtfs_hop_duration_min(duration_seconds: u32) -> u32 {
+    duration_seconds.div_ceil(60).max(1)
+}
+
 fn direct_edge_speed_is_physically_impossible(
     from_location: GeoPoint,
     to_location: GeoPoint,
@@ -1748,11 +2329,42 @@ fn is_foreign_domestic_feed_leakage(
         && !from_country_code.eq_ignore_ascii_case(source_country_code)
 }
 
+/// Segment of a trip's GTFS shape between two of its stops.
+///
+/// Some feeds attach the shape of the opposite direction to a trip (Renfe
+/// Cercanías publishes the Cádiz tram-train `31_T1` and Asturias `20_C2`
+/// shapes reversed with respect to their trips). The track is the same in
+/// both directions, so when the stops only appear in order along the reversed
+/// shape, the reversed segment is used. When both directions match, the one
+/// whose stops lie closer to the shape wins.
 fn extract_shape_segment(
     shape_points: &[GeoPoint],
     from_location: GeoPoint,
     to_location: GeoPoint,
 ) -> Option<Vec<GeoPoint>> {
+    let forward = extract_directed_shape_segment(shape_points, from_location, to_location);
+    let reversed_shape = shape_points.iter().rev().copied().collect::<Vec<_>>();
+    let reversed = extract_directed_shape_segment(&reversed_shape, from_location, to_location);
+    match (forward, reversed) {
+        (Some((forward, forward_snap)), Some((reversed, reversed_snap))) => {
+            Some(if reversed_snap < forward_snap {
+                reversed
+            } else {
+                forward
+            })
+        }
+        (Some((points, _)), None) | (None, Some((points, _))) => Some(points),
+        (None, None) => None,
+    }
+}
+
+/// Shape segment from the stop nearest to `from_location` onwards, plus the
+/// summed stop-to-shape snap distance of both stops.
+fn extract_directed_shape_segment(
+    shape_points: &[GeoPoint],
+    from_location: GeoPoint,
+    to_location: GeoPoint,
+) -> Option<(Vec<GeoPoint>, f64)> {
     if shape_points.len() < 2 {
         return None;
     }
@@ -1767,6 +2379,7 @@ fn extract_shape_segment(
         return None;
     }
 
+    let snap_distance = start_distance + end_distance;
     let mut points = shape_points[start_index..=end_index].to_vec();
     if haversine_meters(points[0], from_location) > SHAPE_ENDPOINT_SNAP_DISTANCE_METERS {
         points.insert(0, from_location);
@@ -1781,7 +2394,7 @@ fn extract_shape_segment(
         points[last_index] = to_location;
     }
 
-    Some(points)
+    Some((points, snap_distance))
 }
 
 fn nearest_shape_point_index(
@@ -2014,6 +2627,7 @@ fn build_gtfs_service_patterns(
     gtfs_stations: &[GtfsStationArea],
     station_mappings: &StationMappingReport,
     station_key_to_city: &HashMap<String, CityId>,
+    road_replacement_hops: &BTreeSet<StationHop>,
 ) -> Result<ServicePatternArtifact> {
     let route_types = load_route_types_from_gtfs(gtfs_path)?;
     let trip_descriptors = load_service_trip_descriptors_from_gtfs(gtfs_path, &route_types)?;
@@ -2080,46 +2694,53 @@ fn build_gtfs_service_patterns(
         let Some(descriptor) = trip_descriptors.get(&trip_id) else {
             continue;
         };
-        let Some(mode) = service_pattern_mode_for_trip(
+        let Some(trip_mode) = service_pattern_mode_for_trip(
             gtfs_source_id,
             &descriptor.route_id,
             descriptor.route_type,
+            route_meta
+                .get(&descriptor.route_id)
+                .and_then(|meta| meta.short_name.as_deref()),
             &stops,
         ) else {
             continue;
         };
-        let key = service_pattern_key(gtfs_source_id, &descriptor.route_id, &mode, &stops);
-        let accumulator =
-            pattern_accumulators
-                .entry(key)
-                .or_insert_with(|| ServicePatternAccumulator {
-                    source_id: gtfs_source_id.to_string(),
-                    route_id: descriptor.route_id.clone(),
-                    route_type: descriptor.route_type,
-                    mode: mode.clone(),
-                    stops: stops.clone(),
-                    trip_ids: BTreeSet::new(),
-                    service_ids: BTreeSet::new(),
-                    headsigns: BTreeSet::new(),
-                    route_meta: route_meta.get(&descriptor.route_id).cloned(),
-                    weekday_departure_minutes: Vec::new(),
-                });
-        if let Some(service_id) = descriptor.service_id.as_deref()
-            && service_calendars.active_service_ids.contains(service_id)
-            && let Some(first_departure) = stops
-                .first()
-                .and_then(|stop| stop.departure_seconds.or(stop.arrival_seconds))
+        for (mode, stops) in
+            split_trip_at_road_replacement_hops(trip_mode, stops, road_replacement_hops)
         {
-            accumulator
-                .weekday_departure_minutes
-                .push((first_departure / 60).min(u32::from(u16::MAX)) as u16);
-        }
-        accumulator.trip_ids.insert(trip_id);
-        if let Some(service_id) = non_empty(descriptor.service_id.as_deref()) {
-            accumulator.service_ids.insert(service_id);
-        }
-        if let Some(headsign) = non_empty(descriptor.trip_headsign.as_deref()) {
-            accumulator.headsigns.insert(headsign);
+            let key = service_pattern_key(gtfs_source_id, &descriptor.route_id, &mode, &stops);
+            let accumulator =
+                pattern_accumulators
+                    .entry(key)
+                    .or_insert_with(|| ServicePatternAccumulator {
+                        source_id: gtfs_source_id.to_string(),
+                        route_id: descriptor.route_id.clone(),
+                        route_type: descriptor.route_type,
+                        mode: mode.clone(),
+                        stops: stops.clone(),
+                        trip_ids: BTreeSet::new(),
+                        service_ids: BTreeSet::new(),
+                        headsigns: BTreeSet::new(),
+                        route_meta: route_meta.get(&descriptor.route_id).cloned(),
+                        weekday_departure_minutes: Vec::new(),
+                    });
+            if let Some(service_id) = descriptor.service_id.as_deref()
+                && service_calendars.active_service_ids.contains(service_id)
+                && let Some(first_departure) = stops
+                    .first()
+                    .and_then(|stop| stop.departure_seconds.or(stop.arrival_seconds))
+            {
+                accumulator
+                    .weekday_departure_minutes
+                    .push((first_departure / 60).min(u32::from(u16::MAX)) as u16);
+            }
+            accumulator.trip_ids.insert(trip_id.clone());
+            if let Some(service_id) = non_empty(descriptor.service_id.as_deref()) {
+                accumulator.service_ids.insert(service_id);
+            }
+            if let Some(headsign) = non_empty(descriptor.trip_headsign.as_deref()) {
+                accumulator.headsigns.insert(headsign);
+            }
         }
     }
 
@@ -2443,6 +3064,7 @@ fn service_pattern_mode_for_trip(
     gtfs_source_id: &str,
     route_id: &str,
     route_type: i16,
+    route_short_name: Option<&str>,
     stops: &[RawServiceStop],
 ) -> Option<ServicePatternMode> {
     let contains_source_non_rail_stop = stops
@@ -2455,8 +3077,50 @@ fn service_pattern_mode_for_trip(
     let route = GtfsRouteRow {
         route_id: route_id.to_string(),
         route_type,
+        route_short_name: route_short_name.map(str::to_string),
     };
     is_supported_rail_route(&route, gtfs_source_id).then_some(ServicePatternMode::Rail)
+}
+
+/// Splits a rail trip at its rail-replacement road hops: the rail sections
+/// stay rail patterns and each run of consecutive road hops becomes a
+/// replacement-bus pattern, so the service record matches the rail graph
+/// (which never gets an edge for a road hop). Every section keeps both stops
+/// of its hops, so consecutive sections share their boundary station. Trips
+/// without road hops, and non-rail trips, are returned unchanged.
+fn split_trip_at_road_replacement_hops(
+    mode: ServicePatternMode,
+    stops: Vec<RawServiceStop>,
+    road_replacement_hops: &BTreeSet<StationHop>,
+) -> Vec<(ServicePatternMode, Vec<RawServiceStop>)> {
+    let is_road_hop = |left: &RawServiceStop, right: &RawServiceStop| {
+        road_replacement_hops.contains(&(left.station_key.clone(), right.station_key.clone()))
+    };
+    if mode != ServicePatternMode::Rail
+        || road_replacement_hops.is_empty()
+        || !stops.windows(2).any(|pair| is_road_hop(&pair[0], &pair[1]))
+    {
+        return vec![(mode, stops)];
+    }
+
+    let mut sections = Vec::<(ServicePatternMode, Vec<RawServiceStop>)>::new();
+    for (index, stop) in stops.iter().enumerate() {
+        let Some(previous) = index.checked_sub(1).map(|previous| &stops[previous]) else {
+            continue;
+        };
+        let hop_mode = if is_road_hop(previous, stop) {
+            ServicePatternMode::ReplacementBus
+        } else {
+            ServicePatternMode::Rail
+        };
+        match sections.last_mut() {
+            Some((section_mode, section)) if *section_mode == hop_mode => {
+                section.push(stop.clone());
+            }
+            _ => sections.push((hop_mode, vec![previous.clone(), stop.clone()])),
+        }
+    }
+    sections
 }
 
 fn service_pattern_key(
@@ -2735,17 +3399,21 @@ fn resolve_station_override(
 }
 
 fn derive_gtfs_basic_city_stems(gtfs_stations: &[GtfsStationArea]) -> HashMap<String, String> {
+    let usable_cut = |tokens: &[String], prefix_len: usize| {
+        !is_elision_token(&tokens[prefix_len])
+            && is_usable_city_name_prefix(&tokens[..prefix_len].join(" "))
+    };
     let mut prefix_groups = HashMap::<String, Vec<(String, GeoPoint)>>::new();
     for station in gtfs_stations {
-        let tokens = normalize_name(&station.display_name)
+        let tokens = normalize_name(&gtfs_city_basis_name(&station.display_name))
             .split_whitespace()
             .map(str::to_string)
             .collect::<Vec<_>>();
         for prefix_len in 1..tokens.len() {
-            let prefix = tokens[..prefix_len].join(" ");
-            if !is_usable_city_name_prefix(&prefix) {
+            if !usable_cut(&tokens, prefix_len) {
                 continue;
             }
+            let prefix = tokens[..prefix_len].join(" ");
             prefix_groups
                 .entry(prefix)
                 .or_default()
@@ -2755,7 +3423,7 @@ fn derive_gtfs_basic_city_stems(gtfs_stations: &[GtfsStationArea]) -> HashMap<St
 
     let mut stems = HashMap::new();
     for station in gtfs_stations {
-        let normalized = normalize_name(&station.display_name);
+        let normalized = normalize_name(&gtfs_city_basis_name(&station.display_name));
         let tokens = normalized
             .split_whitespace()
             .map(str::to_string)
@@ -2763,10 +3431,10 @@ fn derive_gtfs_basic_city_stems(gtfs_stations: &[GtfsStationArea]) -> HashMap<St
         let mut chosen = normalized.clone();
 
         for prefix_len in (1..tokens.len()).rev() {
-            let prefix = tokens[..prefix_len].join(" ");
-            if !is_usable_city_name_prefix(&prefix) {
+            if !usable_cut(&tokens, prefix_len) {
                 continue;
             }
+            let prefix = tokens[..prefix_len].join(" ");
             let Some(matches) = prefix_groups.get(&prefix) else {
                 continue;
             };
@@ -2796,7 +3464,7 @@ fn assign_gtfs_basic_cluster_keys(
         let stem = stems
             .get(&station.station_key)
             .cloned()
-            .unwrap_or_else(|| normalize_name(&station.display_name));
+            .unwrap_or_else(|| normalize_name(&gtfs_city_basis_name(&station.display_name)));
         grouped.entry(stem).or_default().push(station);
     }
 
@@ -3256,6 +3924,7 @@ fn build_cities_from_clusters(
 fn build_stations_from_pending(
     pending_stations: Vec<PendingStation>,
     city_id_by_cluster: &HashMap<String, CityId>,
+    operators: &[String],
 ) -> Result<(Vec<Station>, StationMappingReport)> {
     let mut station_mappings = Vec::<StationMappingRecord>::new();
     let mut stations = pending_stations
@@ -3297,7 +3966,7 @@ fn build_stations_from_pending(
                 wikidata_qid: None,
                 uic_code: station.uic_code,
                 aliases: Vec::new(),
-                operators: vec!["SNCF".to_string()],
+                operators: operators.to_vec(),
                 networks: Vec::new(),
                 prominence: None,
                 source_refs: station.source_refs,
@@ -3312,6 +3981,56 @@ fn build_stations_from_pending(
             records: station_mappings,
         },
     ))
+}
+
+/// Sets each station's operators to the GTFS agencies of the rail patterns
+/// that call there, most trips first. Every GTFS-basic station used to be
+/// stamped with a hard-coded `SNCF`, which mislabelled all non-French
+/// stations. Stations without an agency-attributed rail pattern get none.
+fn assign_station_operators(stations: &mut [Station], patterns: &[ServicePatternRecord]) {
+    let mut trips_by_station = HashMap::<&str, HashMap<&str, u64>>::new();
+    for pattern in patterns {
+        if pattern.replacement_bus || pattern.mode != ServicePatternMode::Rail {
+            continue;
+        }
+        let Some(agency) = pattern
+            .agency_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        else {
+            continue;
+        };
+        let mut seen = HashSet::new();
+        for stop in &pattern.stops {
+            let Some(station_id) = stop.station_id.as_ref() else {
+                continue;
+            };
+            if seen.insert(station_id.as_str()) {
+                *trips_by_station
+                    .entry(station_id.as_str())
+                    .or_default()
+                    .entry(agency)
+                    .or_default() += u64::from(pattern.trip_count.max(1));
+            }
+        }
+    }
+    for station in stations {
+        let mut operators = trips_by_station
+            .get(station.station_id.as_str())
+            .map(|weights| {
+                weights
+                    .iter()
+                    .map(|(name, weight)| (*name, *weight))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        operators.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(right.0)));
+        station.operators = operators
+            .into_iter()
+            .map(|(name, _)| name.to_string())
+            .collect();
+    }
 }
 
 fn resolve_gtfs_basic_ineligible_clusters(
@@ -3752,9 +4471,64 @@ fn derived_fallback_urban_city_display_name(parent_key: &str) -> Option<String> 
     Some(title_case(&normalized))
 }
 
+/// Words that join the parts of a place name ("Château-d'Oex", "Neustadt an
+/// der Aisch", "Neustift b Passau"). A city name never ends on one: cutting
+/// "Château-d'Oex" and "Château-d'Hauteville" at "chateau d" made a city
+/// called "Chateau D".
+const PLACE_NAME_CONNECTOR_TOKENS: &[&str] = &[
+    "a", "am", "an", "au", "aux", "b", "bei", "bij", "d", "da", "das", "de", "dei", "del", "della",
+    "delle", "der", "des", "di", "do", "dos", "du", "en", "et", "i", "im", "in", "l", "la", "le",
+    "les", "ob", "op", "sous", "sur", "und", "van", "y",
+];
+
+/// Elision markers: the token after them belongs to the same name part, so a
+/// prefix may not stop right before them ("chateau" | "d oex").
+fn is_elision_token(token: &str) -> bool {
+    matches!(token, "d" | "l")
+}
+
+/// The name a GTFS station contributes to its city's name and stem.
+///
+/// DELFI prefixes S-Bahn stops with the mode letter: "S Potsdam Hauptbahnhof",
+/// and names Berlin's "S Spandau Bhf (Berlin)". The letter carries no place
+/// identity (it made cities named "S" and "S Potsdam"); the trailing
+/// parenthesis of such a stop is its city ("Berlin Spandau Bhf"). "S+U" / "S U"
+/// stops are left as they are: the urban-interchange eligibility rules read
+/// that marker to attach them to their parent city. Only an upper-case
+/// standalone "S" counts, so "'s-Hertogenbosch" and "S-chanf" are left alone.
+fn gtfs_city_basis_name(display_name: &str) -> String {
+    let trimmed = display_name.trim();
+    let Some(rest) = trimmed
+        .split_once(char::is_whitespace)
+        .filter(|(first, _)| *first == "S")
+        .map(|(_, rest)| rest.trim())
+    else {
+        return trimmed.to_string();
+    };
+    if rest.is_empty() || rest.split_whitespace().next() == Some("U") {
+        return trimmed.to_string();
+    }
+    if let Some(inner) = rest.strip_suffix(')')
+        && let Some((head, city)) = inner.rsplit_once('(')
+    {
+        let (head, city) = (head.trim(), city.trim());
+        if !head.is_empty() && !city.is_empty() {
+            return format!("{city} {head}");
+        }
+    }
+    rest.to_string()
+}
+
 fn is_usable_city_name_prefix(prefix: &str) -> bool {
     let tokens = prefix.split_whitespace().collect::<Vec<_>>();
     if tokens.is_empty() {
+        return false;
+    }
+    if tokens.len() > 1
+        && tokens
+            .last()
+            .is_some_and(|token| PLACE_NAME_CONNECTOR_TOKENS.contains(token))
+    {
         return false;
     }
 
@@ -4176,12 +4950,37 @@ fn is_supported_rail_route(route: &GtfsRouteRow, gtfs_source_id: &str) -> bool {
         {
             return false;
         }
-        return matches!(
-            route.route_type,
-            2 | 101 | 102 | 103 | 105 | 107 | 109 | 116 | 117
-        );
+        return match route.route_type {
+            2 | 101 | 102 | 103 | 105 | 107 | 109 | 116 | 117 => true,
+            // DELFI publishes most RB/RE lines as the generic railway types
+            // 100/106 (the 2026-11 feed has ~900 such routes, e.g. RB40/RE99
+            // through Dillenburg). A few regional bus lines are mis-tagged
+            // with the same types, so reject the ones that look like buses.
+            100 | 106 => !is_delfi_bus_like_railway_route(route),
+            _ => false,
+        };
     }
     is_supported_rail_route_type(route.route_type)
+}
+
+/// Bus lines that DELFI tags with a generic railway `route_type`: German
+/// regional bus lines carry three-or-more digit numbers (`841`, `877`), and
+/// regional-authority (`de:<verbund>:`) route ids with a purely numeric line
+/// name (`de:rvv:20`) are buses too. Trains keep a letter prefix (`RB40`,
+/// `RE99`, `S1`) or come from DELFI's numeric national route ids.
+fn is_delfi_bus_like_railway_route(route: &GtfsRouteRow) -> bool {
+    let Some(short_name) = route
+        .route_short_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    else {
+        return false;
+    };
+    if !short_name.bytes().all(|byte| byte.is_ascii_digit()) {
+        return false;
+    }
+    short_name.len() >= 3 || route.route_id.starts_with("de:")
 }
 
 fn is_source_non_rail_stop_id(gtfs_source_id: &str, stop_id: &str) -> bool {
@@ -4211,17 +5010,520 @@ fn normalize_french_code_insee(input: &str) -> String {
     }
 }
 
-trait Pipe: Sized {
-    fn pipe<T>(self, f: impl FnOnce(Self) -> T) -> T {
-        f(self)
-    }
-}
-
-impl<T> Pipe for T {}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Network from GeoJSON line strings given as `[(lon, lat), ...]`.
+    fn test_rail_network(lines: &[&[(f64, f64)]]) -> RailGeometryNetwork {
+        let features = lines
+            .iter()
+            .map(|line| {
+                let coordinates = line
+                    .iter()
+                    .map(|(lon, lat)| format!("[{lon},{lat}]"))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                format!(
+                    r#"{{"type":"Feature","properties":{{"mnemo":"EXPLOITE"}},"geometry":{{"type":"LineString","coordinates":[{coordinates}]}}}}"#
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let path =
+            crate::test_util::unique_temp_path("aetrain-tier-test").with_extension("geojson");
+        fs::write(
+            &path,
+            format!(r#"{{"type":"FeatureCollection","features":[{features}]}}"#),
+        )
+        .expect("geojson should be written");
+        let network = RailGeometryNetwork::load_sncf_rfn_geojson(&path).expect("network loads");
+        let _ = fs::remove_file(path);
+        network
+    }
+
+    struct TierFixture {
+        from: GeoPoint,
+        to: GeoPoint,
+        stations: HashMap<String, GeoPoint>,
+    }
+
+    fn tier_fixture() -> TierFixture {
+        let from = crate::test_util::point(46.0, 7.0);
+        let to = crate::test_util::point(46.0, 7.2);
+        TierFixture {
+            from,
+            to,
+            stations: HashMap::from([("a".to_string(), from), ("b".to_string(), to)]),
+        }
+    }
+
+    fn run_tiers(
+        fixture: &TierFixture,
+        shape: Option<&Vec<GeoPoint>>,
+        primary: Option<RailGeometryTier<'_>>,
+        fallback: Option<RailGeometryTier<'_>>,
+    ) -> (Vec<GeoPoint>, EdgeGeometrySource, Vec<String>) {
+        let mut primary = primary.map(|tier| RailGeometryRouter::new(tier, &fixture.stations));
+        let mut fallback = fallback.map(|tier| RailGeometryRouter::new(tier, &fixture.stations));
+        let mut ctx = EdgeGeometryContext {
+            shape_points: shape,
+            primary: primary.as_mut(),
+            fallback: fallback.as_mut(),
+            out_of_service: None,
+        };
+        build_edge_geometry(fixture.from, fixture.to, "a", "b", 20, &mut ctx)
+    }
+
+    #[test]
+    fn edge_geometry_prefers_primary_authority_over_fallback_tier() {
+        let fixture = tier_fixture();
+        // Primary goes through a slight curve, fallback is a straight track:
+        // the primary must still win when it is plausible.
+        let primary = test_rail_network(&[&[(7.0, 46.0), (7.1, 46.01), (7.2, 46.0)]]);
+        let fallback = test_rail_network(&[&[(7.0, 46.0), (7.2, 46.0)]]);
+        let (points, source, provenance) = run_tiers(
+            &fixture,
+            None,
+            Some(RailGeometryTier {
+                network: &primary,
+                source_id: Some("primary-src"),
+            }),
+            Some(RailGeometryTier {
+                network: &fallback,
+                source_id: Some("fallback-src"),
+            }),
+        );
+        assert_eq!(source, EdgeGeometrySource::InfrastructureGraphFallback);
+        assert_eq!(provenance, vec!["geometry:primary-src".to_string()]);
+        assert!(points.len() > 2);
+    }
+
+    #[test]
+    fn edge_geometry_uses_fallback_tier_when_primary_has_no_route() {
+        let fixture = tier_fixture();
+        // The primary authority has a gap between the two stations.
+        let primary =
+            test_rail_network(&[&[(7.0, 46.0), (7.08, 46.0)], &[(7.12, 46.0), (7.2, 46.0)]]);
+        let fallback = test_rail_network(&[&[(7.0, 46.0), (7.1, 46.0), (7.2, 46.0)]]);
+        let (points, source, provenance) = run_tiers(
+            &fixture,
+            None,
+            Some(RailGeometryTier {
+                network: &primary,
+                source_id: Some("primary-src"),
+            }),
+            Some(RailGeometryTier {
+                network: &fallback,
+                source_id: Some("fallback-src"),
+            }),
+        );
+        assert_eq!(source, EdgeGeometrySource::InfrastructureGraphFallback);
+        assert_eq!(
+            provenance,
+            vec![
+                "geometry:fallback-src".to_string(),
+                FALLBACK_RAIL_GEOMETRY_TIER_PROVENANCE.to_string(),
+            ]
+        );
+        assert!(points.len() > 2);
+    }
+
+    #[test]
+    fn edge_geometry_prefers_feed_shape_over_fallback_tier() {
+        let fixture = tier_fixture();
+        let fallback = test_rail_network(&[&[(7.0, 46.0), (7.2, 46.0)]]);
+        let shape = vec![
+            crate::test_util::point(46.0, 6.99),
+            crate::test_util::point(46.005, 7.1),
+            crate::test_util::point(46.0, 7.21),
+        ];
+        let (_, source, provenance) = run_tiers(
+            &fixture,
+            Some(&shape),
+            None,
+            Some(RailGeometryTier {
+                network: &fallback,
+                source_id: Some("fallback-src"),
+            }),
+        );
+        assert_eq!(source, EdgeGeometrySource::GtfsShapeSegment);
+        assert!(provenance.is_empty());
+    }
+
+    fn raw_stop(station_key: &str, sequence: u32) -> RawServiceStop {
+        RawServiceStop {
+            stop_sequence: sequence,
+            source_stop_id: station_key.to_string(),
+            station_key: station_key.to_string(),
+            station_id: None,
+            city_id: None,
+            display_name: station_key.to_string(),
+            location: crate::test_util::point(38.0, -1.0),
+            arrival_seconds: Some(sequence * 600),
+            departure_seconds: Some(sequence * 600),
+        }
+    }
+
+    #[test]
+    fn trips_are_split_at_rail_replacement_road_hops() {
+        // Albacete -> Archena by train, Archena -> Murcia by replacement bus,
+        // Murcia -> Cartagena by train (Renfe 11092).
+        let stops = [
+            "albacete",
+            "cieza",
+            "archena",
+            "murcia",
+            "balsicas",
+            "cartagena",
+        ]
+        .iter()
+        .enumerate()
+        .map(|(index, key)| raw_stop(key, index as u32 + 1))
+        .collect::<Vec<_>>();
+        let road_hops = BTreeSet::from([("archena".to_string(), "murcia".to_string())]);
+        let sections = split_trip_at_road_replacement_hops(
+            ServicePatternMode::Rail,
+            stops.clone(),
+            &road_hops,
+        );
+        let summary = sections
+            .iter()
+            .map(|(mode, stops)| {
+                (
+                    mode.clone(),
+                    stops
+                        .iter()
+                        .map(|stop| stop.station_key.as_str())
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            summary,
+            vec![
+                (
+                    ServicePatternMode::Rail,
+                    vec!["albacete", "cieza", "archena"]
+                ),
+                (
+                    ServicePatternMode::ReplacementBus,
+                    vec!["archena", "murcia"]
+                ),
+                (
+                    ServicePatternMode::Rail,
+                    vec!["murcia", "balsicas", "cartagena"]
+                ),
+            ]
+        );
+
+        // A trip that starts with a road hop and has no other road hop.
+        let road_hops = BTreeSet::from([("albacete".to_string(), "cieza".to_string())]);
+        let sections = split_trip_at_road_replacement_hops(
+            ServicePatternMode::Rail,
+            stops.clone(),
+            &road_hops,
+        );
+        assert_eq!(sections.len(), 2);
+        assert_eq!(sections[0].0, ServicePatternMode::ReplacementBus);
+        assert_eq!(sections[1].1.len(), 5);
+
+        // Without road hops (or for bus trips) nothing changes.
+        let sections =
+            split_trip_at_road_replacement_hops(ServicePatternMode::Rail, stops, &BTreeSet::new());
+        assert_eq!(sections.len(), 1);
+        assert_eq!(sections[0].1.len(), 6);
+    }
+
+    #[test]
+    fn hop_without_any_railway_is_recognised_only_when_no_tier_routes_it() {
+        let fixture = tier_fixture();
+        // Track that stops 5 km short of the second station's railway: the
+        // two stations are on separate, unconnected lines (closed section).
+        let disconnected =
+            test_rail_network(&[&[(6.95, 46.0), (7.05, 46.0)], &[(7.15, 46.0), (7.25, 46.0)]]);
+        let connected = test_rail_network(&[&[(7.0, 46.0), (7.1, 46.0), (7.2, 46.0)]]);
+        let unroutable = |primary: &RailGeometryNetwork, shape: Option<&Vec<GeoPoint>>| {
+            let mut router = RailGeometryRouter::new(
+                RailGeometryTier {
+                    network: primary,
+                    source_id: Some("primary-src"),
+                },
+                &fixture.stations,
+            );
+            let mut ctx = EdgeGeometryContext {
+                shape_points: shape,
+                primary: Some(&mut router),
+                fallback: None,
+                out_of_service: None,
+            };
+            hop_has_no_railway_in_any_tier(fixture.from, fixture.to, "a", "b", &mut ctx)
+        };
+        assert!(unroutable(&disconnected, None));
+        assert!(!unroutable(&connected, None));
+        // The feed's own shape is evidence of track.
+        let shape = vec![fixture.from, crate::test_util::point(46.0, 7.1), fixture.to];
+        assert!(!unroutable(&disconnected, Some(&shape)));
+        // Without any rail network there is no evidence either way.
+        let mut ctx = EdgeGeometryContext {
+            shape_points: None,
+            primary: None,
+            fallback: None,
+            out_of_service: None,
+        };
+        assert!(!hop_has_no_railway_in_any_tier(
+            fixture.from,
+            fixture.to,
+            "a",
+            "b",
+            &mut ctx
+        ));
+    }
+
+    #[test]
+    fn edge_geometry_uses_out_of_service_track_only_as_the_last_tier() {
+        let fixture = tier_fixture();
+        // Operating track stops short of the second station; the section
+        // between is closed for works (railway=construction) in OSM.
+        let primary = test_rail_network(&[&[(7.0, 46.0), (7.08, 46.0)]]);
+        let closed_section = test_rail_network(&[&[(7.08, 46.0), (7.2, 46.0)]]);
+        let merged = RailGeometryNetwork::merge(&[&primary, &closed_section]);
+        let mut primary_router = RailGeometryRouter::new(
+            RailGeometryTier {
+                network: &primary,
+                source_id: Some("primary-src"),
+            },
+            &fixture.stations,
+        );
+        let mut out_of_service_router = RailGeometryRouter::new(
+            RailGeometryTier {
+                network: &merged,
+                source_id: Some("closed-src"),
+            },
+            &fixture.stations,
+        );
+        let mut ctx = EdgeGeometryContext {
+            shape_points: None,
+            primary: Some(&mut primary_router),
+            fallback: None,
+            out_of_service: Some(&mut out_of_service_router),
+        };
+        let (points, source, provenance) =
+            build_edge_geometry(fixture.from, fixture.to, "a", "b", 20, &mut ctx);
+        assert_eq!(source, EdgeGeometrySource::InfrastructureGraphFallback);
+        assert!(points.len() > 2);
+        assert_eq!(provenance[0], "geometry:closed-src");
+        assert!(provenance.contains(&OUT_OF_SERVICE_RAIL_GEOMETRY_TIER_PROVENANCE.to_string()));
+
+        // A feed shape that fits is preferred over out-of-service track.
+        let shape = vec![
+            crate::test_util::point(46.0, 6.99),
+            crate::test_util::point(46.005, 7.1),
+            crate::test_util::point(46.0, 7.21),
+        ];
+        ctx.shape_points = Some(&shape);
+        let (_, source, _) = build_edge_geometry(fixture.from, fixture.to, "a", "b", 20, &mut ctx);
+        assert_eq!(source, EdgeGeometrySource::GtfsShapeSegment);
+    }
+
+    #[test]
+    fn edge_keeps_the_fastest_hop_that_can_be_drawn_on_track() {
+        let track = EdgeGeometrySource::InfrastructureGraphFallback;
+        let shape = EdgeGeometrySource::GtfsShapeSegment;
+        let straight = EdgeGeometrySource::StraightLineFallback;
+        let observed = |duration_min, geometry_source| HopCandidate {
+            duration_min,
+            geometry_source,
+            interpolated: false,
+        };
+        let interpolated = |duration_min, geometry_source| HopCandidate {
+            duration_min,
+            geometry_source,
+            interpolated: true,
+        };
+        // A faster hop whose timing fits no railway path does not replace a
+        // hop drawn on track...
+        assert!(!hop_should_represent_edge(
+            observed(1, &straight),
+            observed(14, &track)
+        ));
+        // ...but a hop on track replaces a straight-line hop even if slower.
+        assert!(hop_should_represent_edge(
+            observed(14, &track),
+            observed(1, &straight)
+        ));
+        // Same kind: the fastest wins.
+        assert!(hop_should_represent_edge(
+            observed(12, &shape),
+            observed(14, &track)
+        ));
+        assert!(!hop_should_represent_edge(
+            observed(15, &track),
+            observed(14, &track)
+        ));
+        assert!(hop_should_represent_edge(
+            observed(3, &straight),
+            observed(5, &straight)
+        ));
+        // On track, an observed duration beats an interpolated one...
+        assert!(!hop_should_represent_edge(
+            interpolated(5, &track),
+            observed(14, &track)
+        ));
+        assert!(hop_should_represent_edge(
+            observed(14, &track),
+            interpolated(5, &track)
+        ));
+        // ...but an interpolated hop on track beats an observed straight line.
+        assert!(hop_should_represent_edge(
+            interpolated(14, &track),
+            observed(1, &straight)
+        ));
+    }
+
+    #[test]
+    fn edge_geometry_uses_a_shape_published_in_the_opposite_direction() {
+        let fixture = tier_fixture();
+        // The feed attached the reverse-direction shape to the trip: the
+        // stops appear from `to` to `from` along it (Renfe Cádiz tram-train).
+        let reversed_shape = vec![
+            crate::test_util::point(46.0, 7.21),
+            crate::test_util::point(46.005, 7.1),
+            crate::test_util::point(46.0, 6.99),
+        ];
+        let (points, source, _) = run_tiers(&fixture, Some(&reversed_shape), None, None);
+        assert_eq!(source, EdgeGeometrySource::GtfsShapeSegment);
+        assert_eq!(points.first(), Some(&fixture.from));
+        assert_eq!(points.last(), Some(&fixture.to));
+        assert!(
+            points
+                .iter()
+                .any(|point| (point.lat() - 46.005).abs() < 1e-9),
+            "the shape's interior point must be kept: {points:?}"
+        );
+    }
+
+    #[test]
+    fn shape_segment_prefers_the_direction_whose_stops_lie_on_the_shape() {
+        let from = crate::test_util::point(46.0, 7.0);
+        let to = crate::test_util::point(46.0, 7.004);
+        // Correctly directed shape: from, then to.
+        let shape = vec![
+            crate::test_util::point(46.0, 6.999),
+            crate::test_util::point(46.0, 7.0),
+            crate::test_util::point(46.0002, 7.002),
+            crate::test_util::point(46.0, 7.004),
+            crate::test_util::point(46.0, 7.006),
+        ];
+        let points = extract_shape_segment(&shape, from, to).expect("segment");
+        assert_eq!(points.len(), 3);
+        assert!((points[1].lat() - 46.0002).abs() < 1e-9);
+    }
+
+    #[test]
+    fn edge_geometry_records_rejected_primary_when_fallback_resolves() {
+        let fixture = tier_fixture();
+        let primary = test_rail_network(&[&[(7.0, 46.0), (7.2, 46.0)]]);
+        let fallback = test_rail_network(&[&[(7.0, 46.0), (7.2, 46.0)]]);
+        let mut primary = RailGeometryRouter::new(
+            RailGeometryTier {
+                network: &primary,
+                source_id: Some("primary-src"),
+            },
+            &fixture.stations,
+        );
+        // The primary authority answers with an implausible 200 km detour.
+        primary.cache.insert(
+            ("a".to_string(), "b".to_string()),
+            Some(vec![
+                fixture.from,
+                crate::test_util::point(46.9, 7.0),
+                crate::test_util::point(46.9, 7.2),
+                fixture.to,
+            ]),
+        );
+        let mut fallback = RailGeometryRouter::new(
+            RailGeometryTier {
+                network: &fallback,
+                source_id: Some("fallback-src"),
+            },
+            &fixture.stations,
+        );
+        let mut ctx = EdgeGeometryContext {
+            shape_points: None,
+            primary: Some(&mut primary),
+            fallback: Some(&mut fallback),
+            out_of_service: None,
+        };
+        let (_, source, provenance) =
+            build_edge_geometry(fixture.from, fixture.to, "a", "b", 20, &mut ctx);
+        assert_eq!(source, EdgeGeometrySource::InfrastructureGraphFallback);
+        assert_eq!(provenance[0], "geometry:fallback-src");
+        assert!(provenance.contains(&FALLBACK_RAIL_GEOMETRY_TIER_PROVENANCE.to_string()));
+        assert!(provenance.contains(&format!(
+            "{REJECTED_PRIMARY_AUTHORITY_PROVENANCE_PREFIX}primary-src"
+        )));
+        assert!(!provenance.contains(&INVALID_RAILWAY_GEOMETRY_REJECTED_PROVENANCE.to_string()));
+    }
+
+    #[test]
+    fn edge_geometry_rejects_primary_path_too_long_for_the_timetable() {
+        let fixture = tier_fixture();
+        // ~20 km primary detour vs ~15.5 km direct track. In 3 minutes the
+        // detour implies ~410 km/h (impossible), the direct track ~310 km/h.
+        let primary = test_rail_network(&[&[(7.0, 46.0), (7.1, 46.06), (7.2, 46.0)]]);
+        let fallback = test_rail_network(&[&[(7.0, 46.0), (7.1, 46.0), (7.2, 46.0)]]);
+        let mut primary = RailGeometryRouter::new(
+            RailGeometryTier {
+                network: &primary,
+                source_id: Some("primary-src"),
+            },
+            &fixture.stations,
+        );
+        let mut fallback = RailGeometryRouter::new(
+            RailGeometryTier {
+                network: &fallback,
+                source_id: Some("fallback-src"),
+            },
+            &fixture.stations,
+        );
+        let mut ctx = EdgeGeometryContext {
+            shape_points: None,
+            primary: Some(&mut primary),
+            fallback: Some(&mut fallback),
+            out_of_service: None,
+        };
+        let (_, source, provenance) =
+            build_edge_geometry(fixture.from, fixture.to, "a", "b", 3, &mut ctx);
+        assert_eq!(source, EdgeGeometrySource::InfrastructureGraphFallback);
+        assert_eq!(provenance[0], "geometry:fallback-src");
+        assert!(provenance.contains(&format!(
+            "{REJECTED_PRIMARY_AUTHORITY_PROVENANCE_PREFIX}primary-src"
+        )));
+
+        // With a realistic duration the primary path is accepted.
+        let (_, _, provenance) =
+            build_edge_geometry(fixture.from, fixture.to, "a", "b", 20, &mut ctx);
+        assert_eq!(provenance, vec!["geometry:primary-src".to_string()]);
+    }
+
+    #[test]
+    fn edge_geometry_falls_back_to_straight_line_only_without_any_railway() {
+        let fixture = tier_fixture();
+        // Railway far away from both stations (> 5 km snap radius).
+        let fallback = test_rail_network(&[&[(8.0, 47.0), (8.2, 47.0)]]);
+        let (points, source, _) = run_tiers(
+            &fixture,
+            None,
+            None,
+            Some(RailGeometryTier {
+                network: &fallback,
+                source_id: Some("fallback-src"),
+            }),
+        );
+        assert_eq!(source, EdgeGeometrySource::StraightLineFallback);
+        assert_eq!(points, vec![fixture.from, fixture.to]);
+    }
 
     fn test_cluster(name: &str) -> CityCluster {
         CityCluster {
@@ -4537,6 +5839,94 @@ A,Paris Nord Again,48.9,2.4,1,\n",
         assert!(drops.duplicate_station_keys.contains("A"));
 
         let _ = fs::remove_file(zip_path);
+    }
+
+    fn stop_row(id: &str, name: &str, lat: f64, lon: f64, kind: u8, parent: &str) -> GtfsStopRow {
+        GtfsStopRow {
+            stop_id: id.to_string(),
+            stop_name: name.to_string(),
+            stop_lat: lat,
+            stop_lon: lon,
+            location_type: Some(kind),
+            parent_station: (!parent.is_empty()).then(|| parent.to_string()),
+        }
+    }
+
+    #[test]
+    fn gtfs_station_area_takes_parent_name_and_location_over_earlier_child() {
+        // OVapi: a rail-replacement bus bay is listed before its stop area.
+        let (areas, stop_map, _) = collect_gtfs_station_areas(vec![
+            stop_row(
+                "2860463",
+                "[Woerden] OV halte Stationsplein Zuid",
+                52.084174,
+                4.892854,
+                0,
+                "stoparea:18083",
+            ),
+            stop_row("2994161", "Woerden", 52.08497, 4.89314, 0, "stoparea:18083"),
+            stop_row("stoparea:18083", "Woerden", 52.08510, 4.89259, 1, ""),
+        ]);
+        assert_eq!(areas.len(), 1);
+        assert_eq!(areas[0].station_key, "stoparea:18083");
+        assert_eq!(areas[0].display_name, "Woerden");
+        assert!((areas[0].location.lat() - 52.08510).abs() < 1e-9);
+        // The UIC-like code of the first row is kept, so the station id is stable.
+        assert_eq!(areas[0].uic_code.as_deref(), Some("2860463"));
+        assert_eq!(
+            stop_map.get("2860463").map(String::as_str),
+            Some("stoparea:18083")
+        );
+    }
+
+    #[test]
+    fn gtfs_station_area_ignores_entrances_and_keeps_name_of_unplaced_parent() {
+        let (areas, _, drops) = collect_gtfs_station_areas(vec![
+            // ÖBB entrance nodes never name a station.
+            stop_row("at:41:3087:3", "Zugang", 47.7739, 16.3243, 2, "Pat:41:3087"),
+            stop_row(
+                "at:41:3087:0:1",
+                "Ebreichsdorf",
+                47.7740,
+                16.3240,
+                0,
+                "Pat:41:3087",
+            ),
+            // OVapi: the stop area has a 0,0 placeholder coordinate.
+            stop_row("stoparea:638927", "Vilvoorde", 0.0, 0.0, 1, ""),
+            stop_row(
+                "4177295",
+                "[Vilvoorde] Perron",
+                50.9287,
+                4.4231,
+                0,
+                "stoparea:638927",
+            ),
+        ]);
+        assert_eq!(areas.len(), 2);
+        let ebreichsdorf = areas
+            .iter()
+            .find(|area| area.station_key == "Pat:41:3087")
+            .expect("ÖBB area");
+        assert_eq!(ebreichsdorf.display_name, "Ebreichsdorf");
+        let vilvoorde = areas
+            .iter()
+            .find(|area| area.station_key == "stoparea:638927")
+            .expect("OVapi area");
+        assert_eq!(vilvoorde.display_name, "Vilvoorde");
+        assert!((vilvoorde.location.lat() - 50.9287).abs() < 1e-9);
+        assert_eq!(drops.invalid_coordinate_count, 1);
+    }
+
+    #[test]
+    fn gtfs_station_area_without_parent_row_keeps_first_child() {
+        let (areas, _, drops) = collect_gtfs_station_areas(vec![
+            stop_row("de:1:1", "Landau, Hauptbahnhof", 49.198, 8.126, 0, ""),
+            stop_row("de:1:1", "Landau Hbf Gleis 2", 49.199, 8.127, 0, ""),
+        ]);
+        assert_eq!(areas.len(), 1);
+        assert_eq!(areas[0].display_name, "Landau, Hauptbahnhof");
+        assert_eq!(drops.duplicate_station_key_count, 1);
     }
 
     #[test]
@@ -5241,23 +6631,59 @@ T1,08:00:00,08:05:00,StopArea:GOLDAU,1\n",
         );
     }
 
+    fn delfi_route(route_id: &str, route_type: i16, short_name: Option<&str>) -> GtfsRouteRow {
+        GtfsRouteRow {
+            route_id: route_id.to_string(),
+            route_type,
+            route_short_name: short_name.map(str::to_string),
+        }
+    }
+
     #[test]
     fn german_route_policy_rejects_bus_and_urban_transit_route_ids() {
-        let bus_route = GtfsRouteRow {
-            route_id: "de:VBB:12063036|Bus|686:_".to_string(),
-            route_type: 106,
-        };
-        let urban_route = GtfsRouteRow {
-            route_id: "de:VBB:11000000|U-Ba".to_string(),
-            route_type: 400,
-        };
-        let rail_route = GtfsRouteRow {
-            route_id: "7138187_109".to_string(),
-            route_type: 109,
-        };
+        let bus_route = delfi_route("de:VBB:12063036|Bus|686:_", 106, None);
+        let urban_route = delfi_route("de:VBB:11000000|U-Ba", 400, None);
+        let rail_route = delfi_route("7138187_109", 109, None);
         assert!(!is_supported_rail_route(&bus_route, "de-delfi-gtfs"));
         assert!(!is_supported_rail_route(&urban_route, "de-delfi-gtfs"));
         assert!(is_supported_rail_route(&rail_route, "de-delfi-gtfs"));
+    }
+
+    #[test]
+    fn german_route_policy_keeps_regional_trains_on_generic_railway_types() {
+        // Route ids and names from the 2026-11 DELFI feed: the RB/RE lines
+        // through Dillenburg are route_type 100, RE20 (NASA) is 106.
+        for route in [
+            delfi_route("5587115_100", 100, Some("RB40")),
+            delfi_route("162030_100", 100, Some("RE99")),
+            delfi_route("de:nasa:15|RZug|RE20:DBRegio_D_D_106", 106, Some("RE20")),
+            delfi_route("162216_100", 100, Some("A1")),
+            delfi_route("7137717_106", 106, Some("6")),
+            delfi_route("7150787_100", 100, Some("82")),
+        ] {
+            assert!(
+                is_supported_rail_route(&route, "de-delfi-gtfs"),
+                "{} should be rail",
+                route.route_id
+            );
+        }
+    }
+
+    #[test]
+    fn german_route_policy_rejects_buses_tagged_as_generic_railway() {
+        for route in [
+            delfi_route("de:vgn:700_877:0-r_100", 100, Some("877")),
+            delfi_route("de:vrn:02841:_100", 100, Some("841")),
+            delfi_route("de:rvv:20:_100", 100, Some("20")),
+            delfi_route("de:nvm:rg|Bus|831:26-r_100", 100, Some("831")),
+            delfi_route("7146925_3", 3, Some("EV")),
+        ] {
+            assert!(
+                !is_supported_rail_route(&route, "de-delfi-gtfs"),
+                "{} should not be rail",
+                route.route_id
+            );
+        }
     }
 
     #[test]
@@ -5308,6 +6734,86 @@ T1,08:00:00,08:05:00,StopArea:GOLDAU,1\n",
         let stems = derive_gtfs_basic_city_stems(&stations);
         assert_ne!(stems.get("s1").map(String::as_str), Some("s u"));
         assert_ne!(stems.get("s2").map(String::as_str), Some("s u"));
+    }
+
+    fn area(key: &str, name: &str, lat: f64, lon: f64) -> GtfsStationArea {
+        GtfsStationArea {
+            station_key: key.to_string(),
+            display_name: name.to_string(),
+            location: crate::test_util::point(lat, lon),
+            uic_code: None,
+        }
+    }
+
+    #[test]
+    fn gtfs_city_basis_name_drops_urban_mode_prefix() {
+        assert_eq!(
+            gtfs_city_basis_name("S Potsdam Hauptbahnhof"),
+            "Potsdam Hauptbahnhof"
+        );
+        // The interchange marker is read by the eligibility rules: kept.
+        assert_eq!(
+            gtfs_city_basis_name("S+U Berlin Hauptbahnhof"),
+            "S+U Berlin Hauptbahnhof"
+        );
+        assert_eq!(gtfs_city_basis_name("S U Yorckstr"), "S U Yorckstr");
+        assert_eq!(
+            gtfs_city_basis_name("S Spandau Bhf (Berlin)"),
+            "Berlin Spandau Bhf"
+        );
+        assert_eq!(gtfs_city_basis_name("U Alexanderplatz"), "U Alexanderplatz");
+        // Near misses: not a standalone upper-case mode token.
+        assert_eq!(gtfs_city_basis_name("'s-Hertogenbosch"), "'s-Hertogenbosch");
+        assert_eq!(gtfs_city_basis_name("S-chanf"), "S-chanf");
+        assert_eq!(gtfs_city_basis_name("Sargans"), "Sargans");
+        assert_eq!(gtfs_city_basis_name("s Gravenhage"), "s Gravenhage");
+        // Without a mode prefix a trailing parenthesis is a region qualifier.
+        assert_eq!(gtfs_city_basis_name("Landau (Pfalz)"), "Landau (Pfalz)");
+    }
+
+    #[test]
+    fn gtfs_basic_stem_ignores_urban_mode_prefix() {
+        let stations = vec![
+            area("p1", "S Potsdam Hauptbahnhof", 52.3919, 13.0667),
+            area("p2", "Potsdam, Charlottenhof Bahnhof", 52.3929, 13.0367),
+            area("b1", "S Spandau Bhf (Berlin)", 52.5346, 13.1978),
+            area("b2", "S Ostbahnhof (Berlin)", 52.5107, 13.4351),
+        ];
+        let stems = derive_gtfs_basic_city_stems(&stations);
+        assert_eq!(stems.get("p1").map(String::as_str), Some("potsdam"));
+        assert_eq!(stems.get("p2").map(String::as_str), Some("potsdam"));
+        assert_eq!(stems.get("b1").map(String::as_str), Some("berlin"));
+        assert_eq!(stems.get("b2").map(String::as_str), Some("berlin"));
+    }
+
+    #[test]
+    fn gtfs_basic_stem_never_cuts_at_a_connector_or_before_an_elision() {
+        let stations = vec![
+            area("o1", "Château-d'Oex", 46.4749, 7.1322),
+            area("o2", "Château-d'Oex La Palaz", 46.4759, 7.1438),
+            area("h1", "Château-d'Hauteville", 46.4685, 6.8653),
+        ];
+        let stems = derive_gtfs_basic_city_stems(&stations);
+        assert_eq!(stems.get("o1").map(String::as_str), Some("chateau d oex"));
+        // "chateau d oex la" ends on a connector and "chateau" stops before an
+        // elision: the halt keeps its full name rather than "chateau d".
+        assert_eq!(
+            stems.get("o2").map(String::as_str),
+            Some("chateau d oex la palaz")
+        );
+        assert_eq!(
+            stems.get("h1").map(String::as_str),
+            Some("chateau d hauteville")
+        );
+        // Near miss: a hyphenated district still groups under its town.
+        let stations = vec![
+            area("t1", "Trier, Hauptbahnhof", 49.7568, 6.6525),
+            area("t2", "Trier-Zewen", 49.7200, 6.5809),
+        ];
+        let stems = derive_gtfs_basic_city_stems(&stations);
+        assert_eq!(stems.get("t2").map(String::as_str), Some("trier"));
+        assert!(!is_usable_city_name_prefix("neustift b"));
+        assert!(is_usable_city_name_prefix("neustift b passau"));
     }
 
     #[test]
@@ -5582,7 +7088,112 @@ T1,09:05:00,09:05:00,S2,2\n",
         assert_eq!(edge.service_class, ServiceClass::HighSpeed);
         assert_eq!(edge.itinerary.operators, vec!["Deutsche Bahn".to_string()]);
         assert_eq!(edge.itinerary.frequency_per_weekday, Some(1));
+        // Station operators come from the feed's agencies, not a hard-coded
+        // "SNCF" (which used to label e.g. Werfen Bahnhof in Austria).
+        assert_eq!(output.stations.len(), 2);
+        for station in &output.stations {
+            assert_eq!(
+                station.operators,
+                vec!["Deutsche Bahn".to_string()],
+                "{}",
+                station.display_name
+            );
+        }
         let _ = fs::remove_file(zip_path);
+    }
+
+    fn operator_test_pattern(
+        agency: Option<&str>,
+        trip_count: u32,
+        replacement_bus: bool,
+        station_ids: &[&str],
+    ) -> ServicePatternRecord {
+        ServicePatternRecord {
+            pattern_id: "p".to_string(),
+            source_id: "at-oebb-gtfs".to_string(),
+            route_id: "r".to_string(),
+            route_type: 2,
+            mode: if replacement_bus {
+                ServicePatternMode::ReplacementBus
+            } else {
+                ServicePatternMode::Rail
+            },
+            replacement_bus,
+            trip_count,
+            sample_trip_ids: Vec::new(),
+            service_ids: Vec::new(),
+            headsigns: Vec::new(),
+            service_date_count: 0,
+            first_service_date: None,
+            last_service_date: None,
+            stop_count: station_ids.len() as u16,
+            mapped_city_count: 0,
+            direct_journey_pair_count: 0,
+            stops: station_ids
+                .iter()
+                .enumerate()
+                .map(|(index, station_id)| ServicePatternStopRecord {
+                    stop_index: index as u16,
+                    stop_sequence: index as u32,
+                    source_stop_id: (*station_id).to_string(),
+                    station_key: (*station_id).to_string(),
+                    station_id: Some(StationId::new(*station_id).unwrap()),
+                    city_id: None,
+                    display_name: (*station_id).to_string(),
+                    lat_e5: 0,
+                    lon_e5: 0,
+                    arrival_seconds: None,
+                    departure_seconds: None,
+                })
+                .collect(),
+            agency_name: agency.map(str::to_string),
+            route_short_name: None,
+            route_long_name: None,
+            representative_weekday: None,
+            weekday_departure_minutes: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn station_operators_follow_serving_agencies_by_trip_share() {
+        let station = |id: &str| Station {
+            station_id: StationId::new(id).unwrap(),
+            city_id: CityId::new("werfen-at-03ffa377").unwrap(),
+            display_name: id.to_string(),
+            location: GeoPoint::new(47.47, 13.19).unwrap(),
+            rail_anchor_location: None,
+            station_kind: aetrain_domain::StationKind::MainlineRail,
+            station_scope: aetrain_domain::StationScope::CustomerStation,
+            station_complex_id: None,
+            wikidata_qid: None,
+            uic_code: None,
+            aliases: Vec::new(),
+            operators: vec!["SNCF".to_string()],
+            networks: Vec::new(),
+            prominence: None,
+            source_refs: Vec::new(),
+        };
+        let mut stations = vec![
+            station("werfen"),
+            station("bischofshofen"),
+            station("orphan"),
+        ];
+        let patterns = vec![
+            operator_test_pattern(Some("Westbahn"), 3, false, &["werfen", "bischofshofen"]),
+            operator_test_pattern(
+                Some("ÖBB"),
+                20,
+                false,
+                &["werfen", "werfen", "bischofshofen"],
+            ),
+            operator_test_pattern(Some("ÖBB"), 5, false, &["bischofshofen"]),
+            operator_test_pattern(Some("Postbus"), 99, true, &["werfen"]),
+            operator_test_pattern(None, 50, false, &["werfen"]),
+        ];
+        assign_station_operators(&mut stations, &patterns);
+        assert_eq!(stations[0].operators, vec!["ÖBB", "Westbahn"]);
+        assert_eq!(stations[1].operators, vec!["ÖBB", "Westbahn"]);
+        assert!(stations[2].operators.is_empty());
     }
 
     #[test]
@@ -6044,6 +7655,99 @@ ref-lyon-part-dieu,Lyon Part Dieu,\"45.7604,4.8599\",69123,8772319\n",
             crate::test_util::point(47.1, 2.0),
             10,
         ));
+    }
+
+    fn stop_visit(station: &str, city: &str, lat: f64, lon: f64, departure: u32) -> StopVisit {
+        StopVisit {
+            station_key: station.to_string(),
+            city_id: CityId::new(city).expect("valid city id"),
+            departure_seconds: departure,
+            stop_sequence: 0,
+            location: crate::test_util::point(lat, lon),
+        }
+    }
+
+    #[test]
+    fn impossible_stop_times_are_interpolated_over_a_plausible_span() {
+        // Entur's SJ night train: Örnsköldsvik 25:02, Nordmaling 25:03,
+        // Umeå Östra 25:04 (98 km in 2 min), Umeå C 26:08.
+        let ornskoldsvik = stop_visit("orn", "ornskoldsvik-se", 63.2909, 18.7153, 90_120);
+        let nordmaling = stop_visit("nor", "nordmaling-se", 63.5686, 19.5036, 90_180);
+        let umea_ostra = stop_visit("umo", "umea-se", 63.8203, 20.2867, 90_240);
+        let umea_c = stop_visit("umc", "umea-se", 63.8285, 20.2650, 94_080);
+        let run = ImpossibleRun {
+            anchor: ornskoldsvik.clone(),
+            stops: vec![nordmaling.clone()],
+        };
+        // Umeå Östra at 25:04 still leaves the span impossible.
+        assert!(run.interpolate_to(&umea_ostra, 90_240).is_none());
+        let run = ImpossibleRun {
+            anchor: ornskoldsvik.clone(),
+            stops: vec![nordmaling.clone(), umea_ostra.clone()],
+        };
+        let hops = run
+            .interpolate_to(&umea_c, 94_080)
+            .expect("66 min for 100 km is plausible");
+        assert_eq!(hops.len(), 3);
+        assert!(hops.iter().all(|minutes| *minutes >= 1));
+        assert!((65..=67).contains(&hops.iter().sum::<u32>()));
+
+        let station_key_confidence = HashMap::new();
+        let city_country_by_id = HashMap::new();
+        let shapes_by_id = HashMap::new();
+        let mut recorder = HopRecorder {
+            gtfs_source_id: "no-entur-netex",
+            source_country_code: "SE",
+            city_country_by_id: &city_country_by_id,
+            station_key_confidence: &station_key_confidence,
+            shapes_by_id: &shapes_by_id,
+            primary_router: None,
+            fallback_router: None,
+            out_of_service_router: None,
+            unroutable_hops_are_road_replacement: false,
+            road_replacement_hops: BTreeSet::new(),
+            edge_map: BTreeMap::new(),
+        };
+        let trip = TripDescriptor {
+            route_id: "SJ-94".to_string(),
+            shape_id: None,
+        };
+        let mut issues = Vec::new();
+        recorder.record_interpolated_run(&run, &umea_c, &hops, &trip, &mut issues);
+        let key = |from: &StopVisit, to: &StopVisit| (from.city_id.clone(), to.city_id.clone());
+        // Two city edges: Umeå Östra and Umeå C are one city.
+        assert_eq!(recorder.edge_map.len(), 2);
+        let first = &recorder.edge_map[&key(&ornskoldsvik, &nordmaling)];
+        let second = &recorder.edge_map[&key(&nordmaling, &umea_ostra)];
+        assert!(first.interpolated && second.interpolated);
+        assert_eq!(first.duration_min, hops[0]);
+        assert_eq!(second.duration_min, hops[1]);
+        assert_eq!(issues.len(), 1);
+
+        // An observed hop always wins over an interpolated one, even when
+        // slower; an interpolated one never replaces an observed one.
+        recorder.record(&ornskoldsvik, &nordmaling, 45, false, &trip, &mut issues);
+        assert_eq!(
+            recorder.edge_map[&key(&ornskoldsvik, &nordmaling)].duration_min,
+            45
+        );
+        recorder.record(&ornskoldsvik, &nordmaling, 20, true, &trip, &mut issues);
+        let observed = &recorder.edge_map[&key(&ornskoldsvik, &nordmaling)];
+        assert_eq!(observed.duration_min, 45);
+        assert!(!observed.interpolated);
+    }
+
+    #[test]
+    fn impossible_run_through_a_misplaced_stop_is_never_plausible() {
+        // A stop exported at (0, 0) between Wesel and Haldern.
+        let wesel = stop_visit("wes", "wesel-de", 51.6587, 6.6178, 3_600);
+        let mehrhoog = stop_visit("meh", "mehrhoog-nl", 0.0, 0.0, 3_900);
+        let haldern = stop_visit("hal", "haldern-de", 51.7727, 6.4554, 4_200);
+        let run = ImpossibleRun {
+            anchor: wesel,
+            stops: vec![mehrhoog],
+        };
+        assert!(run.interpolate_to(&haldern, 4_200).is_none());
     }
 
     #[test]

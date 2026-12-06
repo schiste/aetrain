@@ -23,6 +23,13 @@ pub enum SourceKind {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DirectoryListingStep {
     pub href_pattern: String,
+    /// The pattern captures `(?P<year>\d{4})`, a timetable year. Among the
+    /// matches, years that are not yet in effect (see
+    /// `fetch::timetable_year_in_effect`) are skipped while any older year
+    /// matches, so the feed moves to the next timetable year automatically a
+    /// few weeks before the December timetable change, and not earlier.
+    #[serde(default)]
+    pub timetable_year: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,6 +43,9 @@ pub enum SourceResolver {
     HtmlLatestMatch {
         page_url: String,
         href_pattern: String,
+        /// Same as `DirectoryListingStep::timetable_year`.
+        #[serde(default)]
+        timetable_year: bool,
     },
     UdataLatestResource {
         dataset_api_url: String,
@@ -118,6 +128,15 @@ pub struct SourceDefinition {
     /// Maximum age of a cached copy of a `probe = false` source, in hours.
     #[serde(default)]
     pub refresh_after_hours: Option<u64>,
+    /// For timetable feeds that publish rail-replacement road services as
+    /// ordinary rail trips (no bus route_type, no distinguishing name): a hop
+    /// whose two stations are connected by no operating railway in any of
+    /// the target's rail geometry tiers (primary authority, the feed's own
+    /// shape, fallback networks) is such a road service. It is kept in the
+    /// service patterns as a replacement bus and never becomes a rail edge.
+    /// Only set this for feeds where that practice has been verified.
+    #[serde(default)]
+    pub unroutable_hops_are_road_replacement: bool,
 }
 
 /// Converts a downloaded non-GTFS payload into a GTFS archive that the normal
@@ -207,6 +226,24 @@ pub struct TargetDefinition {
     pub complete_registry_country_codes: Vec<String>,
     #[serde(default)]
     pub geometry_authority_registry_path: Option<String>,
+    /// `rail_geometry` sources (also listed in `source_ids`) that form the
+    /// second geometry tier: OpenStreetMap-derived networks consulted only when
+    /// the primary authority and the feed's own shapes cannot produce a
+    /// plausible railway path. The fallback network is the merge of the
+    /// primary authority and these sources, so legs that leave the primary
+    /// authority's footprint (cross-border legs, gaps in the authority) can
+    /// still follow real track instead of a straight line.
+    #[serde(default)]
+    pub fallback_rail_geometry_source_ids: Vec<String>,
+    /// `rail_geometry` sources (also listed in `source_ids`) carrying railway
+    /// track that is in place but out of service in OpenStreetMap (closed
+    /// for works or disused). They form the last geometry tier, merged with
+    /// the primary authority, consulted only when no operating railway
+    /// fits: timetables can run trains over a line before OpenStreetMap
+    /// marks it reopened. Never set for feeds whose unroutable hops are
+    /// road replacements (`unroutable_hops_are_road_replacement`).
+    #[serde(default)]
+    pub out_of_service_rail_geometry_source_ids: Vec<String>,
     /// How the expected-cross-border-corridor quality gate reacts when both
     /// countries of an expected corridor are present but no edge crosses it.
     #[serde(default)]
@@ -264,6 +301,10 @@ impl GeometryAuthorityStatus {
 pub enum GeometryAuthorityLoader {
     SncfRfnGeojson,
     GeofabrikRailwaysGpkg,
+    /// Out-of-service track (`railway=construction|disused`) from a full
+    /// Geofabrik `.osm.pbf` extract; only meaningful as an
+    /// out-of-service rail geometry tier.
+    GeofabrikOutOfServiceRailwaysPbf,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -408,7 +449,62 @@ impl SourceManifest {
                 .validated_credential_origins()
                 .with_context(|| format!("invalid manifest {}", path.display()))?;
         }
+        manifest
+            .validate_fallback_rail_geometry_sources()
+            .with_context(|| format!("invalid manifest {}", path.display()))?;
         Ok(manifest)
+    }
+
+    /// Every fallback geometry source must be one of the target's own sources
+    /// and carry the `rail_geometry` role, so it is fetched and snapshotted
+    /// like any other input and can never be mistaken for a schedule.
+    pub fn validate_fallback_rail_geometry_sources(&self) -> Result<()> {
+        for target in &self.targets {
+            for source_id in target
+                .fallback_rail_geometry_source_ids
+                .iter()
+                .chain(&target.out_of_service_rail_geometry_source_ids)
+            {
+                if target.fallback_rail_geometry_source_ids.contains(source_id)
+                    && target
+                        .out_of_service_rail_geometry_source_ids
+                        .contains(source_id)
+                {
+                    bail!(
+                        "target {} lists rail geometry source {} as both fallback and out-of-service",
+                        target.id,
+                        source_id
+                    );
+                }
+                if !target.source_ids.contains(source_id) {
+                    bail!(
+                        "target {} lists fallback rail geometry source {} that is not in its source_ids",
+                        target.id,
+                        source_id
+                    );
+                }
+                let role = self
+                    .sources
+                    .iter()
+                    .find(|source| &source.id == source_id)
+                    .with_context(|| {
+                        format!(
+                            "target {} references unknown fallback rail geometry source {}",
+                            target.id, source_id
+                        )
+                    })?
+                    .role
+                    .as_deref();
+                if role != Some("rail_geometry") {
+                    bail!(
+                        "target {} fallback rail geometry source {} must have role rail_geometry",
+                        target.id,
+                        source_id
+                    );
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn active_sources(&self) -> Vec<&SourceDefinition> {
@@ -581,6 +677,124 @@ fn default_true() -> bool {
 mod tests {
     use super::*;
 
+    fn fallback_manifest(target_extra: &str, osm_role: &str) -> SourceManifest {
+        toml::from_str(&format!(
+            r#"
+dataset_id = "t"
+schema_version = 1
+description = "t"
+
+[[target]]
+id = "x"
+adapter = "gtfs_basic"
+source_ids = ["feed", "osm"]
+{target_extra}
+
+[[source]]
+id = "feed"
+kind = "gtfs"
+country_code = "NO"
+adapter = "gtfs_basic"
+role = "schedule"
+url = "https://example.invalid/feed.zip"
+file_name = "feed.zip"
+active = true
+
+[[source]]
+id = "osm"
+kind = "supplementary"
+country_code = "NO"
+adapter = "gtfs_basic"
+role = "{osm_role}"
+url = "https://example.invalid/osm.gpkg.zip"
+file_name = "osm.gpkg.zip"
+active = true
+"#
+        ))
+        .expect("manifest should parse")
+    }
+
+    #[test]
+    fn fallback_rail_geometry_sources_default_to_empty_and_validate() {
+        let manifest = fallback_manifest("", "rail_geometry");
+        assert!(
+            manifest.targets[0]
+                .fallback_rail_geometry_source_ids
+                .is_empty()
+        );
+        manifest
+            .validate_fallback_rail_geometry_sources()
+            .expect("no fallback is valid");
+
+        let manifest = fallback_manifest(
+            r#"fallback_rail_geometry_source_ids = ["osm"]"#,
+            "rail_geometry",
+        );
+        assert_eq!(
+            manifest.targets[0].fallback_rail_geometry_source_ids,
+            vec!["osm".to_string()]
+        );
+        manifest
+            .validate_fallback_rail_geometry_sources()
+            .expect("declared rail_geometry fallback is valid");
+    }
+
+    #[test]
+    fn fallback_rail_geometry_sources_must_be_target_rail_geometry_sources() {
+        let not_listed = fallback_manifest(
+            r#"fallback_rail_geometry_source_ids = ["other"]"#,
+            "rail_geometry",
+        );
+        assert!(
+            not_listed
+                .validate_fallback_rail_geometry_sources()
+                .is_err()
+        );
+
+        let wrong_role = fallback_manifest(
+            r#"fallback_rail_geometry_source_ids = ["osm"]"#,
+            "stations_reference",
+        );
+        assert!(
+            wrong_role
+                .validate_fallback_rail_geometry_sources()
+                .is_err()
+        );
+
+        let schedule = fallback_manifest(
+            r#"fallback_rail_geometry_source_ids = ["feed"]"#,
+            "rail_geometry",
+        );
+        assert!(schedule.validate_fallback_rail_geometry_sources().is_err());
+    }
+
+    #[test]
+    fn out_of_service_rail_geometry_sources_validate_like_fallbacks() {
+        let manifest = fallback_manifest(
+            r#"out_of_service_rail_geometry_source_ids = ["osm"]"#,
+            "rail_geometry",
+        );
+        assert_eq!(
+            manifest.targets[0].out_of_service_rail_geometry_source_ids,
+            vec!["osm".to_string()]
+        );
+        manifest
+            .validate_fallback_rail_geometry_sources()
+            .expect("declared out-of-service source is valid");
+
+        let schedule = fallback_manifest(
+            r#"out_of_service_rail_geometry_source_ids = ["feed"]"#,
+            "rail_geometry",
+        );
+        assert!(schedule.validate_fallback_rail_geometry_sources().is_err());
+
+        let both = fallback_manifest(
+            "fallback_rail_geometry_source_ids = [\"osm\"]\nout_of_service_rail_geometry_source_ids = [\"osm\"]",
+            "rail_geometry",
+        );
+        assert!(both.validate_fallback_rail_geometry_sources().is_err());
+    }
+
     #[test]
     fn stage_one_source_can_include_ferry() {
         let source = SourceDefinition {
@@ -610,6 +824,7 @@ mod tests {
             converter: None,
             probe: true,
             refresh_after_hours: None,
+            unroutable_hops_are_road_replacement: false,
         };
 
         assert!(source.is_stage_one_compatible());
@@ -645,6 +860,7 @@ mod tests {
             converter: None,
             probe: true,
             refresh_after_hours: None,
+            unroutable_hops_are_road_replacement: false,
         };
 
         assert_eq!(source.resolved_file_name(), "from-manifest.zip");
@@ -681,6 +897,7 @@ mod tests {
             converter: None,
             probe: true,
             refresh_after_hours: None,
+            unroutable_hops_are_road_replacement: false,
         };
 
         assert!(source.is_stage_one_compatible());
@@ -716,6 +933,7 @@ mod tests {
             converter: None,
             probe: true,
             refresh_after_hours: None,
+            unroutable_hops_are_road_replacement: false,
         };
 
         assert_eq!(
@@ -748,6 +966,8 @@ mod tests {
                     registry_source_manifest_path: None,
                     complete_registry_country_codes: Vec::new(),
                     geometry_authority_registry_path: None,
+                    fallback_rail_geometry_source_ids: Vec::new(),
+                    out_of_service_rail_geometry_source_ids: Vec::new(),
                     cross_border_corridor_gate: Default::default(),
                     expected_cross_border_corridors: Vec::new(),
                     notes: None,
@@ -765,6 +985,8 @@ mod tests {
                     registry_source_manifest_path: None,
                     complete_registry_country_codes: Vec::new(),
                     geometry_authority_registry_path: None,
+                    fallback_rail_geometry_source_ids: Vec::new(),
+                    out_of_service_rail_geometry_source_ids: Vec::new(),
                     cross_border_corridor_gate: Default::default(),
                     expected_cross_border_corridors: Vec::new(),
                     notes: None,
@@ -801,6 +1023,8 @@ mod tests {
                     registry_source_manifest_path: None,
                     complete_registry_country_codes: Vec::new(),
                     geometry_authority_registry_path: None,
+                    fallback_rail_geometry_source_ids: Vec::new(),
+                    out_of_service_rail_geometry_source_ids: Vec::new(),
                     cross_border_corridor_gate: Default::default(),
                     expected_cross_border_corridors: Vec::new(),
                     notes: None,
@@ -818,6 +1042,8 @@ mod tests {
                     registry_source_manifest_path: None,
                     complete_registry_country_codes: Vec::new(),
                     geometry_authority_registry_path: None,
+                    fallback_rail_geometry_source_ids: Vec::new(),
+                    out_of_service_rail_geometry_source_ids: Vec::new(),
                     cross_border_corridor_gate: Default::default(),
                     expected_cross_border_corridors: Vec::new(),
                     notes: None,
@@ -835,6 +1061,8 @@ mod tests {
                     registry_source_manifest_path: None,
                     complete_registry_country_codes: Vec::new(),
                     geometry_authority_registry_path: None,
+                    fallback_rail_geometry_source_ids: Vec::new(),
+                    out_of_service_rail_geometry_source_ids: Vec::new(),
                     cross_border_corridor_gate: Default::default(),
                     expected_cross_border_corridors: Vec::new(),
                     notes: None,
@@ -879,5 +1107,22 @@ mod tests {
         let path = dir.join("europe.gtfs.sources.toml");
         let manifest = SourceManifest::load(&path).expect("shipped manifest loads");
         assert!(manifest.sources.iter().any(|source| source.auth.is_some()));
+    }
+
+    #[test]
+    fn road_replacement_detection_is_opt_in_per_feed() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../data/manifests");
+        let manifest = SourceManifest::load(&dir.join("europe.gtfs.sources.toml"))
+            .expect("shipped manifest loads");
+        let opted_in = manifest
+            .sources
+            .iter()
+            .filter(|source| source.unroutable_hops_are_road_replacement)
+            .map(|source| source.id.as_str())
+            .collect::<Vec<_>>();
+        // Only feeds verified to publish replacement buses as rail trips.
+        // SBB marks them with route_type 714/715; Renfe Cercanias' tram-train
+        // is real rail and must keep its edges.
+        assert_eq!(opted_in, vec!["es-renfe-mainline-gtfs"]);
     }
 }

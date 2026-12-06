@@ -10,8 +10,35 @@ pub(super) struct AggregateDatasetMut<'a> {
     pub(super) station_mappings: &'a mut StationMappingReport,
 }
 
+/// The municipality a multi-locality stop label names first ("Marignac -
+/// Saint-Béat" is in Marignac), when that part alone is the name of a
+/// Wikidata settlement near the city. All of the city's labels must agree.
+pub(super) fn multi_locality_label_parent(
+    city: &aetrain_domain::City,
+    station_records: &[&crate::StationMappingRecord],
+    settlements: &SettlementNameIndex,
+) -> Option<String> {
+    let mut parent = None::<String>;
+    for record in station_records {
+        let (first, _) = record.station_display_name.split_once(" - ")?;
+        let first = first.trim();
+        let matched = settlements.settlement_of(first, city.location)?;
+        if !matched.residual.is_empty() {
+            return None;
+        }
+        match &parent {
+            Some(existing) if normalize_name(existing) != normalize_name(first) => return None,
+            Some(_) => {}
+            None => parent = Some(first.to_string()),
+        }
+    }
+    parent
+}
+
 pub(super) fn quarantine_unresolved_fallback_gap_pseudo_cities(
     data: AggregateDatasetMut<'_>,
+    services: &ServicePatternArtifact,
+    settlements: Option<&SettlementNameIndex>,
     aggregate_source_id: &str,
     issues: &mut Vec<NormalizationIssue>,
 ) -> Vec<PipelineQuarantinedFallbackGapCityRecord> {
@@ -31,8 +58,43 @@ pub(super) fn quarantine_unresolved_fallback_gap_pseudo_cities(
         },
     );
 
+    // A multi-locality label whose first place is a known settlement has its
+    // authoritative parent municipality: name the city after it instead of
+    // quarantining it (and the line through it).
+    let mut resolved = BTreeSet::new();
+    if let Some(settlements) = settlements {
+        for city in cities.iter_mut() {
+            let Some(records) = mapping_by_city.get(&city.city_id) else {
+                continue;
+            };
+            if classify_quarantined_fallback_gap_pseudo_city(city, records).map(|(kind, _)| kind)
+                != Some("fallback_gap_multi_locality_stop_label")
+            {
+                continue;
+            }
+            let Some(parent) = multi_locality_label_parent(city, records, settlements) else {
+                continue;
+            };
+            issues.push(NormalizationIssue {
+                severity: crate::IssueSeverity::Info,
+                source_id: aggregate_source_id.to_string(),
+                entity_ref: city.city_id.to_string(),
+                message: format!(
+                    "resolved multi-locality stop label {} to its settlement {}",
+                    city.display_name, parent
+                ),
+            });
+            resolved.insert(city.city_id.clone());
+            let label = std::mem::replace(&mut city.display_name, parent);
+            if !city.aliases.contains(&label) {
+                city.aliases.push(label);
+            }
+        }
+    }
+
     let quarantined = cities
         .iter()
+        .filter(|city| !resolved.contains(&city.city_id))
         .filter_map(|city| {
             let records = mapping_by_city.get(&city.city_id)?;
             classify_quarantined_fallback_gap_pseudo_city(city, records).map(
@@ -71,6 +133,15 @@ pub(super) fn quarantine_unresolved_fallback_gap_pseudo_cities(
         });
     }
 
+    bridge_service_links_through_removed_cities(
+        &quarantined_city_ids,
+        services,
+        cities,
+        edges,
+        edge_geometries,
+        aggregate_source_id,
+        issues,
+    );
     cities.retain(|city| !quarantined_city_ids.contains(&city.city_id));
     aliases.retain(|alias| !quarantined_city_ids.contains(&alias.city_id));
     stations.retain(|station| !quarantined_city_ids.contains(&station.city_id));
@@ -405,6 +476,7 @@ pub(super) fn classify_plain_name_fallback_gap_registry_candidate(
 
 pub(super) fn quarantine_placeholder_promoted_attachment_gap_cities(
     data: AggregateDatasetMut<'_>,
+    services: &ServicePatternArtifact,
     authority_registry: Option<&GeometryAuthorityRegistry>,
     authority_networks: &BTreeMap<String, RailGeometryNetwork>,
     aggregate_source_id: &str,
@@ -461,6 +533,15 @@ pub(super) fn quarantine_placeholder_promoted_attachment_gap_cities(
         });
     }
 
+    bridge_service_links_through_removed_cities(
+        &quarantined_city_ids,
+        services,
+        cities,
+        edges,
+        edge_geometries,
+        aggregate_source_id,
+        issues,
+    );
     cities.retain(|city| !quarantined_city_ids.contains(&city.city_id));
     aliases.retain(|alias| !quarantined_city_ids.contains(&alias.city_id));
     stations.retain(|station| !quarantined_city_ids.contains(&station.city_id));
@@ -604,6 +685,81 @@ pub(super) fn fallback_gap_station_name_has_local_stop_qualifier(value: &str) ->
         || normalized.contains("champ de foire")
 }
 
+/// Folds edge-less settlement duplicates (see
+/// [`find_zero_edge_settlement_duplicates`]) into the served city: their
+/// stations, station mappings and service-pattern stops move over, the city id
+/// is rebound in the aggregate remap (so `city-id-redirects.json` points the
+/// old id at the survivor), and the duplicate city is removed. The duplicate
+/// owns no edge, so no edge or geometry changes. Returns how many folded.
+pub(super) fn fold_zero_edge_settlement_duplicates(
+    data: AggregateDatasetMut<'_>,
+    services: &mut ServicePatternArtifact,
+    city_id_remap: &mut BTreeMap<aetrain_domain::CityId, aetrain_domain::CityId>,
+    duplicates: &[ZeroEdgeSettlementDuplicate],
+    aggregate_source_id: &str,
+    issues: &mut Vec<NormalizationIssue>,
+) -> u64 {
+    let AggregateDatasetMut {
+        cities,
+        aliases,
+        stations,
+        edges: _,
+        edge_geometries: _,
+        station_mappings,
+    } = data;
+    let folds = duplicates
+        .iter()
+        .map(|duplicate| (duplicate.city_id.clone(), duplicate.into_city_id.clone()))
+        .collect::<BTreeMap<_, _>>();
+    if folds.is_empty() {
+        return 0;
+    }
+    for duplicate in duplicates {
+        issues.push(NormalizationIssue {
+            severity: crate::IssueSeverity::Info,
+            source_id: aggregate_source_id.to_string(),
+            entity_ref: duplicate.city_id.to_string(),
+            message: format!(
+                "folded edge-less city {} into {}: both name Wikidata settlement {}",
+                duplicate.city_id, duplicate.into_city_id, duplicate.qid
+            ),
+        });
+    }
+    for (from_city_id, to_city_id) in &folds {
+        rebind_city_id_remap(city_id_remap, from_city_id, to_city_id);
+    }
+    // The served city keeps its own coordinate: the duplicate is the
+    // misplaced copy.
+    let kept_locations = cities
+        .iter()
+        .filter(|city| folds.values().any(|to_city_id| *to_city_id == city.city_id))
+        .map(|city| (city.city_id.clone(), city.location))
+        .collect::<BTreeMap<_, _>>();
+    *cities = collapse_cities_by_remap(cities.drain(..), &folds)
+        .into_values()
+        .collect();
+    for city in cities.iter_mut() {
+        if let Some(location) = kept_locations.get(&city.city_id) {
+            city.location = *location;
+        }
+    }
+    for station in stations.iter_mut() {
+        if let Some(to_city_id) = folds.get(&station.city_id) {
+            station.city_id = to_city_id.clone();
+        }
+    }
+    for record in &mut station_mappings.records {
+        if let Some(to_city_id) = folds.get(&record.city_id) {
+            record.city_id = to_city_id.clone();
+        }
+    }
+    for pattern in &mut services.patterns {
+        remap_service_pattern_city_ids(pattern, &folds);
+    }
+    *aliases = rebuild_alias_records(cities);
+    folds.len() as u64
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -703,5 +859,222 @@ mod tests {
         assert!(!fallback_gap_station_name_has_local_stop_qualifier(
             "Quillan"
         ));
+    }
+
+    #[test]
+    fn multi_locality_label_resolves_to_its_first_settlement_or_is_quarantined() {
+        let gap_city = |id: &str, name: &str, station: &str| City {
+            city_id: CityId::new(id).expect("valid city id"),
+            slug: id.to_string(),
+            display_name: name.to_string(),
+            country_code: "FR".to_string(),
+            location: crate::test_util::point(42.9155, 0.6519),
+            wikidata_qid: None,
+            population: None,
+            interest_score: None,
+            station_ids: vec![StationId::new(station).expect("valid station id")],
+            aliases: Vec::new(),
+        };
+        let record = |city: &City, station: &str, label: &str| StationMappingRecord {
+            station_key: station.to_string(),
+            station_id: StationId::new(station).expect("valid station id"),
+            city_id: city.city_id.clone(),
+            city_cluster_key: station.to_string(),
+            station_display_name: label.to_string(),
+            mapping_strategy: StationMappingStrategy::FallbackReferenceGap,
+            confidence: 50,
+            matched_reference_id: None,
+            matched_reference_name: None,
+            override_id: None,
+            source_refs: Vec::new(),
+        };
+        let marignac = gap_city(
+            "marignac-saint-beat-zz",
+            "Marignac Saint Beat",
+            "station-uic-1",
+        );
+        // "Loures" alone is not a settlement name (the commune is Loures-Barousse).
+        let loures = gap_city("loures-barbazan-zz", "Loures Barbazan", "station-uic-2");
+        let mut settlements = SettlementNameIndex::default();
+        settlements.insert(
+            "Marignac",
+            0,
+            aetrain_domain::GeoPoint::new(42.9142, 0.6583).expect("point"),
+            474,
+        );
+        settlements.insert(
+            "Loures-Barousse",
+            1,
+            aetrain_domain::GeoPoint::new(43.0244, 0.6053).expect("point"),
+            683,
+        );
+        let marignac_record = record(&marignac, "station-uic-1", "Marignac - Saint-Béat");
+        let loures_record = record(&loures, "station-uic-2", "Loures - Barbazan");
+        assert_eq!(
+            multi_locality_label_parent(&marignac, &[&marignac_record], &settlements).as_deref(),
+            Some("Marignac")
+        );
+        assert_eq!(
+            multi_locality_label_parent(&loures, &[&loures_record], &settlements),
+            None
+        );
+        // A settlement far away does not resolve the label.
+        let mut far = marignac.clone();
+        far.location = crate::test_util::point(43.6, 1.44);
+        assert_eq!(
+            multi_locality_label_parent(&far, &[&marignac_record], &settlements),
+            None
+        );
+
+        let mut cities = vec![marignac.clone(), loures.clone()];
+        let mut aliases = Vec::new();
+        let mut stations = Vec::new();
+        let mut edges = Vec::new();
+        let mut edge_geometries = EdgeGeometryArtifact {
+            geometries: Vec::new(),
+        };
+        let mut station_mappings = StationMappingReport {
+            records: vec![marignac_record.clone(), loures_record.clone()],
+        };
+        let mut issues = Vec::new();
+        let quarantined = quarantine_unresolved_fallback_gap_pseudo_cities(
+            AggregateDatasetMut {
+                cities: &mut cities,
+                aliases: &mut aliases,
+                stations: &mut stations,
+                edges: &mut edges,
+                edge_geometries: &mut edge_geometries,
+                station_mappings: &mut station_mappings,
+            },
+            &ServicePatternArtifact {
+                schema_version: aetrain_domain::DATASET_SCHEMA_VERSION,
+                patterns: Vec::new(),
+            },
+            Some(&settlements),
+            "europe-validated",
+            &mut issues,
+        );
+        assert_eq!(quarantined.len(), 1);
+        assert_eq!(quarantined[0].city_id, loures.city_id);
+        assert_eq!(cities.len(), 1);
+        assert_eq!(cities[0].display_name, "Marignac");
+        assert!(
+            cities[0]
+                .aliases
+                .iter()
+                .any(|alias| alias == "Marignac Saint Beat")
+        );
+    }
+
+    #[test]
+    fn folding_a_settlement_duplicate_moves_its_station_and_redirects_its_id() {
+        let city = |id: &str, name: &str, lat: f64, station: &str| City {
+            city_id: CityId::new(id).expect("valid city id"),
+            slug: id.to_string(),
+            display_name: name.to_string(),
+            country_code: "DE".to_string(),
+            location: crate::test_util::point(lat, 6.70),
+            wikidata_qid: None,
+            population: None,
+            interest_score: None,
+            station_ids: vec![StationId::new(station).expect("valid station id")],
+            aliases: Vec::new(),
+        };
+        let served = city("voerde-de", "Voerde", 51.5960, "station-voerde-delfi");
+        let ghost = city(
+            "voerde-niederrhein-de",
+            "Voerde (Niederrhein)",
+            51.6010,
+            "station-voerde-ovapi",
+        );
+        let untouched = city("dinslaken-de", "Dinslaken", 51.5670, "station-dinslaken");
+        let station = |id: &str, owner: &City| aetrain_domain::Station {
+            station_id: StationId::new(id).expect("valid station id"),
+            city_id: owner.city_id.clone(),
+            display_name: owner.display_name.clone(),
+            location: owner.location,
+            rail_anchor_location: None,
+            station_kind: aetrain_domain::StationKind::MainlineRail,
+            station_scope: aetrain_domain::StationScope::CustomerStation,
+            station_complex_id: None,
+            wikidata_qid: None,
+            uic_code: None,
+            aliases: Vec::new(),
+            operators: Vec::new(),
+            networks: Vec::new(),
+            prominence: None,
+            source_refs: Vec::new(),
+        };
+        let mut stations = vec![
+            station("station-voerde-delfi", &served),
+            station("station-voerde-ovapi", &ghost),
+            station("station-dinslaken", &untouched),
+        ];
+        let mut cities = vec![served.clone(), ghost.clone(), untouched.clone()];
+        let mut aliases = Vec::new();
+        let mut edges = Vec::new();
+        let mut edge_geometries = EdgeGeometryArtifact {
+            geometries: Vec::new(),
+        };
+        let mut station_mappings = StationMappingReport {
+            records: Vec::new(),
+        };
+        let mut services = ServicePatternArtifact {
+            schema_version: aetrain_domain::DATASET_SCHEMA_VERSION,
+            patterns: Vec::new(),
+        };
+        let mut remap = BTreeMap::new();
+        // An earlier merge already pointed a third id at the ghost.
+        remap.insert(
+            CityId::new("voerde-nl").expect("valid city id"),
+            ghost.city_id.clone(),
+        );
+        let mut issues = Vec::new();
+        let folded = fold_zero_edge_settlement_duplicates(
+            AggregateDatasetMut {
+                cities: &mut cities,
+                aliases: &mut aliases,
+                stations: &mut stations,
+                edges: &mut edges,
+                edge_geometries: &mut edge_geometries,
+                station_mappings: &mut station_mappings,
+            },
+            &mut services,
+            &mut remap,
+            &[ZeroEdgeSettlementDuplicate {
+                city_id: ghost.city_id.clone(),
+                into_city_id: served.city_id.clone(),
+                qid: "Q14903".to_string(),
+            }],
+            "europe-validated",
+            &mut issues,
+        );
+
+        assert_eq!(folded, 1);
+        assert_eq!(cities.len(), 2);
+        let voerde = cities
+            .iter()
+            .find(|city| city.city_id == served.city_id)
+            .expect("served city kept");
+        assert_eq!(voerde.location, served.location);
+        assert_eq!(voerde.station_ids.len(), 2);
+        assert!(
+            voerde
+                .aliases
+                .iter()
+                .any(|alias| alias == "Voerde (Niederrhein)")
+        );
+        assert!(
+            stations
+                .iter()
+                .all(|station| station.city_id != ghost.city_id)
+        );
+        assert_eq!(stations[2].city_id, untouched.city_id);
+        assert_eq!(remap.get(&ghost.city_id), Some(&served.city_id));
+        assert_eq!(
+            remap.get(&CityId::new("voerde-nl").expect("valid city id")),
+            Some(&served.city_id)
+        );
+        assert_eq!(issues.len(), 1);
     }
 }

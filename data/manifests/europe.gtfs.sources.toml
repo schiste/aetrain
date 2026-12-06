@@ -6,10 +6,127 @@ default_target_id = "europe-validated"
 [[target]]
 id = "sncf-fr"
 adapter = "sncf_fr"
-source_ids = ["sncf-fr-gtfs", "sncf-fr-stations", "sncf-fr-rfn-lines"]
+source_ids = [
+  "sncf-fr-gtfs",
+  "sncf-fr-stations",
+  "sncf-fr-rfn-lines",
+  "fr-geofabrik-alsace-railways-gpkg",
+  "fr-geofabrik-aquitaine-railways-gpkg",
+  "fr-geofabrik-auvergne-railways-gpkg",
+  "fr-geofabrik-basse-normandie-railways-gpkg",
+  "fr-geofabrik-bourgogne-railways-gpkg",
+  "fr-geofabrik-bretagne-railways-gpkg",
+  "fr-geofabrik-centre-railways-gpkg",
+  "fr-geofabrik-champagne-ardenne-railways-gpkg",
+  "fr-geofabrik-franche-comte-railways-gpkg",
+  "fr-geofabrik-haute-normandie-railways-gpkg",
+  "fr-geofabrik-ile-de-france-railways-gpkg",
+  "fr-geofabrik-languedoc-roussillon-railways-gpkg",
+  "fr-geofabrik-limousin-railways-gpkg",
+  "fr-geofabrik-lorraine-railways-gpkg",
+  "fr-geofabrik-midi-pyrenees-railways-gpkg",
+  "fr-geofabrik-nord-pas-de-calais-railways-gpkg",
+  "fr-geofabrik-pays-de-la-loire-railways-gpkg",
+  "fr-geofabrik-picardie-railways-gpkg",
+  "fr-geofabrik-poitou-charentes-railways-gpkg",
+  "fr-geofabrik-provence-alpes-cote-d-azur-railways-gpkg",
+  "fr-geofabrik-rhone-alpes-railways-gpkg",
+  "be-geofabrik-railways-gpkg",
+  "ch-geofabrik-railways-gpkg",
+  "lu-geofabrik-railways-gpkg",
+  "de-geofabrik-freiburg-regbez-railways-gpkg",
+  "de-geofabrik-karlsruhe-regbez-railways-gpkg",
+  "de-geofabrik-stuttgart-regbez-railways-gpkg",
+  "de-geofabrik-saarland-railways-gpkg",
+  "de-geofabrik-rheinland-pfalz-railways-gpkg",
+  "it-geofabrik-nord-ovest-railways-gpkg",
+  "es-geofabrik-cataluna-railways-gpkg",
+  "de-geofabrik-arnsberg-regbez-railways-gpkg",
+  "de-geofabrik-berlin-railways-gpkg",
+  "de-geofabrik-brandenburg-railways-gpkg",
+  "de-geofabrik-bremen-railways-gpkg",
+  "de-geofabrik-detmold-regbez-railways-gpkg",
+  "de-geofabrik-duesseldorf-regbez-railways-gpkg",
+  "de-geofabrik-hamburg-railways-gpkg",
+  "de-geofabrik-hessen-railways-gpkg",
+  "de-geofabrik-koeln-regbez-railways-gpkg",
+  "de-geofabrik-mecklenburg-vorpommern-railways-gpkg",
+  "de-geofabrik-mittelfranken-railways-gpkg",
+  "de-geofabrik-muenster-regbez-railways-gpkg",
+  "de-geofabrik-niederbayern-railways-gpkg",
+  "de-geofabrik-niedersachsen-railways-gpkg",
+  "de-geofabrik-oberbayern-railways-gpkg",
+  "de-geofabrik-oberfranken-railways-gpkg",
+  "de-geofabrik-oberpfalz-railways-gpkg",
+  "de-geofabrik-sachsen-anhalt-railways-gpkg",
+  "de-geofabrik-sachsen-railways-gpkg",
+  "de-geofabrik-schleswig-holstein-railways-gpkg",
+  "de-geofabrik-schwaben-railways-gpkg",
+  "de-geofabrik-thueringen-railways-gpkg",
+  "de-geofabrik-tuebingen-regbez-railways-gpkg",
+  "de-geofabrik-unterfranken-railways-gpkg",
+]
+fallback_rail_geometry_source_ids = [
+  "fr-geofabrik-alsace-railways-gpkg",
+  "fr-geofabrik-aquitaine-railways-gpkg",
+  "fr-geofabrik-auvergne-railways-gpkg",
+  "fr-geofabrik-basse-normandie-railways-gpkg",
+  "fr-geofabrik-bourgogne-railways-gpkg",
+  "fr-geofabrik-bretagne-railways-gpkg",
+  "fr-geofabrik-centre-railways-gpkg",
+  "fr-geofabrik-champagne-ardenne-railways-gpkg",
+  "fr-geofabrik-franche-comte-railways-gpkg",
+  "fr-geofabrik-haute-normandie-railways-gpkg",
+  "fr-geofabrik-ile-de-france-railways-gpkg",
+  "fr-geofabrik-languedoc-roussillon-railways-gpkg",
+  "fr-geofabrik-limousin-railways-gpkg",
+  "fr-geofabrik-lorraine-railways-gpkg",
+  "fr-geofabrik-midi-pyrenees-railways-gpkg",
+  "fr-geofabrik-nord-pas-de-calais-railways-gpkg",
+  "fr-geofabrik-pays-de-la-loire-railways-gpkg",
+  "fr-geofabrik-picardie-railways-gpkg",
+  "fr-geofabrik-poitou-charentes-railways-gpkg",
+  "fr-geofabrik-provence-alpes-cote-d-azur-railways-gpkg",
+  "fr-geofabrik-rhone-alpes-railways-gpkg",
+  "be-geofabrik-railways-gpkg",
+  "ch-geofabrik-railways-gpkg",
+  "lu-geofabrik-railways-gpkg",
+  "de-geofabrik-freiburg-regbez-railways-gpkg",
+  "de-geofabrik-karlsruhe-regbez-railways-gpkg",
+  "de-geofabrik-stuttgart-regbez-railways-gpkg",
+  "de-geofabrik-saarland-railways-gpkg",
+  "de-geofabrik-rheinland-pfalz-railways-gpkg",
+  "it-geofabrik-nord-ovest-railways-gpkg",
+  "es-geofabrik-cataluna-railways-gpkg",
+  "de-geofabrik-arnsberg-regbez-railways-gpkg",
+  "de-geofabrik-berlin-railways-gpkg",
+  "de-geofabrik-brandenburg-railways-gpkg",
+  "de-geofabrik-bremen-railways-gpkg",
+  "de-geofabrik-detmold-regbez-railways-gpkg",
+  "de-geofabrik-duesseldorf-regbez-railways-gpkg",
+  "de-geofabrik-hamburg-railways-gpkg",
+  "de-geofabrik-hessen-railways-gpkg",
+  "de-geofabrik-koeln-regbez-railways-gpkg",
+  "de-geofabrik-mecklenburg-vorpommern-railways-gpkg",
+  "de-geofabrik-mittelfranken-railways-gpkg",
+  "de-geofabrik-muenster-regbez-railways-gpkg",
+  "de-geofabrik-niederbayern-railways-gpkg",
+  "de-geofabrik-niedersachsen-railways-gpkg",
+  "de-geofabrik-oberbayern-railways-gpkg",
+  "de-geofabrik-oberfranken-railways-gpkg",
+  "de-geofabrik-oberpfalz-railways-gpkg",
+  "de-geofabrik-sachsen-anhalt-railways-gpkg",
+  "de-geofabrik-sachsen-railways-gpkg",
+  "de-geofabrik-schleswig-holstein-railways-gpkg",
+  "de-geofabrik-schwaben-railways-gpkg",
+  "de-geofabrik-thueringen-railways-gpkg",
+  "de-geofabrik-tuebingen-regbez-railways-gpkg",
+  "de-geofabrik-unterfranken-railways-gpkg",
+]
 active = true
 canonical_export = true
 web_debug_export = false
+geometry_authority_registry_path = "geometry-authorities.toml"
 notes = "Official SNCF Stage 1 target with rail-geometry fallback. Included here so the Europe aggregate can build from one manifest."
 
 [[target]]
@@ -93,25 +210,414 @@ notes = "Luxembourg national GTFS resolved through the official data.public.lu d
 [[target]]
 id = "at-national"
 adapter = "gtfs_basic"
-source_ids = ["at-oebb-gtfs"]
+source_ids = [
+  "at-oebb-gtfs",
+  "at-geofabrik-railways-gpkg",
+  "it-geofabrik-nord-ovest-railways-gpkg",
+  "it-geofabrik-centro-railways-gpkg",
+  "it-geofabrik-isole-railways-gpkg",
+  "it-geofabrik-nord-est-railways-gpkg",
+  "it-geofabrik-sud-railways-gpkg",
+  "pl-geofabrik-dolnoslaskie-railways-gpkg",
+  "pl-geofabrik-kujawsko-pomorskie-railways-gpkg",
+  "pl-geofabrik-lodzkie-railways-gpkg",
+  "pl-geofabrik-lubelskie-railways-gpkg",
+  "pl-geofabrik-lubuskie-railways-gpkg",
+  "pl-geofabrik-malopolskie-railways-gpkg",
+  "pl-geofabrik-mazowieckie-railways-gpkg",
+  "pl-geofabrik-opolskie-railways-gpkg",
+  "pl-geofabrik-podkarpackie-railways-gpkg",
+  "pl-geofabrik-podlaskie-railways-gpkg",
+  "pl-geofabrik-pomorskie-railways-gpkg",
+  "pl-geofabrik-slaskie-railways-gpkg",
+  "pl-geofabrik-swietokrzyskie-railways-gpkg",
+  "pl-geofabrik-warminsko-mazurskie-railways-gpkg",
+  "pl-geofabrik-wielkopolskie-railways-gpkg",
+  "pl-geofabrik-zachodniopomorskie-railways-gpkg",
+  "cz-geofabrik-jihocesky-railways-gpkg",
+  "cz-geofabrik-jihomoravsky-railways-gpkg",
+  "cz-geofabrik-karlovarsky-railways-gpkg",
+  "cz-geofabrik-kralovehradecky-railways-gpkg",
+  "cz-geofabrik-liberecky-railways-gpkg",
+  "cz-geofabrik-moravskoslezky-railways-gpkg",
+  "cz-geofabrik-olomoucky-railways-gpkg",
+  "cz-geofabrik-pardubicky-railways-gpkg",
+  "cz-geofabrik-plzensky-railways-gpkg",
+  "cz-geofabrik-praha-railways-gpkg",
+  "cz-geofabrik-stredocesky-railways-gpkg",
+  "cz-geofabrik-ustecky-railways-gpkg",
+  "cz-geofabrik-vysocina-railways-gpkg",
+  "cz-geofabrik-zlinsky-railways-gpkg",
+  "hu-geofabrik-railways-gpkg",
+  "si-geofabrik-railways-gpkg",
+  "sk-geofabrik-railways-gpkg",
+  "hr-geofabrik-railways-gpkg",
+  "ro-geofabrik-railways-gpkg",
+  "ua-geofabrik-railways-gpkg",
+  "ch-geofabrik-railways-gpkg",
+  "de-geofabrik-stuttgart-regbez-railways-gpkg",
+  "de-geofabrik-freiburg-regbez-railways-gpkg",
+  "de-geofabrik-arnsberg-regbez-railways-gpkg",
+  "de-geofabrik-berlin-railways-gpkg",
+  "de-geofabrik-brandenburg-railways-gpkg",
+  "de-geofabrik-bremen-railways-gpkg",
+  "de-geofabrik-detmold-regbez-railways-gpkg",
+  "de-geofabrik-duesseldorf-regbez-railways-gpkg",
+  "de-geofabrik-hamburg-railways-gpkg",
+  "de-geofabrik-hessen-railways-gpkg",
+  "de-geofabrik-karlsruhe-regbez-railways-gpkg",
+  "de-geofabrik-koeln-regbez-railways-gpkg",
+  "de-geofabrik-mecklenburg-vorpommern-railways-gpkg",
+  "de-geofabrik-mittelfranken-railways-gpkg",
+  "de-geofabrik-muenster-regbez-railways-gpkg",
+  "de-geofabrik-niederbayern-railways-gpkg",
+  "de-geofabrik-niedersachsen-railways-gpkg",
+  "de-geofabrik-oberbayern-railways-gpkg",
+  "de-geofabrik-oberfranken-railways-gpkg",
+  "de-geofabrik-oberpfalz-railways-gpkg",
+  "de-geofabrik-rheinland-pfalz-railways-gpkg",
+  "de-geofabrik-saarland-railways-gpkg",
+  "de-geofabrik-sachsen-anhalt-railways-gpkg",
+  "de-geofabrik-sachsen-railways-gpkg",
+  "de-geofabrik-schleswig-holstein-railways-gpkg",
+  "de-geofabrik-schwaben-railways-gpkg",
+  "de-geofabrik-thueringen-railways-gpkg",
+  "de-geofabrik-tuebingen-regbez-railways-gpkg",
+  "de-geofabrik-unterfranken-railways-gpkg",
+  "be-geofabrik-railways-gpkg",
+  "lu-geofabrik-railways-gpkg",
+  "li-geofabrik-railways-gpkg",
+]
+fallback_rail_geometry_source_ids = [
+  "at-geofabrik-railways-gpkg",
+  "it-geofabrik-nord-ovest-railways-gpkg",
+  "it-geofabrik-centro-railways-gpkg",
+  "it-geofabrik-isole-railways-gpkg",
+  "it-geofabrik-nord-est-railways-gpkg",
+  "it-geofabrik-sud-railways-gpkg",
+  "pl-geofabrik-dolnoslaskie-railways-gpkg",
+  "pl-geofabrik-kujawsko-pomorskie-railways-gpkg",
+  "pl-geofabrik-lodzkie-railways-gpkg",
+  "pl-geofabrik-lubelskie-railways-gpkg",
+  "pl-geofabrik-lubuskie-railways-gpkg",
+  "pl-geofabrik-malopolskie-railways-gpkg",
+  "pl-geofabrik-mazowieckie-railways-gpkg",
+  "pl-geofabrik-opolskie-railways-gpkg",
+  "pl-geofabrik-podkarpackie-railways-gpkg",
+  "pl-geofabrik-podlaskie-railways-gpkg",
+  "pl-geofabrik-pomorskie-railways-gpkg",
+  "pl-geofabrik-slaskie-railways-gpkg",
+  "pl-geofabrik-swietokrzyskie-railways-gpkg",
+  "pl-geofabrik-warminsko-mazurskie-railways-gpkg",
+  "pl-geofabrik-wielkopolskie-railways-gpkg",
+  "pl-geofabrik-zachodniopomorskie-railways-gpkg",
+  "cz-geofabrik-jihocesky-railways-gpkg",
+  "cz-geofabrik-jihomoravsky-railways-gpkg",
+  "cz-geofabrik-karlovarsky-railways-gpkg",
+  "cz-geofabrik-kralovehradecky-railways-gpkg",
+  "cz-geofabrik-liberecky-railways-gpkg",
+  "cz-geofabrik-moravskoslezky-railways-gpkg",
+  "cz-geofabrik-olomoucky-railways-gpkg",
+  "cz-geofabrik-pardubicky-railways-gpkg",
+  "cz-geofabrik-plzensky-railways-gpkg",
+  "cz-geofabrik-praha-railways-gpkg",
+  "cz-geofabrik-stredocesky-railways-gpkg",
+  "cz-geofabrik-ustecky-railways-gpkg",
+  "cz-geofabrik-vysocina-railways-gpkg",
+  "cz-geofabrik-zlinsky-railways-gpkg",
+  "hu-geofabrik-railways-gpkg",
+  "si-geofabrik-railways-gpkg",
+  "sk-geofabrik-railways-gpkg",
+  "hr-geofabrik-railways-gpkg",
+  "ro-geofabrik-railways-gpkg",
+  "ua-geofabrik-railways-gpkg",
+  "ch-geofabrik-railways-gpkg",
+  "de-geofabrik-stuttgart-regbez-railways-gpkg",
+  "de-geofabrik-freiburg-regbez-railways-gpkg",
+  "de-geofabrik-arnsberg-regbez-railways-gpkg",
+  "de-geofabrik-berlin-railways-gpkg",
+  "de-geofabrik-brandenburg-railways-gpkg",
+  "de-geofabrik-bremen-railways-gpkg",
+  "de-geofabrik-detmold-regbez-railways-gpkg",
+  "de-geofabrik-duesseldorf-regbez-railways-gpkg",
+  "de-geofabrik-hamburg-railways-gpkg",
+  "de-geofabrik-hessen-railways-gpkg",
+  "de-geofabrik-karlsruhe-regbez-railways-gpkg",
+  "de-geofabrik-koeln-regbez-railways-gpkg",
+  "de-geofabrik-mecklenburg-vorpommern-railways-gpkg",
+  "de-geofabrik-mittelfranken-railways-gpkg",
+  "de-geofabrik-muenster-regbez-railways-gpkg",
+  "de-geofabrik-niederbayern-railways-gpkg",
+  "de-geofabrik-niedersachsen-railways-gpkg",
+  "de-geofabrik-oberbayern-railways-gpkg",
+  "de-geofabrik-oberfranken-railways-gpkg",
+  "de-geofabrik-oberpfalz-railways-gpkg",
+  "de-geofabrik-rheinland-pfalz-railways-gpkg",
+  "de-geofabrik-saarland-railways-gpkg",
+  "de-geofabrik-sachsen-anhalt-railways-gpkg",
+  "de-geofabrik-sachsen-railways-gpkg",
+  "de-geofabrik-schleswig-holstein-railways-gpkg",
+  "de-geofabrik-schwaben-railways-gpkg",
+  "de-geofabrik-thueringen-railways-gpkg",
+  "de-geofabrik-tuebingen-regbez-railways-gpkg",
+  "de-geofabrik-unterfranken-railways-gpkg",
+  "be-geofabrik-railways-gpkg",
+  "lu-geofabrik-railways-gpkg",
+  "li-geofabrik-railways-gpkg",
+]
 active = true
 canonical_export = true
 web_debug_export = false
+geometry_authority_registry_path = "geometry-authorities.toml"
 notes = "Austria national heavy-rail GTFS published by ÖBB as an official static ZIP. Validated on 2026-05-09 after adding support for nested GTFS archive roots."
 
 [[target]]
 id = "de-national"
 adapter = "gtfs_basic"
-source_ids = ["de-delfi-gtfs"]
+source_ids = [
+  "de-delfi-gtfs",
+  "de-geofabrik-sachsen-anhalt-railways-gpkg",
+  "de-geofabrik-thueringen-railways-gpkg",
+  "de-geofabrik-koeln-regbez-railways-gpkg",
+  "be-geofabrik-railways-gpkg",
+  "pl-geofabrik-dolnoslaskie-railways-gpkg",
+  "pl-geofabrik-kujawsko-pomorskie-railways-gpkg",
+  "pl-geofabrik-lodzkie-railways-gpkg",
+  "pl-geofabrik-lubelskie-railways-gpkg",
+  "pl-geofabrik-lubuskie-railways-gpkg",
+  "pl-geofabrik-malopolskie-railways-gpkg",
+  "pl-geofabrik-mazowieckie-railways-gpkg",
+  "pl-geofabrik-opolskie-railways-gpkg",
+  "pl-geofabrik-podkarpackie-railways-gpkg",
+  "pl-geofabrik-podlaskie-railways-gpkg",
+  "pl-geofabrik-pomorskie-railways-gpkg",
+  "pl-geofabrik-slaskie-railways-gpkg",
+  "pl-geofabrik-swietokrzyskie-railways-gpkg",
+  "pl-geofabrik-warminsko-mazurskie-railways-gpkg",
+  "pl-geofabrik-wielkopolskie-railways-gpkg",
+  "pl-geofabrik-zachodniopomorskie-railways-gpkg",
+  "cz-geofabrik-jihocesky-railways-gpkg",
+  "cz-geofabrik-jihomoravsky-railways-gpkg",
+  "cz-geofabrik-karlovarsky-railways-gpkg",
+  "cz-geofabrik-kralovehradecky-railways-gpkg",
+  "cz-geofabrik-liberecky-railways-gpkg",
+  "cz-geofabrik-moravskoslezky-railways-gpkg",
+  "cz-geofabrik-olomoucky-railways-gpkg",
+  "cz-geofabrik-pardubicky-railways-gpkg",
+  "cz-geofabrik-plzensky-railways-gpkg",
+  "cz-geofabrik-praha-railways-gpkg",
+  "cz-geofabrik-stredocesky-railways-gpkg",
+  "cz-geofabrik-ustecky-railways-gpkg",
+  "cz-geofabrik-vysocina-railways-gpkg",
+  "cz-geofabrik-zlinsky-railways-gpkg",
+  "at-geofabrik-railways-gpkg",
+  "ch-geofabrik-railways-gpkg",
+  "dk-geofabrik-railways-gpkg",
+  "lu-geofabrik-railways-gpkg",
+  "it-geofabrik-nord-est-railways-gpkg",
+  "fr-geofabrik-alsace-railways-gpkg",
+  "fr-geofabrik-lorraine-railways-gpkg",
+  "de-geofabrik-arnsberg-regbez-railways-gpkg",
+  "de-geofabrik-berlin-railways-gpkg",
+  "de-geofabrik-brandenburg-railways-gpkg",
+  "de-geofabrik-bremen-railways-gpkg",
+  "de-geofabrik-detmold-regbez-railways-gpkg",
+  "de-geofabrik-duesseldorf-regbez-railways-gpkg",
+  "de-geofabrik-freiburg-regbez-railways-gpkg",
+  "de-geofabrik-hamburg-railways-gpkg",
+  "de-geofabrik-hessen-railways-gpkg",
+  "de-geofabrik-karlsruhe-regbez-railways-gpkg",
+  "de-geofabrik-mecklenburg-vorpommern-railways-gpkg",
+  "de-geofabrik-mittelfranken-railways-gpkg",
+  "de-geofabrik-muenster-regbez-railways-gpkg",
+  "de-geofabrik-niederbayern-railways-gpkg",
+  "de-geofabrik-niedersachsen-railways-gpkg",
+  "de-geofabrik-oberbayern-railways-gpkg",
+  "de-geofabrik-oberfranken-railways-gpkg",
+  "de-geofabrik-oberpfalz-railways-gpkg",
+  "de-geofabrik-rheinland-pfalz-railways-gpkg",
+  "de-geofabrik-saarland-railways-gpkg",
+  "de-geofabrik-sachsen-railways-gpkg",
+  "de-geofabrik-schleswig-holstein-railways-gpkg",
+  "de-geofabrik-schwaben-railways-gpkg",
+  "de-geofabrik-stuttgart-regbez-railways-gpkg",
+  "de-geofabrik-tuebingen-regbez-railways-gpkg",
+  "de-geofabrik-unterfranken-railways-gpkg",
+]
+fallback_rail_geometry_source_ids = [
+  "de-geofabrik-sachsen-anhalt-railways-gpkg",
+  "de-geofabrik-thueringen-railways-gpkg",
+  "de-geofabrik-koeln-regbez-railways-gpkg",
+  "be-geofabrik-railways-gpkg",
+  "pl-geofabrik-dolnoslaskie-railways-gpkg",
+  "pl-geofabrik-kujawsko-pomorskie-railways-gpkg",
+  "pl-geofabrik-lodzkie-railways-gpkg",
+  "pl-geofabrik-lubelskie-railways-gpkg",
+  "pl-geofabrik-lubuskie-railways-gpkg",
+  "pl-geofabrik-malopolskie-railways-gpkg",
+  "pl-geofabrik-mazowieckie-railways-gpkg",
+  "pl-geofabrik-opolskie-railways-gpkg",
+  "pl-geofabrik-podkarpackie-railways-gpkg",
+  "pl-geofabrik-podlaskie-railways-gpkg",
+  "pl-geofabrik-pomorskie-railways-gpkg",
+  "pl-geofabrik-slaskie-railways-gpkg",
+  "pl-geofabrik-swietokrzyskie-railways-gpkg",
+  "pl-geofabrik-warminsko-mazurskie-railways-gpkg",
+  "pl-geofabrik-wielkopolskie-railways-gpkg",
+  "pl-geofabrik-zachodniopomorskie-railways-gpkg",
+  "cz-geofabrik-jihocesky-railways-gpkg",
+  "cz-geofabrik-jihomoravsky-railways-gpkg",
+  "cz-geofabrik-karlovarsky-railways-gpkg",
+  "cz-geofabrik-kralovehradecky-railways-gpkg",
+  "cz-geofabrik-liberecky-railways-gpkg",
+  "cz-geofabrik-moravskoslezky-railways-gpkg",
+  "cz-geofabrik-olomoucky-railways-gpkg",
+  "cz-geofabrik-pardubicky-railways-gpkg",
+  "cz-geofabrik-plzensky-railways-gpkg",
+  "cz-geofabrik-praha-railways-gpkg",
+  "cz-geofabrik-stredocesky-railways-gpkg",
+  "cz-geofabrik-ustecky-railways-gpkg",
+  "cz-geofabrik-vysocina-railways-gpkg",
+  "cz-geofabrik-zlinsky-railways-gpkg",
+  "at-geofabrik-railways-gpkg",
+  "ch-geofabrik-railways-gpkg",
+  "dk-geofabrik-railways-gpkg",
+  "lu-geofabrik-railways-gpkg",
+  "it-geofabrik-nord-est-railways-gpkg",
+  "fr-geofabrik-alsace-railways-gpkg",
+  "fr-geofabrik-lorraine-railways-gpkg",
+  "de-geofabrik-arnsberg-regbez-railways-gpkg",
+  "de-geofabrik-berlin-railways-gpkg",
+  "de-geofabrik-brandenburg-railways-gpkg",
+  "de-geofabrik-bremen-railways-gpkg",
+  "de-geofabrik-detmold-regbez-railways-gpkg",
+  "de-geofabrik-duesseldorf-regbez-railways-gpkg",
+  "de-geofabrik-freiburg-regbez-railways-gpkg",
+  "de-geofabrik-hamburg-railways-gpkg",
+  "de-geofabrik-hessen-railways-gpkg",
+  "de-geofabrik-karlsruhe-regbez-railways-gpkg",
+  "de-geofabrik-mecklenburg-vorpommern-railways-gpkg",
+  "de-geofabrik-mittelfranken-railways-gpkg",
+  "de-geofabrik-muenster-regbez-railways-gpkg",
+  "de-geofabrik-niederbayern-railways-gpkg",
+  "de-geofabrik-niedersachsen-railways-gpkg",
+  "de-geofabrik-oberbayern-railways-gpkg",
+  "de-geofabrik-oberfranken-railways-gpkg",
+  "de-geofabrik-oberpfalz-railways-gpkg",
+  "de-geofabrik-rheinland-pfalz-railways-gpkg",
+  "de-geofabrik-saarland-railways-gpkg",
+  "de-geofabrik-sachsen-railways-gpkg",
+  "de-geofabrik-schleswig-holstein-railways-gpkg",
+  "de-geofabrik-schwaben-railways-gpkg",
+  "de-geofabrik-stuttgart-regbez-railways-gpkg",
+  "de-geofabrik-tuebingen-regbez-railways-gpkg",
+  "de-geofabrik-unterfranken-railways-gpkg",
+]
 active = true
 canonical_export = true
 web_debug_export = false
+geometry_authority_registry_path = "geometry-authorities.toml"
 notes = "Official Germany-wide DELFI GTFS resolved from the archive directory listing and validated on 2026-05-09."
 
 [[target]]
 id = "be-national"
 adapter = "gtfs_basic"
-source_ids = ["be-sncb-gtfs", "be-geofabrik-railways-gpkg"]
+source_ids = [
+  "be-sncb-gtfs",
+  "be-geofabrik-railways-gpkg",
+  "sncf-fr-rfn-lines",
+  "fr-geofabrik-nord-pas-de-calais-railways-gpkg",
+  "lu-geofabrik-railways-gpkg",
+  "nl-geofabrik-noord-brabant-railways-gpkg",
+  "nl-geofabrik-limburg-railways-gpkg",
+  "de-geofabrik-koeln-regbez-railways-gpkg",
+  "de-geofabrik-arnsberg-regbez-railways-gpkg",
+  "de-geofabrik-berlin-railways-gpkg",
+  "de-geofabrik-brandenburg-railways-gpkg",
+  "de-geofabrik-bremen-railways-gpkg",
+  "de-geofabrik-detmold-regbez-railways-gpkg",
+  "de-geofabrik-duesseldorf-regbez-railways-gpkg",
+  "de-geofabrik-freiburg-regbez-railways-gpkg",
+  "de-geofabrik-hamburg-railways-gpkg",
+  "de-geofabrik-hessen-railways-gpkg",
+  "de-geofabrik-karlsruhe-regbez-railways-gpkg",
+  "de-geofabrik-mecklenburg-vorpommern-railways-gpkg",
+  "de-geofabrik-mittelfranken-railways-gpkg",
+  "de-geofabrik-muenster-regbez-railways-gpkg",
+  "de-geofabrik-niederbayern-railways-gpkg",
+  "de-geofabrik-niedersachsen-railways-gpkg",
+  "de-geofabrik-oberbayern-railways-gpkg",
+  "de-geofabrik-oberfranken-railways-gpkg",
+  "de-geofabrik-oberpfalz-railways-gpkg",
+  "de-geofabrik-rheinland-pfalz-railways-gpkg",
+  "de-geofabrik-saarland-railways-gpkg",
+  "de-geofabrik-sachsen-anhalt-railways-gpkg",
+  "de-geofabrik-sachsen-railways-gpkg",
+  "de-geofabrik-schleswig-holstein-railways-gpkg",
+  "de-geofabrik-schwaben-railways-gpkg",
+  "de-geofabrik-stuttgart-regbez-railways-gpkg",
+  "de-geofabrik-thueringen-railways-gpkg",
+  "de-geofabrik-tuebingen-regbez-railways-gpkg",
+  "de-geofabrik-unterfranken-railways-gpkg",
+  "at-geofabrik-railways-gpkg",
+  "nl-geofabrik-drenthe-railways-gpkg",
+  "nl-geofabrik-flevoland-railways-gpkg",
+  "nl-geofabrik-friesland-railways-gpkg",
+  "nl-geofabrik-gelderland-railways-gpkg",
+  "nl-geofabrik-groningen-railways-gpkg",
+  "nl-geofabrik-noord-holland-railways-gpkg",
+  "nl-geofabrik-overijssel-railways-gpkg",
+  "nl-geofabrik-utrecht-railways-gpkg",
+  "nl-geofabrik-zeeland-railways-gpkg",
+  "nl-geofabrik-zuid-holland-railways-gpkg",
+]
+fallback_rail_geometry_source_ids = [
+  "sncf-fr-rfn-lines",
+  "fr-geofabrik-nord-pas-de-calais-railways-gpkg",
+  "lu-geofabrik-railways-gpkg",
+  "nl-geofabrik-noord-brabant-railways-gpkg",
+  "nl-geofabrik-limburg-railways-gpkg",
+  "de-geofabrik-koeln-regbez-railways-gpkg",
+  "de-geofabrik-arnsberg-regbez-railways-gpkg",
+  "de-geofabrik-berlin-railways-gpkg",
+  "de-geofabrik-brandenburg-railways-gpkg",
+  "de-geofabrik-bremen-railways-gpkg",
+  "de-geofabrik-detmold-regbez-railways-gpkg",
+  "de-geofabrik-duesseldorf-regbez-railways-gpkg",
+  "de-geofabrik-freiburg-regbez-railways-gpkg",
+  "de-geofabrik-hamburg-railways-gpkg",
+  "de-geofabrik-hessen-railways-gpkg",
+  "de-geofabrik-karlsruhe-regbez-railways-gpkg",
+  "de-geofabrik-mecklenburg-vorpommern-railways-gpkg",
+  "de-geofabrik-mittelfranken-railways-gpkg",
+  "de-geofabrik-muenster-regbez-railways-gpkg",
+  "de-geofabrik-niederbayern-railways-gpkg",
+  "de-geofabrik-niedersachsen-railways-gpkg",
+  "de-geofabrik-oberbayern-railways-gpkg",
+  "de-geofabrik-oberfranken-railways-gpkg",
+  "de-geofabrik-oberpfalz-railways-gpkg",
+  "de-geofabrik-rheinland-pfalz-railways-gpkg",
+  "de-geofabrik-saarland-railways-gpkg",
+  "de-geofabrik-sachsen-anhalt-railways-gpkg",
+  "de-geofabrik-sachsen-railways-gpkg",
+  "de-geofabrik-schleswig-holstein-railways-gpkg",
+  "de-geofabrik-schwaben-railways-gpkg",
+  "de-geofabrik-stuttgart-regbez-railways-gpkg",
+  "de-geofabrik-thueringen-railways-gpkg",
+  "de-geofabrik-tuebingen-regbez-railways-gpkg",
+  "de-geofabrik-unterfranken-railways-gpkg",
+  "at-geofabrik-railways-gpkg",
+  "nl-geofabrik-drenthe-railways-gpkg",
+  "nl-geofabrik-flevoland-railways-gpkg",
+  "nl-geofabrik-friesland-railways-gpkg",
+  "nl-geofabrik-gelderland-railways-gpkg",
+  "nl-geofabrik-groningen-railways-gpkg",
+  "nl-geofabrik-noord-holland-railways-gpkg",
+  "nl-geofabrik-overijssel-railways-gpkg",
+  "nl-geofabrik-utrecht-railways-gpkg",
+  "nl-geofabrik-zeeland-railways-gpkg",
+  "nl-geofabrik-zuid-holland-railways-gpkg",
+]
 active = true
 canonical_export = true
 web_debug_export = false
@@ -135,6 +641,18 @@ source_ids = [
   "nl-geofabrik-utrecht-railways-gpkg",
   "nl-geofabrik-zeeland-railways-gpkg",
   "nl-geofabrik-zuid-holland-railways-gpkg",
+  "de-geofabrik-niedersachsen-railways-gpkg",
+  "be-geofabrik-railways-gpkg",
+  "de-geofabrik-koeln-regbez-railways-gpkg",
+  "de-geofabrik-duesseldorf-regbez-railways-gpkg",
+  "de-geofabrik-muenster-regbez-railways-gpkg",
+]
+fallback_rail_geometry_source_ids = [
+  "de-geofabrik-niedersachsen-railways-gpkg",
+  "be-geofabrik-railways-gpkg",
+  "de-geofabrik-koeln-regbez-railways-gpkg",
+  "de-geofabrik-duesseldorf-regbez-railways-gpkg",
+  "de-geofabrik-muenster-regbez-railways-gpkg",
 ]
 active = true
 canonical_export = true
@@ -145,7 +663,188 @@ notes = "Netherlands national aggregate GTFS with a composite provincial Geofabr
 [[target]]
 id = "ch-national"
 adapter = "gtfs_basic"
-source_ids = ["ch-gtfs", "ch-geofabrik-railways-gpkg"]
+source_ids = [
+  "ch-gtfs",
+  "ch-geofabrik-railways-pbf",
+  "ch-geofabrik-railways-gpkg",
+  "sncf-fr-rfn-lines",
+  "fr-geofabrik-alsace-railways-gpkg",
+  "fr-geofabrik-franche-comte-railways-gpkg",
+  "fr-geofabrik-bourgogne-railways-gpkg",
+  "fr-geofabrik-rhone-alpes-railways-gpkg",
+  "it-geofabrik-nord-ovest-railways-gpkg",
+  "de-geofabrik-freiburg-regbez-railways-gpkg",
+  "de-geofabrik-karlsruhe-regbez-railways-gpkg",
+  "at-geofabrik-railways-gpkg",
+  "fr-geofabrik-aquitaine-railways-gpkg",
+  "fr-geofabrik-auvergne-railways-gpkg",
+  "fr-geofabrik-basse-normandie-railways-gpkg",
+  "fr-geofabrik-bretagne-railways-gpkg",
+  "fr-geofabrik-centre-railways-gpkg",
+  "fr-geofabrik-champagne-ardenne-railways-gpkg",
+  "fr-geofabrik-haute-normandie-railways-gpkg",
+  "fr-geofabrik-ile-de-france-railways-gpkg",
+  "fr-geofabrik-languedoc-roussillon-railways-gpkg",
+  "fr-geofabrik-limousin-railways-gpkg",
+  "fr-geofabrik-lorraine-railways-gpkg",
+  "fr-geofabrik-midi-pyrenees-railways-gpkg",
+  "fr-geofabrik-nord-pas-de-calais-railways-gpkg",
+  "fr-geofabrik-pays-de-la-loire-railways-gpkg",
+  "fr-geofabrik-picardie-railways-gpkg",
+  "fr-geofabrik-poitou-charentes-railways-gpkg",
+  "fr-geofabrik-provence-alpes-cote-d-azur-railways-gpkg",
+  "it-geofabrik-centro-railways-gpkg",
+  "it-geofabrik-isole-railways-gpkg",
+  "it-geofabrik-nord-est-railways-gpkg",
+  "it-geofabrik-sud-railways-gpkg",
+  "de-geofabrik-arnsberg-regbez-railways-gpkg",
+  "de-geofabrik-berlin-railways-gpkg",
+  "de-geofabrik-brandenburg-railways-gpkg",
+  "de-geofabrik-bremen-railways-gpkg",
+  "de-geofabrik-detmold-regbez-railways-gpkg",
+  "de-geofabrik-duesseldorf-regbez-railways-gpkg",
+  "de-geofabrik-hamburg-railways-gpkg",
+  "de-geofabrik-hessen-railways-gpkg",
+  "de-geofabrik-koeln-regbez-railways-gpkg",
+  "de-geofabrik-mecklenburg-vorpommern-railways-gpkg",
+  "de-geofabrik-mittelfranken-railways-gpkg",
+  "de-geofabrik-muenster-regbez-railways-gpkg",
+  "de-geofabrik-niederbayern-railways-gpkg",
+  "de-geofabrik-niedersachsen-railways-gpkg",
+  "de-geofabrik-oberbayern-railways-gpkg",
+  "de-geofabrik-oberfranken-railways-gpkg",
+  "de-geofabrik-oberpfalz-railways-gpkg",
+  "de-geofabrik-rheinland-pfalz-railways-gpkg",
+  "de-geofabrik-saarland-railways-gpkg",
+  "de-geofabrik-sachsen-anhalt-railways-gpkg",
+  "de-geofabrik-sachsen-railways-gpkg",
+  "de-geofabrik-schleswig-holstein-railways-gpkg",
+  "de-geofabrik-schwaben-railways-gpkg",
+  "de-geofabrik-stuttgart-regbez-railways-gpkg",
+  "de-geofabrik-thueringen-railways-gpkg",
+  "de-geofabrik-tuebingen-regbez-railways-gpkg",
+  "de-geofabrik-unterfranken-railways-gpkg",
+  "li-geofabrik-railways-gpkg",
+  "lu-geofabrik-railways-gpkg",
+  "be-geofabrik-railways-gpkg",
+  "es-geofabrik-cataluna-railways-gpkg",
+  "nl-geofabrik-drenthe-railways-gpkg",
+  "nl-geofabrik-flevoland-railways-gpkg",
+  "nl-geofabrik-friesland-railways-gpkg",
+  "nl-geofabrik-gelderland-railways-gpkg",
+  "nl-geofabrik-groningen-railways-gpkg",
+  "nl-geofabrik-limburg-railways-gpkg",
+  "nl-geofabrik-noord-brabant-railways-gpkg",
+  "nl-geofabrik-noord-holland-railways-gpkg",
+  "nl-geofabrik-overijssel-railways-gpkg",
+  "nl-geofabrik-utrecht-railways-gpkg",
+  "nl-geofabrik-zeeland-railways-gpkg",
+  "nl-geofabrik-zuid-holland-railways-gpkg",
+  "cz-geofabrik-jihocesky-railways-gpkg",
+  "cz-geofabrik-jihomoravsky-railways-gpkg",
+  "cz-geofabrik-karlovarsky-railways-gpkg",
+  "cz-geofabrik-kralovehradecky-railways-gpkg",
+  "cz-geofabrik-liberecky-railways-gpkg",
+  "cz-geofabrik-moravskoslezky-railways-gpkg",
+  "cz-geofabrik-olomoucky-railways-gpkg",
+  "cz-geofabrik-pardubicky-railways-gpkg",
+  "cz-geofabrik-plzensky-railways-gpkg",
+  "cz-geofabrik-praha-railways-gpkg",
+  "cz-geofabrik-stredocesky-railways-gpkg",
+  "cz-geofabrik-ustecky-railways-gpkg",
+  "cz-geofabrik-vysocina-railways-gpkg",
+  "cz-geofabrik-zlinsky-railways-gpkg",
+]
+out_of_service_rail_geometry_source_ids = ["ch-geofabrik-railways-pbf"]
+fallback_rail_geometry_source_ids = [
+  "sncf-fr-rfn-lines",
+  "fr-geofabrik-alsace-railways-gpkg",
+  "fr-geofabrik-franche-comte-railways-gpkg",
+  "fr-geofabrik-bourgogne-railways-gpkg",
+  "fr-geofabrik-rhone-alpes-railways-gpkg",
+  "it-geofabrik-nord-ovest-railways-gpkg",
+  "de-geofabrik-freiburg-regbez-railways-gpkg",
+  "de-geofabrik-karlsruhe-regbez-railways-gpkg",
+  "at-geofabrik-railways-gpkg",
+  "fr-geofabrik-aquitaine-railways-gpkg",
+  "fr-geofabrik-auvergne-railways-gpkg",
+  "fr-geofabrik-basse-normandie-railways-gpkg",
+  "fr-geofabrik-bretagne-railways-gpkg",
+  "fr-geofabrik-centre-railways-gpkg",
+  "fr-geofabrik-champagne-ardenne-railways-gpkg",
+  "fr-geofabrik-haute-normandie-railways-gpkg",
+  "fr-geofabrik-ile-de-france-railways-gpkg",
+  "fr-geofabrik-languedoc-roussillon-railways-gpkg",
+  "fr-geofabrik-limousin-railways-gpkg",
+  "fr-geofabrik-lorraine-railways-gpkg",
+  "fr-geofabrik-midi-pyrenees-railways-gpkg",
+  "fr-geofabrik-nord-pas-de-calais-railways-gpkg",
+  "fr-geofabrik-pays-de-la-loire-railways-gpkg",
+  "fr-geofabrik-picardie-railways-gpkg",
+  "fr-geofabrik-poitou-charentes-railways-gpkg",
+  "fr-geofabrik-provence-alpes-cote-d-azur-railways-gpkg",
+  "it-geofabrik-centro-railways-gpkg",
+  "it-geofabrik-isole-railways-gpkg",
+  "it-geofabrik-nord-est-railways-gpkg",
+  "it-geofabrik-sud-railways-gpkg",
+  "de-geofabrik-arnsberg-regbez-railways-gpkg",
+  "de-geofabrik-berlin-railways-gpkg",
+  "de-geofabrik-brandenburg-railways-gpkg",
+  "de-geofabrik-bremen-railways-gpkg",
+  "de-geofabrik-detmold-regbez-railways-gpkg",
+  "de-geofabrik-duesseldorf-regbez-railways-gpkg",
+  "de-geofabrik-hamburg-railways-gpkg",
+  "de-geofabrik-hessen-railways-gpkg",
+  "de-geofabrik-koeln-regbez-railways-gpkg",
+  "de-geofabrik-mecklenburg-vorpommern-railways-gpkg",
+  "de-geofabrik-mittelfranken-railways-gpkg",
+  "de-geofabrik-muenster-regbez-railways-gpkg",
+  "de-geofabrik-niederbayern-railways-gpkg",
+  "de-geofabrik-niedersachsen-railways-gpkg",
+  "de-geofabrik-oberbayern-railways-gpkg",
+  "de-geofabrik-oberfranken-railways-gpkg",
+  "de-geofabrik-oberpfalz-railways-gpkg",
+  "de-geofabrik-rheinland-pfalz-railways-gpkg",
+  "de-geofabrik-saarland-railways-gpkg",
+  "de-geofabrik-sachsen-anhalt-railways-gpkg",
+  "de-geofabrik-sachsen-railways-gpkg",
+  "de-geofabrik-schleswig-holstein-railways-gpkg",
+  "de-geofabrik-schwaben-railways-gpkg",
+  "de-geofabrik-stuttgart-regbez-railways-gpkg",
+  "de-geofabrik-thueringen-railways-gpkg",
+  "de-geofabrik-tuebingen-regbez-railways-gpkg",
+  "de-geofabrik-unterfranken-railways-gpkg",
+  "li-geofabrik-railways-gpkg",
+  "lu-geofabrik-railways-gpkg",
+  "be-geofabrik-railways-gpkg",
+  "es-geofabrik-cataluna-railways-gpkg",
+  "nl-geofabrik-drenthe-railways-gpkg",
+  "nl-geofabrik-flevoland-railways-gpkg",
+  "nl-geofabrik-friesland-railways-gpkg",
+  "nl-geofabrik-gelderland-railways-gpkg",
+  "nl-geofabrik-groningen-railways-gpkg",
+  "nl-geofabrik-limburg-railways-gpkg",
+  "nl-geofabrik-noord-brabant-railways-gpkg",
+  "nl-geofabrik-noord-holland-railways-gpkg",
+  "nl-geofabrik-overijssel-railways-gpkg",
+  "nl-geofabrik-utrecht-railways-gpkg",
+  "nl-geofabrik-zeeland-railways-gpkg",
+  "nl-geofabrik-zuid-holland-railways-gpkg",
+  "cz-geofabrik-jihocesky-railways-gpkg",
+  "cz-geofabrik-jihomoravsky-railways-gpkg",
+  "cz-geofabrik-karlovarsky-railways-gpkg",
+  "cz-geofabrik-kralovehradecky-railways-gpkg",
+  "cz-geofabrik-liberecky-railways-gpkg",
+  "cz-geofabrik-moravskoslezky-railways-gpkg",
+  "cz-geofabrik-olomoucky-railways-gpkg",
+  "cz-geofabrik-pardubicky-railways-gpkg",
+  "cz-geofabrik-plzensky-railways-gpkg",
+  "cz-geofabrik-praha-railways-gpkg",
+  "cz-geofabrik-stredocesky-railways-gpkg",
+  "cz-geofabrik-ustecky-railways-gpkg",
+  "cz-geofabrik-vysocina-railways-gpkg",
+  "cz-geofabrik-zlinsky-railways-gpkg",
+]
 active = true
 canonical_export = true
 web_debug_export = false
@@ -155,10 +854,82 @@ notes = "Switzerland GTFS resolved from the public opentransportdata dataset pag
 [[target]]
 id = "no-national"
 adapter = "gtfs_basic"
-source_ids = ["no-entur-netex"]
+source_ids = [
+  "no-entur-netex",
+  "no-geofabrik-nord-norge-railways-gpkg",
+  "no-geofabrik-ostlandet-railways-gpkg",
+  "no-geofabrik-sorlandet-railways-gpkg",
+  "no-geofabrik-trondelag-railways-gpkg",
+  "no-geofabrik-vestlandet-railways-gpkg",
+  "se-geofabrik-railways-gpkg",
+  "dk-geofabrik-railways-gpkg",
+  "de-geofabrik-schleswig-holstein-railways-gpkg",
+  "de-geofabrik-hamburg-railways-gpkg",
+  "at-geofabrik-railways-gpkg",
+  "de-geofabrik-arnsberg-regbez-railways-gpkg",
+  "de-geofabrik-berlin-railways-gpkg",
+  "de-geofabrik-brandenburg-railways-gpkg",
+  "de-geofabrik-bremen-railways-gpkg",
+  "de-geofabrik-detmold-regbez-railways-gpkg",
+  "de-geofabrik-duesseldorf-regbez-railways-gpkg",
+  "de-geofabrik-freiburg-regbez-railways-gpkg",
+  "de-geofabrik-hessen-railways-gpkg",
+  "de-geofabrik-karlsruhe-regbez-railways-gpkg",
+  "de-geofabrik-koeln-regbez-railways-gpkg",
+  "de-geofabrik-mecklenburg-vorpommern-railways-gpkg",
+  "de-geofabrik-mittelfranken-railways-gpkg",
+  "de-geofabrik-muenster-regbez-railways-gpkg",
+  "de-geofabrik-niederbayern-railways-gpkg",
+  "de-geofabrik-niedersachsen-railways-gpkg",
+  "de-geofabrik-oberbayern-railways-gpkg",
+  "de-geofabrik-oberfranken-railways-gpkg",
+  "de-geofabrik-oberpfalz-railways-gpkg",
+  "de-geofabrik-rheinland-pfalz-railways-gpkg",
+  "de-geofabrik-saarland-railways-gpkg",
+  "de-geofabrik-sachsen-anhalt-railways-gpkg",
+  "de-geofabrik-sachsen-railways-gpkg",
+  "de-geofabrik-schwaben-railways-gpkg",
+  "de-geofabrik-stuttgart-regbez-railways-gpkg",
+  "de-geofabrik-thueringen-railways-gpkg",
+  "de-geofabrik-tuebingen-regbez-railways-gpkg",
+  "de-geofabrik-unterfranken-railways-gpkg",
+]
+fallback_rail_geometry_source_ids = [
+  "de-geofabrik-schleswig-holstein-railways-gpkg",
+  "de-geofabrik-hamburg-railways-gpkg",
+  "at-geofabrik-railways-gpkg",
+  "de-geofabrik-arnsberg-regbez-railways-gpkg",
+  "de-geofabrik-berlin-railways-gpkg",
+  "de-geofabrik-brandenburg-railways-gpkg",
+  "de-geofabrik-bremen-railways-gpkg",
+  "de-geofabrik-detmold-regbez-railways-gpkg",
+  "de-geofabrik-duesseldorf-regbez-railways-gpkg",
+  "de-geofabrik-freiburg-regbez-railways-gpkg",
+  "de-geofabrik-hessen-railways-gpkg",
+  "de-geofabrik-karlsruhe-regbez-railways-gpkg",
+  "de-geofabrik-koeln-regbez-railways-gpkg",
+  "de-geofabrik-mecklenburg-vorpommern-railways-gpkg",
+  "de-geofabrik-mittelfranken-railways-gpkg",
+  "de-geofabrik-muenster-regbez-railways-gpkg",
+  "de-geofabrik-niederbayern-railways-gpkg",
+  "de-geofabrik-niedersachsen-railways-gpkg",
+  "de-geofabrik-oberbayern-railways-gpkg",
+  "de-geofabrik-oberfranken-railways-gpkg",
+  "de-geofabrik-oberpfalz-railways-gpkg",
+  "de-geofabrik-rheinland-pfalz-railways-gpkg",
+  "de-geofabrik-saarland-railways-gpkg",
+  "de-geofabrik-sachsen-anhalt-railways-gpkg",
+  "de-geofabrik-sachsen-railways-gpkg",
+  "de-geofabrik-schwaben-railways-gpkg",
+  "de-geofabrik-stuttgart-regbez-railways-gpkg",
+  "de-geofabrik-thueringen-railways-gpkg",
+  "de-geofabrik-tuebingen-regbez-railways-gpkg",
+  "de-geofabrik-unterfranken-railways-gpkg",
+]
 active = true
 canonical_export = true
 web_debug_export = false
+geometry_authority_registry_path = "geometry-authorities.toml"
 notes = "Norway national timetable from Entur's aggregated NeTEx (Nordic profile), converted to GTFS in the cache by aetrain-netex. Validated 2026-12-05. Listed in europe-validated."
 
 [[target]]
@@ -177,6 +948,18 @@ source_ids = [
   "es-geofabrik-madrid-railways-gpkg",
   "es-geofabrik-pais-vasco-railways-gpkg",
   "es-geofabrik-valencia-railways-gpkg",
+  "es-geofabrik-extremadura-railways-gpkg",
+  "es-geofabrik-la-rioja-railways-gpkg",
+  "es-geofabrik-murcia-railways-gpkg",
+  "es-geofabrik-navarra-railways-gpkg",
+  "pt-geofabrik-railways-gpkg",
+  "sncf-fr-rfn-lines",
+  "fr-geofabrik-languedoc-roussillon-railways-gpkg",
+]
+fallback_rail_geometry_source_ids = [
+  "pt-geofabrik-railways-gpkg",
+  "sncf-fr-rfn-lines",
+  "fr-geofabrik-languedoc-roussillon-railways-gpkg",
 ]
 active = true
 canonical_export = true
@@ -200,6 +983,10 @@ source_ids = [
   "es-geofabrik-madrid-railways-gpkg",
   "es-geofabrik-pais-vasco-railways-gpkg",
   "es-geofabrik-valencia-railways-gpkg",
+  "es-geofabrik-extremadura-railways-gpkg",
+  "es-geofabrik-la-rioja-railways-gpkg",
+  "es-geofabrik-murcia-railways-gpkg",
+  "es-geofabrik-navarra-railways-gpkg",
 ]
 active = true
 canonical_export = true
@@ -210,10 +997,24 @@ notes = "Spain official Renfe GTFS for Cercanías and Rodalies services. Validat
 [[target]]
 id = "se-national"
 adapter = "gtfs_basic"
-source_ids = ["se-trafiklab-gtfs"]
+source_ids = [
+  "se-trafiklab-gtfs",
+  "se-geofabrik-railways-gpkg",
+  "no-geofabrik-nord-norge-railways-gpkg",
+  "no-geofabrik-ostlandet-railways-gpkg",
+  "no-geofabrik-trondelag-railways-gpkg",
+  "dk-geofabrik-railways-gpkg",
+]
+fallback_rail_geometry_source_ids = [
+  "no-geofabrik-nord-norge-railways-gpkg",
+  "no-geofabrik-ostlandet-railways-gpkg",
+  "no-geofabrik-trondelag-railways-gpkg",
+  "dk-geofabrik-railways-gpkg",
+]
 active = true
 canonical_export = true
 web_debug_export = false
+geometry_authority_registry_path = "geometry-authorities.toml"
 notes = "Sweden national GTFS (GTFS Sweden 3, Trafiklab/Samtrafiken, CC0). Requires a free Trafiklab key in TRAFIKLAB_API_KEY; skipped (with a warning) while the key is absent. Bronze keys allow only 50 static downloads per month."
 
 [[target]]
@@ -323,12 +1124,13 @@ id = "at-oebb-gtfs"
 kind = "gtfs"
 country_code = "AT"
 adapter = "gtfs_basic"
-url = "https://static.web.oebb.at/open-data/soll-fahrplan-gtfs/GTFS_Fahrplan_2026.zip"
+url = "https://data.oebb.at/de/datensaetze~soll-fahrplan-gtfs~"
 file_name = "at-oebb-gtfs.zip"
 active = true
 role = "schedule"
+resolver = { kind = "html_latest_match", page_url = "https://data.oebb.at/de/datensaetze~soll-fahrplan-gtfs~", href_pattern = '^https://static\.web\.oebb\.at/open-data/soll-fahrplan-gtfs/GTFS_Fahrplan_(?P<year>\d{4})\.zip$', timetable_year = true }
 include_service_classes = ["intercity", "regional"]
-notes = "Official ÖBB GTFS static export for the 2025/2026 timetable period. The archive is rooted under a top-level folder and is now handled generically."
+notes = "Official ÖBB GTFS static export (one archive per timetable year, GTFS_Fahrplan_<year>.zip), resolved from the data.oebb.at dataset page so the next timetable year is picked up as soon as ÖBB lists it (timetable_year: from three weeks before the December change). ÖBB has historically published the new year only days before the change (2026: 2025-12-12), so the feed can end inside the 14-day horizon gate for a few days each December. The archive is rooted under a top-level folder and is handled generically."
 
 [[source]]
 id = "de-delfi-gtfs"
@@ -373,13 +1175,13 @@ id = "ch-gtfs"
 kind = "gtfs"
 country_code = "CH"
 adapter = "gtfs_basic"
-url = "https://data.opentransportdata.swiss/dataset/timetable-2026-gtfs2020"
+url = "https://data.opentransportdata.swiss/dataset/?q=gtfs2020"
 file_name = "ch-gtfs.zip"
 active = true
 role = "schedule"
-resolver = { kind = "html_latest_match", page_url = "https://data.opentransportdata.swiss/dataset/timetable-2026-gtfs2020", href_pattern = '^https://data\.opentransportdata\.swiss/dataset/[0-9a-f-]+/resource/[0-9a-f-]+/download/gtfs_fp2026_\d{8}\.zip$' }
+resolver = { kind = "directory_listing_cascade", index_url = "https://data.opentransportdata.swiss/dataset/?q=gtfs2020", steps = [{ href_pattern = '^/dataset/timetable-(?P<year>\d{4})-gtfs2020$', timetable_year = true }, { href_pattern = '^https://data\.opentransportdata\.swiss/dataset/[0-9a-f-]+/resource/[0-9a-f-]+/download/gtfs_fp\d{4}_\d{8}\.zip$' }] }
 include_service_classes = ["intercity", "regional", "ferry"]
-notes = "Official Swiss GTFS static feed resolved from the public dataset page. The public dataset redirects to a short-lived signed download URL."
+notes = "Official Swiss GTFS static feed. One dataset per timetable year (timetable-<year>-gtfs2020); the resolver lists them from the catalogue search, takes the year in effect three weeks ahead (the next year is published months early, so later years are skipped until then), then the newest gtfs_fp<year>_<date>.zip on that dataset page. The public dataset redirects to a short-lived signed download URL."
 
 [[source]]
 id = "ch-geofabrik-railways-gpkg"
@@ -391,6 +1193,17 @@ url = "https://download.geofabrik.de/europe/switzerland/switzerland-latest-free.
 file_name = "ch-geofabrik-railways.gpkg.zip"
 active = true
 notes = "Swiss domestic rail-geometry authority source using Geofabrik's country GeoPackage. Activated on 2026-05-15 for the first generic non-French authority onboarding pass."
+
+[[source]]
+id = "ch-geofabrik-railways-pbf"
+kind = "supplementary"
+country_code = "CH"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/switzerland/switzerland-latest.osm.pbf"
+file_name = "ch-geofabrik-railways.osm.pbf"
+active = true
+notes = "OpenStreetMap (ODbL) Switzerland extract from Geofabrik, read only for railway track that is in place but out of service (railway=construction/disused). Added 2026-12-06: the Sonceboz-Moutier line (SBB 226) is tagged railway=construction while the 2027 timetable runs R42 trains over it; the free GeoPackage drops such track."
 
 [[source]]
 id = "be-geofabrik-railways-gpkg"
@@ -657,6 +1470,1172 @@ active = true
 notes = "Spain regional rail-geometry authority source for Valencia."
 
 [[source]]
+id = "no-geofabrik-nord-norge-railways-gpkg"
+kind = "supplementary"
+country_code = "NO"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/norway/nord-norge/nord-norge-latest-free.gpkg.zip"
+file_name = "no-geofabrik-nord-norge-railways.gpkg.zip"
+active = true
+notes = "Norway regional (Nord-Norge) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~970 MB zip (HEAD 2026-12-05). Rail-geometry authority/fallback source only; carries no timetable data."
+
+[[source]]
+id = "no-geofabrik-ostlandet-railways-gpkg"
+kind = "supplementary"
+country_code = "NO"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/norway/ostlandet/ostlandet-latest-free.gpkg.zip"
+file_name = "no-geofabrik-ostlandet-railways.gpkg.zip"
+active = true
+notes = "Norway regional (Ostlandet) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~1145 MB zip (HEAD 2026-12-05). Rail-geometry authority/fallback source only; carries no timetable data."
+
+[[source]]
+id = "no-geofabrik-sorlandet-railways-gpkg"
+kind = "supplementary"
+country_code = "NO"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/norway/sorlandet/sorlandet-latest-free.gpkg.zip"
+file_name = "no-geofabrik-sorlandet-railways.gpkg.zip"
+active = true
+notes = "Norway regional (Sorlandet) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~199 MB zip (HEAD 2026-12-05). Rail-geometry authority/fallback source only; carries no timetable data."
+
+[[source]]
+id = "no-geofabrik-trondelag-railways-gpkg"
+kind = "supplementary"
+country_code = "NO"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/norway/trondelag/trondelag-latest-free.gpkg.zip"
+file_name = "no-geofabrik-trondelag-railways.gpkg.zip"
+active = true
+notes = "Norway regional (Trondelag) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~471 MB zip (HEAD 2026-12-05). Rail-geometry authority/fallback source only; carries no timetable data."
+
+[[source]]
+id = "no-geofabrik-vestlandet-railways-gpkg"
+kind = "supplementary"
+country_code = "NO"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/norway/vestlandet/vestlandet-latest-free.gpkg.zip"
+file_name = "no-geofabrik-vestlandet-railways.gpkg.zip"
+active = true
+notes = "Norway regional (Vestlandet) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~604 MB zip (HEAD 2026-12-05). Rail-geometry authority/fallback source only; carries no timetable data."
+
+[[source]]
+id = "se-geofabrik-railways-gpkg"
+kind = "supplementary"
+country_code = "SE"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/sweden/sweden-latest-free.gpkg.zip"
+file_name = "se-geofabrik-railways.gpkg.zip"
+active = true
+notes = "Sweden country OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~2205 MB zip (HEAD 2026-12-05). Rail-geometry authority/fallback source only; carries no timetable data."
+
+[[source]]
+id = "dk-geofabrik-railways-gpkg"
+kind = "supplementary"
+country_code = "DK"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/denmark/denmark-latest-free.gpkg.zip"
+file_name = "dk-geofabrik-railways.gpkg.zip"
+active = true
+notes = "Denmark country OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~843 MB zip (HEAD 2026-12-05). Rail-geometry authority/fallback source only; carries no timetable data."
+
+[[source]]
+id = "at-geofabrik-railways-gpkg"
+kind = "supplementary"
+country_code = "AT"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/austria/austria-latest-free.gpkg.zip"
+file_name = "at-geofabrik-railways.gpkg.zip"
+active = true
+notes = "Austria country OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~1514 MB zip (HEAD 2026-12-05). Rail-geometry authority/fallback source only; carries no timetable data."
+
+[[source]]
+id = "lu-geofabrik-railways-gpkg"
+kind = "supplementary"
+country_code = "LU"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/luxembourg/luxembourg-latest-free.gpkg.zip"
+file_name = "lu-geofabrik-railways.gpkg.zip"
+active = true
+notes = "Luxembourg country OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~88 MB zip (HEAD 2026-12-05). Rail-geometry authority/fallback source only; carries no timetable data."
+
+[[source]]
+id = "pt-geofabrik-railways-gpkg"
+kind = "supplementary"
+country_code = "PT"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/portugal/portugal-latest-free.gpkg.zip"
+file_name = "pt-geofabrik-railways.gpkg.zip"
+active = true
+notes = "Portugal country OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~885 MB zip (HEAD 2026-12-05). Rail-geometry authority/fallback source only; carries no timetable data."
+
+[[source]]
+id = "es-geofabrik-extremadura-railways-gpkg"
+kind = "supplementary"
+country_code = "ES"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/spain/extremadura/extremadura-latest-free.gpkg.zip"
+file_name = "es-geofabrik-extremadura-railways.gpkg.zip"
+active = true
+notes = "Spain regional (Extremadura) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~83 MB zip (HEAD 2026-12-05). Rail-geometry authority/fallback source only; carries no timetable data."
+
+[[source]]
+id = "es-geofabrik-la-rioja-railways-gpkg"
+kind = "supplementary"
+country_code = "ES"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/spain/la-rioja/la-rioja-latest-free.gpkg.zip"
+file_name = "es-geofabrik-la-rioja-railways.gpkg.zip"
+active = true
+notes = "Spain regional (La Rioja) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~30 MB zip (HEAD 2026-12-05). Rail-geometry authority/fallback source only; carries no timetable data."
+
+[[source]]
+id = "es-geofabrik-murcia-railways-gpkg"
+kind = "supplementary"
+country_code = "ES"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/spain/murcia/murcia-latest-free.gpkg.zip"
+file_name = "es-geofabrik-murcia-railways.gpkg.zip"
+active = true
+notes = "Spain regional (Murcia) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~82 MB zip (HEAD 2026-12-05). Rail-geometry authority/fallback source only; carries no timetable data."
+
+[[source]]
+id = "es-geofabrik-navarra-railways-gpkg"
+kind = "supplementary"
+country_code = "ES"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/spain/navarra/navarra-latest-free.gpkg.zip"
+file_name = "es-geofabrik-navarra-railways.gpkg.zip"
+active = true
+notes = "Spain regional (Navarra) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~78 MB zip (HEAD 2026-12-05). Rail-geometry authority/fallback source only; carries no timetable data."
+
+[[source]]
+id = "de-geofabrik-freiburg-regbez-railways-gpkg"
+kind = "supplementary"
+country_code = "DE"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/germany/baden-wuerttemberg/freiburg-regbez/freiburg-regbez-latest-free.gpkg.zip"
+file_name = "de-geofabrik-freiburg-regbez-railways.gpkg.zip"
+active = true
+notes = "Germany regional (Regierungsbezirk Freiburg) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~281 MB zip (HEAD 2026-12-05). Rail-geometry authority/fallback source only; carries no timetable data."
+
+[[source]]
+id = "de-geofabrik-hamburg-railways-gpkg"
+kind = "supplementary"
+country_code = "DE"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/germany/hamburg/hamburg-latest-free.gpkg.zip"
+file_name = "de-geofabrik-hamburg-railways.gpkg.zip"
+active = true
+notes = "Germany regional (Hamburg) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~76 MB zip (HEAD 2026-12-05). Rail-geometry authority/fallback source only; carries no timetable data."
+
+[[source]]
+id = "de-geofabrik-karlsruhe-regbez-railways-gpkg"
+kind = "supplementary"
+country_code = "DE"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/germany/baden-wuerttemberg/karlsruhe-regbez/karlsruhe-regbez-latest-free.gpkg.zip"
+file_name = "de-geofabrik-karlsruhe-regbez-railways.gpkg.zip"
+active = true
+notes = "Germany regional (Regierungsbezirk Karlsruhe) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~242 MB zip (HEAD 2026-12-05). Rail-geometry authority/fallback source only; carries no timetable data."
+
+[[source]]
+id = "de-geofabrik-koeln-regbez-railways-gpkg"
+kind = "supplementary"
+country_code = "DE"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/germany/nordrhein-westfalen/koeln-regbez/koeln-regbez-latest-free.gpkg.zip"
+file_name = "de-geofabrik-koeln-regbez-railways.gpkg.zip"
+active = true
+notes = "Germany regional (Regierungsbezirk Koeln) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~398 MB zip (HEAD 2026-12-05). Rail-geometry authority/fallback source only; carries no timetable data."
+
+[[source]]
+id = "de-geofabrik-niedersachsen-railways-gpkg"
+kind = "supplementary"
+country_code = "DE"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/germany/niedersachsen/niedersachsen-latest-free.gpkg.zip"
+file_name = "de-geofabrik-niedersachsen-railways.gpkg.zip"
+active = true
+notes = "Germany regional (Niedersachsen) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~878 MB zip (HEAD 2026-12-05). Rail-geometry authority/fallback source only; carries no timetable data."
+
+[[source]]
+id = "de-geofabrik-rheinland-pfalz-railways-gpkg"
+kind = "supplementary"
+country_code = "DE"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/germany/rheinland-pfalz/rheinland-pfalz-latest-free.gpkg.zip"
+file_name = "de-geofabrik-rheinland-pfalz-railways.gpkg.zip"
+active = true
+notes = "Germany regional (Rheinland-Pfalz) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~499 MB zip (HEAD 2026-12-05). Rail-geometry authority/fallback source only; carries no timetable data."
+
+[[source]]
+id = "de-geofabrik-saarland-railways-gpkg"
+kind = "supplementary"
+country_code = "DE"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/germany/saarland/saarland-latest-free.gpkg.zip"
+file_name = "de-geofabrik-saarland-railways.gpkg.zip"
+active = true
+notes = "Germany regional (Saarland) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~92 MB zip (HEAD 2026-12-05). Rail-geometry authority/fallback source only; carries no timetable data."
+
+[[source]]
+id = "de-geofabrik-sachsen-anhalt-railways-gpkg"
+kind = "supplementary"
+country_code = "DE"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/germany/sachsen-anhalt/sachsen-anhalt-latest-free.gpkg.zip"
+file_name = "de-geofabrik-sachsen-anhalt-railways.gpkg.zip"
+active = true
+notes = "Germany regional (Sachsen-Anhalt) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~312 MB zip (HEAD 2026-12-05). Rail-geometry authority/fallback source only; carries no timetable data."
+
+[[source]]
+id = "de-geofabrik-schleswig-holstein-railways-gpkg"
+kind = "supplementary"
+country_code = "DE"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/germany/schleswig-holstein/schleswig-holstein-latest-free.gpkg.zip"
+file_name = "de-geofabrik-schleswig-holstein-railways.gpkg.zip"
+active = true
+notes = "Germany regional (Schleswig-Holstein) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~274 MB zip (HEAD 2026-12-05). Rail-geometry authority/fallback source only; carries no timetable data."
+
+[[source]]
+id = "de-geofabrik-stuttgart-regbez-railways-gpkg"
+kind = "supplementary"
+country_code = "DE"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/germany/baden-wuerttemberg/stuttgart-regbez/stuttgart-regbez-latest-free.gpkg.zip"
+file_name = "de-geofabrik-stuttgart-regbez-railways.gpkg.zip"
+active = true
+notes = "Germany regional (Regierungsbezirk Stuttgart) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~362 MB zip (HEAD 2026-12-05). Rail-geometry authority/fallback source only; carries no timetable data."
+
+[[source]]
+id = "de-geofabrik-thueringen-railways-gpkg"
+kind = "supplementary"
+country_code = "DE"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/germany/thueringen/thueringen-latest-free.gpkg.zip"
+file_name = "de-geofabrik-thueringen-railways.gpkg.zip"
+active = true
+notes = "Germany regional (Thueringen) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~285 MB zip (HEAD 2026-12-05). Rail-geometry authority/fallback source only; carries no timetable data."
+
+[[source]]
+id = "it-geofabrik-nord-ovest-railways-gpkg"
+kind = "supplementary"
+country_code = "IT"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/italy/nord-ovest/nord-ovest-latest-free.gpkg.zip"
+file_name = "it-geofabrik-nord-ovest-railways.gpkg.zip"
+active = true
+notes = "Italy regional (Nord-Ovest) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~1145 MB zip (HEAD 2026-12-05). Rail-geometry authority/fallback source only; carries no timetable data."
+
+[[source]]
+id = "fr-geofabrik-alsace-railways-gpkg"
+kind = "supplementary"
+country_code = "FR"
+adapter = "sncf_fr"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/france/alsace/alsace-latest-free.gpkg.zip"
+file_name = "fr-geofabrik-alsace-railways.gpkg.zip"
+active = true
+notes = "France regional (Alsace) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~234 MB zip (HEAD 2026-12-05). Fallback geometry tier behind the SNCF RFN authority; carries no timetable data."
+
+[[source]]
+id = "fr-geofabrik-aquitaine-railways-gpkg"
+kind = "supplementary"
+country_code = "FR"
+adapter = "sncf_fr"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/france/aquitaine/aquitaine-latest-free.gpkg.zip"
+file_name = "fr-geofabrik-aquitaine-railways.gpkg.zip"
+active = true
+notes = "France regional (Aquitaine) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~609 MB zip (HEAD 2026-12-05). Fallback geometry tier behind the SNCF RFN authority; carries no timetable data."
+
+[[source]]
+id = "fr-geofabrik-auvergne-railways-gpkg"
+kind = "supplementary"
+country_code = "FR"
+adapter = "sncf_fr"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/france/auvergne/auvergne-latest-free.gpkg.zip"
+file_name = "fr-geofabrik-auvergne-railways.gpkg.zip"
+active = true
+notes = "France regional (Auvergne) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~322 MB zip (HEAD 2026-12-05). Fallback geometry tier behind the SNCF RFN authority; carries no timetable data."
+
+[[source]]
+id = "fr-geofabrik-basse-normandie-railways-gpkg"
+kind = "supplementary"
+country_code = "FR"
+adapter = "sncf_fr"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/france/basse-normandie/basse-normandie-latest-free.gpkg.zip"
+file_name = "fr-geofabrik-basse-normandie-railways.gpkg.zip"
+active = true
+notes = "France regional (Basse-Normandie) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~301 MB zip (HEAD 2026-12-05). Fallback geometry tier behind the SNCF RFN authority; carries no timetable data."
+
+[[source]]
+id = "fr-geofabrik-bourgogne-railways-gpkg"
+kind = "supplementary"
+country_code = "FR"
+adapter = "sncf_fr"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/france/bourgogne/bourgogne-latest-free.gpkg.zip"
+file_name = "fr-geofabrik-bourgogne-railways.gpkg.zip"
+active = true
+notes = "France regional (Bourgogne) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~409 MB zip (HEAD 2026-12-05). Fallback geometry tier behind the SNCF RFN authority; carries no timetable data."
+
+[[source]]
+id = "fr-geofabrik-bretagne-railways-gpkg"
+kind = "supplementary"
+country_code = "FR"
+adapter = "sncf_fr"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/france/bretagne/bretagne-latest-free.gpkg.zip"
+file_name = "fr-geofabrik-bretagne-railways.gpkg.zip"
+active = true
+notes = "France regional (Bretagne) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~616 MB zip (HEAD 2026-12-05). Fallback geometry tier behind the SNCF RFN authority; carries no timetable data."
+
+[[source]]
+id = "fr-geofabrik-centre-railways-gpkg"
+kind = "supplementary"
+country_code = "FR"
+adapter = "sncf_fr"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/france/centre/centre-latest-free.gpkg.zip"
+file_name = "fr-geofabrik-centre-railways.gpkg.zip"
+active = true
+notes = "France regional (Centre) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~485 MB zip (HEAD 2026-12-05). Fallback geometry tier behind the SNCF RFN authority; carries no timetable data."
+
+[[source]]
+id = "fr-geofabrik-champagne-ardenne-railways-gpkg"
+kind = "supplementary"
+country_code = "FR"
+adapter = "sncf_fr"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/france/champagne-ardenne/champagne-ardenne-latest-free.gpkg.zip"
+file_name = "fr-geofabrik-champagne-ardenne-railways.gpkg.zip"
+active = true
+notes = "France regional (Champagne-Ardenne) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~215 MB zip (HEAD 2026-12-05). Fallback geometry tier behind the SNCF RFN authority; carries no timetable data."
+
+[[source]]
+id = "fr-geofabrik-franche-comte-railways-gpkg"
+kind = "supplementary"
+country_code = "FR"
+adapter = "sncf_fr"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/france/franche-comte/franche-comte-latest-free.gpkg.zip"
+file_name = "fr-geofabrik-franche-comte-railways.gpkg.zip"
+active = true
+notes = "France regional (Franche-Comte) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~241 MB zip (HEAD 2026-12-05). Fallback geometry tier behind the SNCF RFN authority; carries no timetable data."
+
+[[source]]
+id = "fr-geofabrik-haute-normandie-railways-gpkg"
+kind = "supplementary"
+country_code = "FR"
+adapter = "sncf_fr"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/france/haute-normandie/haute-normandie-latest-free.gpkg.zip"
+file_name = "fr-geofabrik-haute-normandie-railways.gpkg.zip"
+active = true
+notes = "France regional (Haute-Normandie) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~216 MB zip (HEAD 2026-12-05). Fallback geometry tier behind the SNCF RFN authority; carries no timetable data."
+
+[[source]]
+id = "fr-geofabrik-ile-de-france-railways-gpkg"
+kind = "supplementary"
+country_code = "FR"
+adapter = "sncf_fr"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/france/ile-de-france/ile-de-france-latest-free.gpkg.zip"
+file_name = "fr-geofabrik-ile-de-france-railways.gpkg.zip"
+active = true
+notes = "France regional (Ile-de-France) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~564 MB zip (HEAD 2026-12-05). Fallback geometry tier behind the SNCF RFN authority; carries no timetable data."
+
+[[source]]
+id = "fr-geofabrik-languedoc-roussillon-railways-gpkg"
+kind = "supplementary"
+country_code = "FR"
+adapter = "sncf_fr"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/france/languedoc-roussillon/languedoc-roussillon-latest-free.gpkg.zip"
+file_name = "fr-geofabrik-languedoc-roussillon-railways.gpkg.zip"
+active = true
+notes = "France regional (Languedoc-Roussillon) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~504 MB zip (HEAD 2026-12-05). Fallback geometry tier behind the SNCF RFN authority; carries no timetable data."
+
+[[source]]
+id = "fr-geofabrik-limousin-railways-gpkg"
+kind = "supplementary"
+country_code = "FR"
+adapter = "sncf_fr"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/france/limousin/limousin-latest-free.gpkg.zip"
+file_name = "fr-geofabrik-limousin-railways.gpkg.zip"
+active = true
+notes = "France regional (Limousin) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~205 MB zip (HEAD 2026-12-05). Fallback geometry tier behind the SNCF RFN authority; carries no timetable data."
+
+[[source]]
+id = "fr-geofabrik-lorraine-railways-gpkg"
+kind = "supplementary"
+country_code = "FR"
+adapter = "sncf_fr"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/france/lorraine/lorraine-latest-free.gpkg.zip"
+file_name = "fr-geofabrik-lorraine-railways.gpkg.zip"
+active = true
+notes = "France regional (Lorraine) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~328 MB zip (HEAD 2026-12-05). Fallback geometry tier behind the SNCF RFN authority; carries no timetable data."
+
+[[source]]
+id = "fr-geofabrik-midi-pyrenees-railways-gpkg"
+kind = "supplementary"
+country_code = "FR"
+adapter = "sncf_fr"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/france/midi-pyrenees/midi-pyrenees-latest-free.gpkg.zip"
+file_name = "fr-geofabrik-midi-pyrenees-railways.gpkg.zip"
+active = true
+notes = "France regional (Midi-Pyrenees) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~724 MB zip (HEAD 2026-12-05). Fallback geometry tier behind the SNCF RFN authority; carries no timetable data."
+
+[[source]]
+id = "fr-geofabrik-nord-pas-de-calais-railways-gpkg"
+kind = "supplementary"
+country_code = "FR"
+adapter = "sncf_fr"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/france/nord-pas-de-calais/nord-pas-de-calais-latest-free.gpkg.zip"
+file_name = "fr-geofabrik-nord-pas-de-calais-railways.gpkg.zip"
+active = true
+notes = "France regional (Nord-Pas-de-Calais) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~455 MB zip (HEAD 2026-12-05). Fallback geometry tier behind the SNCF RFN authority; carries no timetable data."
+
+[[source]]
+id = "fr-geofabrik-pays-de-la-loire-railways-gpkg"
+kind = "supplementary"
+country_code = "FR"
+adapter = "sncf_fr"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/france/pays-de-la-loire/pays-de-la-loire-latest-free.gpkg.zip"
+file_name = "fr-geofabrik-pays-de-la-loire-railways.gpkg.zip"
+active = true
+notes = "France regional (Pays de la Loire) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~694 MB zip (HEAD 2026-12-05). Fallback geometry tier behind the SNCF RFN authority; carries no timetable data."
+
+[[source]]
+id = "fr-geofabrik-picardie-railways-gpkg"
+kind = "supplementary"
+country_code = "FR"
+adapter = "sncf_fr"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/france/picardie/picardie-latest-free.gpkg.zip"
+file_name = "fr-geofabrik-picardie-railways.gpkg.zip"
+active = true
+notes = "France regional (Picardie) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~280 MB zip (HEAD 2026-12-05). Fallback geometry tier behind the SNCF RFN authority; carries no timetable data."
+
+[[source]]
+id = "fr-geofabrik-poitou-charentes-railways-gpkg"
+kind = "supplementary"
+country_code = "FR"
+adapter = "sncf_fr"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/france/poitou-charentes/poitou-charentes-latest-free.gpkg.zip"
+file_name = "fr-geofabrik-poitou-charentes-railways.gpkg.zip"
+active = true
+notes = "France regional (Poitou-Charentes) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~432 MB zip (HEAD 2026-12-05). Fallback geometry tier behind the SNCF RFN authority; carries no timetable data."
+
+[[source]]
+id = "fr-geofabrik-provence-alpes-cote-d-azur-railways-gpkg"
+kind = "supplementary"
+country_code = "FR"
+adapter = "sncf_fr"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/france/provence-alpes-cote-d-azur/provence-alpes-cote-d-azur-latest-free.gpkg.zip"
+file_name = "fr-geofabrik-provence-alpes-cote-d-azur-railways.gpkg.zip"
+active = true
+notes = "France regional (Provence-Alpes-Cote d'Azur) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~676 MB zip (HEAD 2026-12-05). Fallback geometry tier behind the SNCF RFN authority; carries no timetable data."
+
+[[source]]
+id = "fr-geofabrik-rhone-alpes-railways-gpkg"
+kind = "supplementary"
+country_code = "FR"
+adapter = "sncf_fr"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/france/rhone-alpes/rhone-alpes-latest-free.gpkg.zip"
+file_name = "fr-geofabrik-rhone-alpes-railways.gpkg.zip"
+active = true
+notes = "France regional (Rhone-Alpes) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~961 MB zip (HEAD 2026-12-05). Fallback geometry tier behind the SNCF RFN authority; carries no timetable data."
+
+[[source]]
+id = "it-geofabrik-centro-railways-gpkg"
+kind = "supplementary"
+country_code = "IT"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/italy/centro/centro-latest-free.gpkg.zip"
+file_name = "it-geofabrik-centro-railways.gpkg.zip"
+active = true
+notes = "Italy regional (centro) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~785 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (OeBB/SBB/DELFI services into Italy); carries no timetable data."
+
+[[source]]
+id = "it-geofabrik-isole-railways-gpkg"
+kind = "supplementary"
+country_code = "IT"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/italy/isole/isole-latest-free.gpkg.zip"
+file_name = "it-geofabrik-isole-railways.gpkg.zip"
+active = true
+notes = "Italy regional (isole) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~428 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (OeBB/SBB/DELFI services into Italy); carries no timetable data."
+
+[[source]]
+id = "it-geofabrik-nord-est-railways-gpkg"
+kind = "supplementary"
+country_code = "IT"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/italy/nord-est/nord-est-latest-free.gpkg.zip"
+file_name = "it-geofabrik-nord-est-railways.gpkg.zip"
+active = true
+notes = "Italy regional (nord-est) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~1205 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (OeBB/SBB/DELFI services into Italy); carries no timetable data."
+
+[[source]]
+id = "it-geofabrik-sud-railways-gpkg"
+kind = "supplementary"
+country_code = "IT"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/italy/sud/sud-latest-free.gpkg.zip"
+file_name = "it-geofabrik-sud-railways.gpkg.zip"
+active = true
+notes = "Italy regional (sud) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~954 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (OeBB/SBB/DELFI services into Italy); carries no timetable data."
+
+[[source]]
+id = "pl-geofabrik-dolnoslaskie-railways-gpkg"
+kind = "supplementary"
+country_code = "PL"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/poland/dolnoslaskie/dolnoslaskie-latest-free.gpkg.zip"
+file_name = "pl-geofabrik-dolnoslaskie-railways.gpkg.zip"
+active = true
+notes = "Poland regional (dolnoslaskie) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~325 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (OeBB/SBB/DELFI services into Poland); carries no timetable data."
+
+[[source]]
+id = "pl-geofabrik-kujawsko-pomorskie-railways-gpkg"
+kind = "supplementary"
+country_code = "PL"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/poland/kujawsko-pomorskie/kujawsko-pomorskie-latest-free.gpkg.zip"
+file_name = "pl-geofabrik-kujawsko-pomorskie-railways.gpkg.zip"
+active = true
+notes = "Poland regional (kujawsko-pomorskie) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~217 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (OeBB/SBB/DELFI services into Poland); carries no timetable data."
+
+[[source]]
+id = "pl-geofabrik-lodzkie-railways-gpkg"
+kind = "supplementary"
+country_code = "PL"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/poland/lodzkie/lodzkie-latest-free.gpkg.zip"
+file_name = "pl-geofabrik-lodzkie-railways.gpkg.zip"
+active = true
+notes = "Poland regional (lodzkie) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~283 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (OeBB/SBB/DELFI services into Poland); carries no timetable data."
+
+[[source]]
+id = "pl-geofabrik-lubelskie-railways-gpkg"
+kind = "supplementary"
+country_code = "PL"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/poland/lubelskie/lubelskie-latest-free.gpkg.zip"
+file_name = "pl-geofabrik-lubelskie-railways.gpkg.zip"
+active = true
+notes = "Poland regional (lubelskie) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~268 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (OeBB/SBB/DELFI services into Poland); carries no timetable data."
+
+[[source]]
+id = "pl-geofabrik-lubuskie-railways-gpkg"
+kind = "supplementary"
+country_code = "PL"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/poland/lubuskie/lubuskie-latest-free.gpkg.zip"
+file_name = "pl-geofabrik-lubuskie-railways.gpkg.zip"
+active = true
+notes = "Poland regional (lubuskie) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~123 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (OeBB/SBB/DELFI services into Poland); carries no timetable data."
+
+[[source]]
+id = "pl-geofabrik-malopolskie-railways-gpkg"
+kind = "supplementary"
+country_code = "PL"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/poland/malopolskie/malopolskie-latest-free.gpkg.zip"
+file_name = "pl-geofabrik-malopolskie-railways.gpkg.zip"
+active = true
+notes = "Poland regional (malopolskie) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~403 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (OeBB/SBB/DELFI services into Poland); carries no timetable data."
+
+[[source]]
+id = "pl-geofabrik-mazowieckie-railways-gpkg"
+kind = "supplementary"
+country_code = "PL"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/poland/mazowieckie/mazowieckie-latest-free.gpkg.zip"
+file_name = "pl-geofabrik-mazowieckie-railways.gpkg.zip"
+active = true
+notes = "Poland regional (mazowieckie) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~590 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (OeBB/SBB/DELFI services into Poland); carries no timetable data."
+
+[[source]]
+id = "pl-geofabrik-opolskie-railways-gpkg"
+kind = "supplementary"
+country_code = "PL"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/poland/opolskie/opolskie-latest-free.gpkg.zip"
+file_name = "pl-geofabrik-opolskie-railways.gpkg.zip"
+active = true
+notes = "Poland regional (opolskie) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~107 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (OeBB/SBB/DELFI services into Poland); carries no timetable data."
+
+[[source]]
+id = "pl-geofabrik-podkarpackie-railways-gpkg"
+kind = "supplementary"
+country_code = "PL"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/poland/podkarpackie/podkarpackie-latest-free.gpkg.zip"
+file_name = "pl-geofabrik-podkarpackie-railways.gpkg.zip"
+active = true
+notes = "Poland regional (podkarpackie) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~334 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (OeBB/SBB/DELFI services into Poland); carries no timetable data."
+
+[[source]]
+id = "pl-geofabrik-podlaskie-railways-gpkg"
+kind = "supplementary"
+country_code = "PL"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/poland/podlaskie/podlaskie-latest-free.gpkg.zip"
+file_name = "pl-geofabrik-podlaskie-railways.gpkg.zip"
+active = true
+notes = "Poland regional (podlaskie) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~165 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (OeBB/SBB/DELFI services into Poland); carries no timetable data."
+
+[[source]]
+id = "pl-geofabrik-pomorskie-railways-gpkg"
+kind = "supplementary"
+country_code = "PL"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/poland/pomorskie/pomorskie-latest-free.gpkg.zip"
+file_name = "pl-geofabrik-pomorskie-railways.gpkg.zip"
+active = true
+notes = "Poland regional (pomorskie) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~216 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (OeBB/SBB/DELFI services into Poland); carries no timetable data."
+
+[[source]]
+id = "pl-geofabrik-slaskie-railways-gpkg"
+kind = "supplementary"
+country_code = "PL"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/poland/slaskie/slaskie-latest-free.gpkg.zip"
+file_name = "pl-geofabrik-slaskie-railways.gpkg.zip"
+active = true
+notes = "Poland regional (slaskie) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~347 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (OeBB/SBB/DELFI services into Poland); carries no timetable data."
+
+[[source]]
+id = "pl-geofabrik-swietokrzyskie-railways-gpkg"
+kind = "supplementary"
+country_code = "PL"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/poland/swietokrzyskie/swietokrzyskie-latest-free.gpkg.zip"
+file_name = "pl-geofabrik-swietokrzyskie-railways.gpkg.zip"
+active = true
+notes = "Poland regional (swietokrzyskie) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~180 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (OeBB/SBB/DELFI services into Poland); carries no timetable data."
+
+[[source]]
+id = "pl-geofabrik-warminsko-mazurskie-railways-gpkg"
+kind = "supplementary"
+country_code = "PL"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/poland/warminsko-mazurskie/warminsko-mazurskie-latest-free.gpkg.zip"
+file_name = "pl-geofabrik-warminsko-mazurskie-railways.gpkg.zip"
+active = true
+notes = "Poland regional (warminsko-mazurskie) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~171 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (OeBB/SBB/DELFI services into Poland); carries no timetable data."
+
+[[source]]
+id = "pl-geofabrik-wielkopolskie-railways-gpkg"
+kind = "supplementary"
+country_code = "PL"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/poland/wielkopolskie/wielkopolskie-latest-free.gpkg.zip"
+file_name = "pl-geofabrik-wielkopolskie-railways.gpkg.zip"
+active = true
+notes = "Poland regional (wielkopolskie) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~314 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (OeBB/SBB/DELFI services into Poland); carries no timetable data."
+
+[[source]]
+id = "pl-geofabrik-zachodniopomorskie-railways-gpkg"
+kind = "supplementary"
+country_code = "PL"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/poland/zachodniopomorskie/zachodniopomorskie-latest-free.gpkg.zip"
+file_name = "pl-geofabrik-zachodniopomorskie-railways.gpkg.zip"
+active = true
+notes = "Poland regional (zachodniopomorskie) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~184 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (OeBB/SBB/DELFI services into Poland); carries no timetable data."
+
+[[source]]
+id = "cz-geofabrik-jihocesky-railways-gpkg"
+kind = "supplementary"
+country_code = "CZ"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/czech-republic/jihocesky/jihocesky-latest-free.gpkg.zip"
+file_name = "cz-geofabrik-jihocesky-railways.gpkg.zip"
+active = true
+notes = "Czechia regional (jihocesky) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~187 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (OeBB/SBB/DELFI services into Czechia); carries no timetable data."
+
+[[source]]
+id = "cz-geofabrik-jihomoravsky-railways-gpkg"
+kind = "supplementary"
+country_code = "CZ"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/czech-republic/jihomoravsky/jihomoravsky-latest-free.gpkg.zip"
+file_name = "cz-geofabrik-jihomoravsky-railways.gpkg.zip"
+active = true
+notes = "Czechia regional (jihomoravsky) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~152 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (OeBB/SBB/DELFI services into Czechia); carries no timetable data."
+
+[[source]]
+id = "cz-geofabrik-karlovarsky-railways-gpkg"
+kind = "supplementary"
+country_code = "CZ"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/czech-republic/karlovarsky/karlovarsky-latest-free.gpkg.zip"
+file_name = "cz-geofabrik-karlovarsky-railways.gpkg.zip"
+active = true
+notes = "Czechia regional (karlovarsky) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~59 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (OeBB/SBB/DELFI services into Czechia); carries no timetable data."
+
+[[source]]
+id = "cz-geofabrik-kralovehradecky-railways-gpkg"
+kind = "supplementary"
+country_code = "CZ"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/czech-republic/kralovehradecky/kralovehradecky-latest-free.gpkg.zip"
+file_name = "cz-geofabrik-kralovehradecky-railways.gpkg.zip"
+active = true
+notes = "Czechia regional (kralovehradecky) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~108 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (OeBB/SBB/DELFI services into Czechia); carries no timetable data."
+
+[[source]]
+id = "cz-geofabrik-liberecky-railways-gpkg"
+kind = "supplementary"
+country_code = "CZ"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/czech-republic/liberecky/liberecky-latest-free.gpkg.zip"
+file_name = "cz-geofabrik-liberecky-railways.gpkg.zip"
+active = true
+notes = "Czechia regional (liberecky) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~82 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (OeBB/SBB/DELFI services into Czechia); carries no timetable data."
+
+[[source]]
+id = "cz-geofabrik-moravskoslezky-railways-gpkg"
+kind = "supplementary"
+country_code = "CZ"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/czech-republic/moravskoslezky/moravskoslezky-latest-free.gpkg.zip"
+file_name = "cz-geofabrik-moravskoslezky-railways.gpkg.zip"
+active = true
+notes = "Czechia regional (moravskoslezky) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~142 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (OeBB/SBB/DELFI services into Czechia); carries no timetable data."
+
+[[source]]
+id = "cz-geofabrik-olomoucky-railways-gpkg"
+kind = "supplementary"
+country_code = "CZ"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/czech-republic/olomoucky/olomoucky-latest-free.gpkg.zip"
+file_name = "cz-geofabrik-olomoucky-railways.gpkg.zip"
+active = true
+notes = "Czechia regional (olomoucky) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~104 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (OeBB/SBB/DELFI services into Czechia); carries no timetable data."
+
+[[source]]
+id = "cz-geofabrik-pardubicky-railways-gpkg"
+kind = "supplementary"
+country_code = "CZ"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/czech-republic/pardubicky/pardubicky-latest-free.gpkg.zip"
+file_name = "cz-geofabrik-pardubicky-railways.gpkg.zip"
+active = true
+notes = "Czechia regional (pardubicky) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~100 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (OeBB/SBB/DELFI services into Czechia); carries no timetable data."
+
+[[source]]
+id = "cz-geofabrik-plzensky-railways-gpkg"
+kind = "supplementary"
+country_code = "CZ"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/czech-republic/plzensky/plzensky-latest-free.gpkg.zip"
+file_name = "cz-geofabrik-plzensky-railways.gpkg.zip"
+active = true
+notes = "Czechia regional (plzensky) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~139 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (OeBB/SBB/DELFI services into Czechia); carries no timetable data."
+
+[[source]]
+id = "cz-geofabrik-praha-railways-gpkg"
+kind = "supplementary"
+country_code = "CZ"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/czech-republic/praha/praha-latest-free.gpkg.zip"
+file_name = "cz-geofabrik-praha-railways.gpkg.zip"
+active = true
+notes = "Czechia regional (praha) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~55 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (OeBB/SBB/DELFI services into Czechia); carries no timetable data."
+
+[[source]]
+id = "cz-geofabrik-stredocesky-railways-gpkg"
+kind = "supplementary"
+country_code = "CZ"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/czech-republic/stredocesky/stredocesky-latest-free.gpkg.zip"
+file_name = "cz-geofabrik-stredocesky-railways.gpkg.zip"
+active = true
+notes = "Czechia regional (stredocesky) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~294 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (OeBB/SBB/DELFI services into Czechia); carries no timetable data."
+
+[[source]]
+id = "cz-geofabrik-ustecky-railways-gpkg"
+kind = "supplementary"
+country_code = "CZ"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/czech-republic/ustecky/ustecky-latest-free.gpkg.zip"
+file_name = "cz-geofabrik-ustecky-railways.gpkg.zip"
+active = true
+notes = "Czechia regional (ustecky) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~193 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (OeBB/SBB/DELFI services into Czechia); carries no timetable data."
+
+[[source]]
+id = "cz-geofabrik-vysocina-railways-gpkg"
+kind = "supplementary"
+country_code = "CZ"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/czech-republic/vysocina/vysocina-latest-free.gpkg.zip"
+file_name = "cz-geofabrik-vysocina-railways.gpkg.zip"
+active = true
+notes = "Czechia regional (vysocina) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~150 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (OeBB/SBB/DELFI services into Czechia); carries no timetable data."
+
+[[source]]
+id = "cz-geofabrik-zlinsky-railways-gpkg"
+kind = "supplementary"
+country_code = "CZ"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/czech-republic/zlinsky/zlinsky-latest-free.gpkg.zip"
+file_name = "cz-geofabrik-zlinsky-railways.gpkg.zip"
+active = true
+notes = "Czechia regional (zlinsky) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~99 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (OeBB/SBB/DELFI services into Czechia); carries no timetable data."
+
+[[source]]
+id = "hu-geofabrik-railways-gpkg"
+kind = "supplementary"
+country_code = "HU"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/hungary/hungary-latest-free.gpkg.zip"
+file_name = "hu-geofabrik-railways.gpkg.zip"
+active = true
+notes = "Hungary country OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~660 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (OeBB/SBB/DELFI services into Hungary); carries no timetable data."
+
+[[source]]
+id = "si-geofabrik-railways-gpkg"
+kind = "supplementary"
+country_code = "SI"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/slovenia/slovenia-latest-free.gpkg.zip"
+file_name = "si-geofabrik-railways.gpkg.zip"
+active = true
+notes = "Slovenia country OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~797 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (OeBB/SBB/DELFI services into Slovenia); carries no timetable data."
+
+[[source]]
+id = "sk-geofabrik-railways-gpkg"
+kind = "supplementary"
+country_code = "SK"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/slovakia/slovakia-latest-free.gpkg.zip"
+file_name = "sk-geofabrik-railways.gpkg.zip"
+active = true
+notes = "Slovakia country OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~635 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (OeBB/SBB/DELFI services into Slovakia); carries no timetable data."
+
+[[source]]
+id = "hr-geofabrik-railways-gpkg"
+kind = "supplementary"
+country_code = "HR"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/croatia/croatia-latest-free.gpkg.zip"
+file_name = "hr-geofabrik-railways.gpkg.zip"
+active = true
+notes = "Croatia country OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~447 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (OeBB/SBB/DELFI services into Croatia); carries no timetable data."
+
+[[source]]
+id = "ro-geofabrik-railways-gpkg"
+kind = "supplementary"
+country_code = "RO"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/romania/romania-latest-free.gpkg.zip"
+file_name = "ro-geofabrik-railways.gpkg.zip"
+active = true
+notes = "Romania country OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~725 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (OeBB/SBB/DELFI services into Romania); carries no timetable data."
+
+[[source]]
+id = "ua-geofabrik-railways-gpkg"
+kind = "supplementary"
+country_code = "UA"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/ukraine/ukraine-latest-free.gpkg.zip"
+file_name = "ua-geofabrik-railways.gpkg.zip"
+active = true
+notes = "Ukraine country OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~1866 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (OeBB/SBB/DELFI services into Ukraine); carries no timetable data."
+
+[[source]]
+id = "de-geofabrik-tuebingen-regbez-railways-gpkg"
+kind = "supplementary"
+country_code = "DE"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/germany/baden-wuerttemberg/tuebingen-regbez/tuebingen-regbez-latest-free.gpkg.zip"
+file_name = "de-geofabrik-tuebingen-regbez-railways.gpkg.zip"
+active = true
+notes = "Germany regional (tuebingen-regbez) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~221 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (Germany-wide coverage for DELFI residuals and foreign feeds crossing Germany); carries no timetable data."
+
+[[source]]
+id = "de-geofabrik-mittelfranken-railways-gpkg"
+kind = "supplementary"
+country_code = "DE"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/germany/bayern/mittelfranken/mittelfranken-latest-free.gpkg.zip"
+file_name = "de-geofabrik-mittelfranken-railways.gpkg.zip"
+active = true
+notes = "Germany regional (mittelfranken) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~156 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (Germany-wide coverage for DELFI residuals and foreign feeds crossing Germany); carries no timetable data."
+
+[[source]]
+id = "de-geofabrik-niederbayern-railways-gpkg"
+kind = "supplementary"
+country_code = "DE"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/germany/bayern/niederbayern/niederbayern-latest-free.gpkg.zip"
+file_name = "de-geofabrik-niederbayern-railways.gpkg.zip"
+active = true
+notes = "Germany regional (niederbayern) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~177 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (Germany-wide coverage for DELFI residuals and foreign feeds crossing Germany); carries no timetable data."
+
+[[source]]
+id = "de-geofabrik-oberbayern-railways-gpkg"
+kind = "supplementary"
+country_code = "DE"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/germany/bayern/oberbayern/oberbayern-latest-free.gpkg.zip"
+file_name = "de-geofabrik-oberbayern-railways.gpkg.zip"
+active = true
+notes = "Germany regional (oberbayern) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~426 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (Germany-wide coverage for DELFI residuals and foreign feeds crossing Germany); carries no timetable data."
+
+[[source]]
+id = "de-geofabrik-oberfranken-railways-gpkg"
+kind = "supplementary"
+country_code = "DE"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/germany/bayern/oberfranken/oberfranken-latest-free.gpkg.zip"
+file_name = "de-geofabrik-oberfranken-railways.gpkg.zip"
+active = true
+notes = "Germany regional (oberfranken) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~170 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (Germany-wide coverage for DELFI residuals and foreign feeds crossing Germany); carries no timetable data."
+
+[[source]]
+id = "de-geofabrik-oberpfalz-railways-gpkg"
+kind = "supplementary"
+country_code = "DE"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/germany/bayern/oberpfalz/oberpfalz-latest-free.gpkg.zip"
+file_name = "de-geofabrik-oberpfalz-railways.gpkg.zip"
+active = true
+notes = "Germany regional (oberpfalz) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~158 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (Germany-wide coverage for DELFI residuals and foreign feeds crossing Germany); carries no timetable data."
+
+[[source]]
+id = "de-geofabrik-schwaben-railways-gpkg"
+kind = "supplementary"
+country_code = "DE"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/germany/bayern/schwaben/schwaben-latest-free.gpkg.zip"
+file_name = "de-geofabrik-schwaben-railways.gpkg.zip"
+active = true
+notes = "Germany regional (schwaben) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~223 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (Germany-wide coverage for DELFI residuals and foreign feeds crossing Germany); carries no timetable data."
+
+[[source]]
+id = "de-geofabrik-unterfranken-railways-gpkg"
+kind = "supplementary"
+country_code = "DE"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/germany/bayern/unterfranken/unterfranken-latest-free.gpkg.zip"
+file_name = "de-geofabrik-unterfranken-railways.gpkg.zip"
+active = true
+notes = "Germany regional (unterfranken) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~188 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (Germany-wide coverage for DELFI residuals and foreign feeds crossing Germany); carries no timetable data."
+
+[[source]]
+id = "de-geofabrik-berlin-railways-gpkg"
+kind = "supplementary"
+country_code = "DE"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/germany/berlin/berlin-latest-free.gpkg.zip"
+file_name = "de-geofabrik-berlin-railways.gpkg.zip"
+active = true
+notes = "Germany regional (berlin) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~141 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (Germany-wide coverage for DELFI residuals and foreign feeds crossing Germany); carries no timetable data."
+
+[[source]]
+id = "de-geofabrik-brandenburg-railways-gpkg"
+kind = "supplementary"
+country_code = "DE"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/germany/brandenburg/brandenburg-latest-free.gpkg.zip"
+file_name = "de-geofabrik-brandenburg-railways.gpkg.zip"
+active = true
+notes = "Germany regional (brandenburg) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~490 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (Germany-wide coverage for DELFI residuals and foreign feeds crossing Germany); carries no timetable data."
+
+[[source]]
+id = "de-geofabrik-bremen-railways-gpkg"
+kind = "supplementary"
+country_code = "DE"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/germany/bremen/bremen-latest-free.gpkg.zip"
+file_name = "de-geofabrik-bremen-railways.gpkg.zip"
+active = true
+notes = "Germany regional (bremen) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~33 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (Germany-wide coverage for DELFI residuals and foreign feeds crossing Germany); carries no timetable data."
+
+[[source]]
+id = "de-geofabrik-hessen-railways-gpkg"
+kind = "supplementary"
+country_code = "DE"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/germany/hessen/hessen-latest-free.gpkg.zip"
+file_name = "de-geofabrik-hessen-railways.gpkg.zip"
+active = true
+notes = "Germany regional (hessen) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~598 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (Germany-wide coverage for DELFI residuals and foreign feeds crossing Germany); carries no timetable data."
+
+[[source]]
+id = "de-geofabrik-mecklenburg-vorpommern-railways-gpkg"
+kind = "supplementary"
+country_code = "DE"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/germany/mecklenburg-vorpommern/mecklenburg-vorpommern-latest-free.gpkg.zip"
+file_name = "de-geofabrik-mecklenburg-vorpommern-railways.gpkg.zip"
+active = true
+notes = "Germany regional (mecklenburg-vorpommern) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~234 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (Germany-wide coverage for DELFI residuals and foreign feeds crossing Germany); carries no timetable data."
+
+[[source]]
+id = "de-geofabrik-arnsberg-regbez-railways-gpkg"
+kind = "supplementary"
+country_code = "DE"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/germany/nordrhein-westfalen/arnsberg-regbez/arnsberg-regbez-latest-free.gpkg.zip"
+file_name = "de-geofabrik-arnsberg-regbez-railways.gpkg.zip"
+active = true
+notes = "Germany regional (arnsberg-regbez) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~339 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (Germany-wide coverage for DELFI residuals and foreign feeds crossing Germany); carries no timetable data."
+
+[[source]]
+id = "de-geofabrik-detmold-regbez-railways-gpkg"
+kind = "supplementary"
+country_code = "DE"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/germany/nordrhein-westfalen/detmold-regbez/detmold-regbez-latest-free.gpkg.zip"
+file_name = "de-geofabrik-detmold-regbez-railways.gpkg.zip"
+active = true
+notes = "Germany regional (detmold-regbez) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~247 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (Germany-wide coverage for DELFI residuals and foreign feeds crossing Germany); carries no timetable data."
+
+[[source]]
+id = "de-geofabrik-duesseldorf-regbez-railways-gpkg"
+kind = "supplementary"
+country_code = "DE"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/germany/nordrhein-westfalen/duesseldorf-regbez/duesseldorf-regbez-latest-free.gpkg.zip"
+file_name = "de-geofabrik-duesseldorf-regbez-railways.gpkg.zip"
+active = true
+notes = "Germany regional (duesseldorf-regbez) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~379 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (Germany-wide coverage for DELFI residuals and foreign feeds crossing Germany); carries no timetable data."
+
+[[source]]
+id = "de-geofabrik-muenster-regbez-railways-gpkg"
+kind = "supplementary"
+country_code = "DE"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/germany/nordrhein-westfalen/muenster-regbez/muenster-regbez-latest-free.gpkg.zip"
+file_name = "de-geofabrik-muenster-regbez-railways.gpkg.zip"
+active = true
+notes = "Germany regional (muenster-regbez) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~265 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (Germany-wide coverage for DELFI residuals and foreign feeds crossing Germany); carries no timetable data."
+
+[[source]]
+id = "de-geofabrik-sachsen-railways-gpkg"
+kind = "supplementary"
+country_code = "DE"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/germany/sachsen/sachsen-latest-free.gpkg.zip"
+file_name = "de-geofabrik-sachsen-railways.gpkg.zip"
+active = true
+notes = "Germany regional (sachsen) OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~448 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (Germany-wide coverage for DELFI residuals and foreign feeds crossing Germany); carries no timetable data."
+
+[[source]]
+id = "li-geofabrik-railways-gpkg"
+kind = "supplementary"
+country_code = "LI"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/liechtenstein/liechtenstein-latest-free.gpkg.zip"
+file_name = "li-geofabrik-railways.gpkg.zip"
+active = true
+notes = "Liechtenstein country OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~6 MB zip (HEAD 2026-12-05). Rail-geometry authority for foreign-feed edges (OeBB/SBB services through Liechtenstein (Feldkirch-Buchs)); carries no timetable data."
+
+[[source]]
 id = "no-entur-netex"
 kind = "netex"
 country_code = "NO"
@@ -681,6 +2660,16 @@ file_name = "es-renfe-mainline-gtfs.zip"
 active = true
 role = "schedule"
 include_service_classes = ["intercity", "regional"]
+# Renfe publishes its rail-replacement buses as ordinary route_type 2 trips,
+# often inside the same trip as the train leg (no name, headsign or agency
+# tells them apart). Verified 2026-12-06 against OpenStreetMap: every hop of
+# this feed without an operating railway runs where the line is closed for
+# works (railway=construction/disused): Murcia-Lorca-Aguilas (AV works),
+# Archena-Murcia (Murcia access works), Almeria-Huercal Viator (AV works),
+# Alcoi-Ontinyent (Xativa-Alcoi works: track missing south of Ontinyent,
+# construction:railway at the station), FEVE Leon-La Asuncion (Leon urban
+# section closed, tram track disused).
+unroutable_hops_are_road_replacement = true
 notes = "Official Renfe GTFS feed for AVE, long-distance, and medium-distance services."
 
 [[source]]

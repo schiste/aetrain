@@ -42,6 +42,7 @@ pub(super) fn apply_cross_feed_identity(
     inputs: &[AggregateTargetInput],
     merged: &mut MergedCityOutput,
     external_station_qids: &BTreeMap<aetrain_domain::StationId, String>,
+    settlements: Option<&SettlementNameIndex>,
     aggregate_source_id: &str,
 ) -> CrossFeedIdentity {
     let feed_stations = inputs
@@ -55,7 +56,7 @@ pub(super) fn apply_cross_feed_identity(
         })
         .collect::<Vec<_>>();
     let StationIdentityOutcome { remap, report } =
-        unify_stations(&feed_stations, external_station_qids);
+        unify_stations(&feed_stations, external_station_qids, settlements);
 
     // Cities reference canonical stations from here on.
     for city in &mut merged.cities {
@@ -70,13 +71,128 @@ pub(super) fn apply_cross_feed_identity(
     }
 
     let mut city_stats = CityIdentityStats::default();
-    let city_merges = unify_cities(inputs, merged, &remap, aggregate_source_id, &mut city_stats);
+    let city_merges = unify_cities(
+        inputs,
+        merged,
+        &remap,
+        settlements,
+        aggregate_source_id,
+        &mut city_stats,
+    );
     CrossFeedIdentity {
         station_remap: remap,
         station_report: report,
         city_merges,
         city_stats,
     }
+}
+
+/// Moves stations a feed misplaced (see [`find_misplaced_feed_stations`]) to
+/// their twin's location in that feed's input, together with a city that
+/// only exists for that station and the station's service-pattern stops, so
+/// that station and city identity then match them where they are. Returns
+/// the repairs applied.
+pub(super) fn repair_misplaced_feed_stations(
+    inputs: &mut [AggregateTargetInput],
+    aggregate_source_id: &str,
+    issues: &mut Vec<NormalizationIssue>,
+) -> Vec<MisplacedStationRepair> {
+    let mut neighbours = BTreeMap::<(String, aetrain_domain::StationId), Vec<GeoPoint>>::new();
+    for input in inputs.iter() {
+        for pattern in &input.services.patterns {
+            let stops = pattern
+                .stops
+                .iter()
+                .filter_map(|stop| {
+                    let station_id = stop.station_id.clone()?;
+                    let point =
+                        GeoPoint::new(f64::from(stop.lat_e5) / 1e5, f64::from(stop.lon_e5) / 1e5)
+                            .ok()?;
+                    Some((station_id, point))
+                })
+                .collect::<Vec<_>>();
+            for pair in stops.windows(2) {
+                let ((left, left_point), (right, right_point)) = (&pair[0], &pair[1]);
+                if left == right {
+                    continue;
+                }
+                neighbours
+                    .entry((input.target_id.clone(), left.clone()))
+                    .or_default()
+                    .push(*right_point);
+                neighbours
+                    .entry((input.target_id.clone(), right.clone()))
+                    .or_default()
+                    .push(*left_point);
+            }
+        }
+    }
+    let repairs = {
+        let placed = inputs
+            .iter()
+            .flat_map(|input| {
+                input
+                    .canonical
+                    .stations
+                    .iter()
+                    .map(|station| PlacedStation {
+                        feed: input.target_id.as_str(),
+                        station_id: &station.station_id,
+                        name: station.display_name.as_str(),
+                        location: station.location,
+                    })
+            })
+            .collect::<Vec<_>>();
+        find_misplaced_feed_stations(&placed, &neighbours)
+    };
+    for repair in &repairs {
+        let Some(input) = inputs
+            .iter_mut()
+            .find(|input| input.target_id == repair.feed)
+        else {
+            continue;
+        };
+        let mut city_id = None;
+        for station in &mut input.canonical.stations {
+            if station.station_id == repair.station_id {
+                station.location = repair.to;
+                station.rail_anchor_location = None;
+                city_id = Some(station.city_id.clone());
+            }
+        }
+        if let Some(city_id) = city_id {
+            for city in &mut input.canonical.cities {
+                if city.city_id == city_id && city.station_ids == [repair.station_id.clone()] {
+                    city.location = repair.to;
+                }
+            }
+        }
+        let (lat_e5, lon_e5) = (
+            (repair.to.lat() * 1e5).round() as i32,
+            (repair.to.lon() * 1e5).round() as i32,
+        );
+        for pattern in &mut input.services.patterns {
+            for stop in &mut pattern.stops {
+                if stop.station_id.as_ref() == Some(&repair.station_id) {
+                    stop.lat_e5 = lat_e5;
+                    stop.lon_e5 = lon_e5;
+                }
+            }
+        }
+        issues.push(NormalizationIssue {
+            severity: crate::IssueSeverity::Info,
+            source_id: aggregate_source_id.to_string(),
+            entity_ref: repair.station_id.to_string(),
+            message: format!(
+                "moved {} station {} {} m to its same-named twin {}: every stop it is served next to is nearer the twin",
+                repair.feed,
+                repair.station_id,
+                repair.offset_m.round() as u64,
+                repair.twin_station_id
+            ),
+        });
+    }
+    repairs
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -89,6 +205,7 @@ fn unify_cities(
     inputs: &[AggregateTargetInput],
     merged: &mut MergedCityOutput,
     station_remap: &StationIdRemap,
+    settlements: Option<&SettlementNameIndex>,
     aggregate_source_id: &str,
     stats: &mut CityIdentityStats,
 ) -> BTreeMap<aetrain_domain::CityId, aetrain_domain::CityId> {
@@ -208,10 +325,12 @@ fn unify_cities(
         if members.len() < 2 {
             continue;
         }
-        let canonical =
-            choose_canonical_city(members.iter().map(|position| &merged.cities[*position]))
-                .city_id
-                .clone();
+        let canonical = choose_cross_feed_canonical_city(
+            members.iter().map(|position| &merged.cities[*position]),
+            settlements,
+        )
+        .city_id
+        .clone();
         let canonical_matches_geometry = merged
             .cities
             .iter()
@@ -262,6 +381,47 @@ fn unify_cities(
     merges
 }
 
+/// Population of the settlement a city's own name denotes (0 when the name is
+/// not a known settlement, or says more than the settlement name).
+fn city_settlement_population(
+    city: &aetrain_domain::City,
+    settlements: Option<&SettlementNameIndex>,
+) -> u64 {
+    settlements
+        .and_then(|index| index.settlement_of(&city.display_name, city.location))
+        .filter(|found| residual_is_main_station_only(&found.residual))
+        .map_or(0, |found| found.population)
+}
+
+/// Surviving city of a cross-feed group: a city whose country agrees with the
+/// country polygon wins (as in [`choose_canonical_city`]); then the city whose
+/// name is the larger settlement. One feed's city can hold stations another
+/// feed files under separate cities (SNCB's "München" holds München-Pasing,
+/// DELFI has "Pasing" on its own), and the group must keep the name München,
+/// not the district that happened to have more stop places.
+fn choose_cross_feed_canonical_city<'a>(
+    cities: impl Iterator<Item = &'a aetrain_domain::City>,
+    settlements: Option<&SettlementNameIndex>,
+) -> &'a aetrain_domain::City {
+    let index = crate::CountryIndex::embedded();
+    cities
+        .map(|city| {
+            (
+                city_country_matches_geometry(index, city),
+                city_settlement_population(city, settlements),
+                city,
+            )
+        })
+        .max_by(|left, right| {
+            left.0
+                .cmp(&right.0)
+                .then_with(|| left.1.cmp(&right.1))
+                .then_with(|| canonical_city_rank(left.2).cmp(&canonical_city_rank(right.2)))
+        })
+        .map(|(_, _, city)| city)
+        .expect("city merge component should not be empty")
+}
+
 pub(super) fn insert_cross_feed_identity_counters(
     counters: &mut BTreeMap<String, u64>,
     identity: &CrossFeedIdentity,
@@ -300,6 +460,10 @@ pub(super) fn insert_cross_feed_identity_counters(
         (
             "station_identity_merged_by_name_and_distance_count",
             stats.merged_by_name_and_distance_count,
+        ),
+        (
+            "station_identity_merged_by_settlement_name_count",
+            stats.merged_by_settlement_name_count,
         ),
         (
             "station_identity_merged_by_close_compatible_name_count",
@@ -437,7 +601,8 @@ mod tests {
                 .flat_map(|input| input.canonical.cities.clone())
                 .collect(),
         );
-        let identity = apply_cross_feed_identity(&inputs, &mut output, &BTreeMap::new(), "europe");
+        let identity =
+            apply_cross_feed_identity(&inputs, &mut output, &BTreeMap::new(), None, "europe");
         assert_eq!(output.cities.len(), 1);
         assert_eq!(output.cities[0].city_id.as_str(), "praha-cz-1");
         assert_eq!(output.cities[0].country_code, "CZ");
@@ -509,9 +674,44 @@ mod tests {
                 .flat_map(|input| input.canonical.cities.clone())
                 .collect(),
         );
-        let identity = apply_cross_feed_identity(&inputs, &mut output, &BTreeMap::new(), "europe");
+        let identity =
+            apply_cross_feed_identity(&inputs, &mut output, &BTreeMap::new(), None, "europe");
         assert_eq!(output.cities.len(), 2);
         assert_eq!(identity.city_stats.skipped_far_apart_count, 1);
+    }
+
+    #[test]
+    fn cross_feed_group_keeps_the_name_of_the_larger_settlement() {
+        let mut settlements = SettlementNameIndex::default();
+        for name in ["München", "Munich"] {
+            settlements.insert(
+                name,
+                0,
+                GeoPoint::new(48.1371, 11.5754).expect("point"),
+                1_505_036,
+            );
+        }
+        let munchen = city("munchen-de", "Munchen", "DE", 48.1402, 11.5600, &["s1"]);
+        let pasing = city(
+            "pasing-de",
+            "Pasing",
+            "DE",
+            48.1492,
+            11.4599,
+            &["s2", "s3", "s4", "s5"],
+        );
+        let members = [pasing.clone(), munchen.clone()];
+        let chosen = choose_cross_feed_canonical_city(members.iter(), Some(&settlements));
+        assert_eq!(chosen.city_id, munchen.city_id);
+        // Without settlement knowledge the station count decides, as before.
+        let chosen = choose_cross_feed_canonical_city(members.iter(), None);
+        assert_eq!(chosen.city_id, pasing.city_id);
+        // A foreign ghost (country disagrees with the polygon) still loses,
+        // however large the settlement its name denotes.
+        let ghost = city("munich-zz", "Munich", "ZZ", 48.1401, 11.5587, &["s6"]);
+        let members = [ghost, pasing.clone()];
+        let chosen = choose_cross_feed_canonical_city(members.iter(), Some(&settlements));
+        assert_eq!(chosen.city_id, pasing.city_id);
     }
 
     fn test_input(

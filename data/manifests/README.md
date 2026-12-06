@@ -115,6 +115,21 @@ Current resolver types:
 - `ckan_latest_resource`: resolves the latest matching file from a CKAN
   `package_show` response
 
+Link matching reads `href="..."` and `data-download="..."` attributes and ranks
+matches by their last path segment (file or directory name).
+
+Timetable-year feeds (one file or dataset per timetable year, such as
+`ch-gtfs` and `at-oebb-gtfs`) set `timetable_year = true` on the
+`html_latest_match` resolver or on a `directory_listing_cascade` step, with a
+`(?P<year>\d{4})` capture group in `href_pattern`. The resolver then takes the
+newest year that is in effect 21 days from today (a timetable year starts on
+the second Sunday of December of the previous year) and skips years published
+early, so a December build switches to the next year before the 14-day
+service-horizon gate fails, without a manifest edit. If only a future year is
+listed, it is used. If the operator has not published the next year yet (ÖBB
+usually publishes days before the change), the feed keeps the current year and
+the horizon gate reports it until the new file appears.
+
 Resolvers are expected to produce a concrete download URL. The fetch cache then
 stores both:
 

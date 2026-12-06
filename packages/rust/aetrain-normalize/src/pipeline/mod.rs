@@ -30,10 +30,13 @@ use crate::{
     FetchedSource, GeometryAuthorityLoader, GeometryAuthorityRegistry,
     GeometryAuthorityRoutePolicyAction, GeometryAuthorityStatus, GtfsBasicBuildInputs,
     ManualOverrideRegistry, NormalizationIssue, SourceKind, SourceManifest, StationMappingReport,
-    TargetDefinition, build_gtfs_basic_dataset_with_loaded_rail_geometry,
-    build_gtfs_basic_dataset_with_rail_geometry, build_sncf_dataset, bundle_from_basic_output,
-    bundle_from_output,
+    TargetDefinition, bundle_from_basic_output, bundle_from_output,
     rail_geometry::{RailGeometryNetwork, RailNetworkArtifact, RailRouteTopologyDiagnostics},
+    sncf::{
+        RailGeometryTier, RailGeometryTiers, SncfBuildInputs,
+        build_gtfs_basic_dataset_with_rail_geometry_tiers,
+        build_sncf_dataset_with_rail_geometry_tiers,
+    },
 };
 
 mod adapters;
@@ -112,7 +115,11 @@ use self::route_geometry::*;
 use self::runtime_places::*;
 use self::service_graph::*;
 pub use self::station_identity::StationIdentityReport;
-use self::station_identity::{StationIdRemap, StationIdentityOutcome, unify_stations};
+use self::station_identity::{
+    MisplacedStationRepair, PlacedStation, SettlementNameIndex, StationIdRemap,
+    StationIdentityOutcome, find_misplaced_feed_stations, residual_is_main_station_only,
+    unify_stations,
+};
 use self::util::*;
 use self::web_export::*;
 

@@ -257,6 +257,10 @@ pub(super) fn export_pipeline_target(
         &quality_report.authoritative_zero_edge_cities,
     )?;
     write_json(
+        &quality_dir.join("replacement-bus-only-cities.json"),
+        &quality_report.replacement_bus_only_cities,
+    )?;
+    write_json(
         &quality_dir.join("close-node-without-edge-summary.json"),
         &quality_report.close_node_without_edge_summary,
     )?;

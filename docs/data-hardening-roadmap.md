@@ -269,6 +269,7 @@ The following artifacts should become first-class outputs:
 - `rail-authority-defect-details.json`
 - `shape-plausibility-defect-details.json`
 - `authoritative-zero-edge-cities.json`
+- `replacement-bus-only-cities.json` (zero-edge cities whose only service is a replacement bus on a closed line; listed here instead of failing `authoritative_zero_edge_city_count_zero`, and counted again once a rail pattern serves them)
 - `close-node-without-edge-summary.json`
 - `close-node-without-edge-candidates.json`
 
