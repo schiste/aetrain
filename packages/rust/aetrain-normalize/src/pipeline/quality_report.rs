@@ -248,7 +248,7 @@ pub(super) fn build_quality_report(inputs: QualityReportInputs<'_>) -> PipelineQ
                     })
         })
         .count() as u64;
-    let covered_feed_countries = covered_feed_country_codes(edges);
+    let feed_city_coverage = FeedCityCoverage::from_edges(edges, cities);
     let foreign_domestic_feed_leakage_count = route_geometry_anomalies
         .iter()
         .filter(|record| {
@@ -259,9 +259,9 @@ pub(super) fn build_quality_report(inputs: QualityReportInputs<'_>) -> PipelineQ
                     .is_some_and(|(from_city, to_city)| {
                         is_foreign_domestic_feed_leakage_from_provenance(
                             &record.provenance,
-                            &from_city.country_code,
-                            &to_city.country_code,
-                            &covered_feed_countries,
+                            from_city,
+                            to_city,
+                            &feed_city_coverage,
                         )
                     })
         })

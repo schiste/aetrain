@@ -12,7 +12,7 @@ pub(super) fn reject_foreign_domestic_feed_leakage(
         .map(|city| (city.city_id.clone(), city))
         .collect::<BTreeMap<_, _>>();
     let mut rejected_edge_ids = BTreeSet::<(aetrain_domain::CityId, aetrain_domain::CityId)>::new();
-    let covered = covered_feed_country_codes(edges);
+    let coverage = FeedCityCoverage::from_edges(edges, cities);
 
     edges.retain(|edge| {
         let Some(from_city) = cities_by_id.get(&edge.from_city_id) else {
@@ -23,9 +23,9 @@ pub(super) fn reject_foreign_domestic_feed_leakage(
         };
         if !is_foreign_domestic_feed_leakage_from_provenance(
             &edge.provenance,
-            &from_city.country_code,
-            &to_city.country_code,
-            &covered,
+            from_city,
+            to_city,
+            &coverage,
         ) {
             return true;
         }
@@ -67,7 +67,7 @@ pub(super) fn reject_foreign_cross_border_feed_leakage(
         .map(|city| (city.city_id.clone(), city))
         .collect::<BTreeMap<_, _>>();
     let mut rejected_edge_ids = BTreeSet::<(aetrain_domain::CityId, aetrain_domain::CityId)>::new();
-    let covered = covered_feed_country_codes(edges);
+    let coverage = FeedCityCoverage::from_edges(edges, cities);
 
     edges.retain(|edge| {
         let Some(from_city) = cities_by_id.get(&edge.from_city_id) else {
@@ -78,9 +78,9 @@ pub(super) fn reject_foreign_cross_border_feed_leakage(
         };
         if !is_foreign_cross_border_feed_leakage_from_provenance(
             &edge.provenance,
-            &from_city.country_code,
-            &to_city.country_code,
-            &covered,
+            from_city,
+            to_city,
+            &coverage,
         ) {
             return true;
         }

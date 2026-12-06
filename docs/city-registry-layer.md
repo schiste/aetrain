@@ -284,18 +284,32 @@ Bad Säckingen, ÖBB through South Tyrol). Its home country comes from
 by a test). Because city countries come from geometry, such hops are seen in
 their real country, and the aggregate (`aggregate_reject.rs`) decides:
 
-- a hop inside, or between, countries whose own feed is in the build is
-  **leakage** and is rejected: the domestic feed is authoritative there;
-- a hop inside a country without a domestic feed in the build (PL, CZ, IT,
-  HU, ... for `europe-validated`), or between two such countries, is the only
-  evidence and is **kept**. "Covered" countries are the home countries of the
-  feeds that contributed edges (`covered_feed_country_codes`).
+- a hop of a feed foreign to both endpoint countries is **leakage** and is
+  rejected only when feeds of the endpoint countries serve *both endpoint
+  cities* (`FeedCityCoverage`): those feeds are authoritative there;
+- otherwise the foreign feed is the only evidence and the hop is **kept**: a
+  country without a domestic feed in the build (PL, CZ, IT, GB, ... for
+  `europe-validated`; Eurostar to London is only in the Dutch feed), or a stop
+  the domestic feed does not serve (a station only foreign trains call at, or
+  one the domestic feed maps to another city). A city is served by a feed when
+  an edge of that feed touching it is a domestic hop or the feed's own border
+  hop, so the coverage is the same before and after leakage is removed.
 
 Edge durations keep the fastest hop of all merged feeds and station pairs.
 When that is physically impossible between the two city points (two suburban
 stations at a common border, a bogus stop time), the edge is repaired to the
 fastest plausible hop of the service patterns before
-`reject_impossible_edge_speeds` would drop it.
+`reject_impossible_edge_speeds` would drop it. In the national edge builder, a
+run of impossible stop times (Entur's SJ night train: Örnsköldsvik 01:02,
+Nordmaling 01:03, Umeå 01:04) is interpolated by distance when a later stop of
+the trip makes the whole span plausible; an interpolated duration never
+replaces an observed one.
+
+When the aggregate quarantines a pseudo-city ("Halte de Fontanil - Lycée de
+Drap"), the edges of every rail service through it are joined into one edge
+between the kept cities on either side (Drap - Peillon), with the fastest
+observed service time and the concatenated geometry, instead of cutting the
+line.
 
 `quality/service-graph-audit.json` checks every rail service pattern against
 the graph, one record per pattern and consecutive city link (the hop the edge

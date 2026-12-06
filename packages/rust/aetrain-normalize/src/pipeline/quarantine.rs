@@ -12,6 +12,7 @@ pub(super) struct AggregateDatasetMut<'a> {
 
 pub(super) fn quarantine_unresolved_fallback_gap_pseudo_cities(
     data: AggregateDatasetMut<'_>,
+    services: &ServicePatternArtifact,
     aggregate_source_id: &str,
     issues: &mut Vec<NormalizationIssue>,
 ) -> Vec<PipelineQuarantinedFallbackGapCityRecord> {
@@ -71,6 +72,15 @@ pub(super) fn quarantine_unresolved_fallback_gap_pseudo_cities(
         });
     }
 
+    bridge_service_links_through_removed_cities(
+        &quarantined_city_ids,
+        services,
+        cities,
+        edges,
+        edge_geometries,
+        aggregate_source_id,
+        issues,
+    );
     cities.retain(|city| !quarantined_city_ids.contains(&city.city_id));
     aliases.retain(|alias| !quarantined_city_ids.contains(&alias.city_id));
     stations.retain(|station| !quarantined_city_ids.contains(&station.city_id));
@@ -405,6 +415,7 @@ pub(super) fn classify_plain_name_fallback_gap_registry_candidate(
 
 pub(super) fn quarantine_placeholder_promoted_attachment_gap_cities(
     data: AggregateDatasetMut<'_>,
+    services: &ServicePatternArtifact,
     authority_registry: Option<&GeometryAuthorityRegistry>,
     authority_networks: &BTreeMap<String, RailGeometryNetwork>,
     aggregate_source_id: &str,
@@ -461,6 +472,15 @@ pub(super) fn quarantine_placeholder_promoted_attachment_gap_cities(
         });
     }
 
+    bridge_service_links_through_removed_cities(
+        &quarantined_city_ids,
+        services,
+        cities,
+        edges,
+        edge_geometries,
+        aggregate_source_id,
+        issues,
+    );
     cities.retain(|city| !quarantined_city_ids.contains(&city.city_id));
     aliases.retain(|alias| !quarantined_city_ids.contains(&alias.city_id));
     stations.retain(|station| !quarantined_city_ids.contains(&station.city_id));
