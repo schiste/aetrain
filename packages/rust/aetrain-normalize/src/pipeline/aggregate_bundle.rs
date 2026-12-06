@@ -411,6 +411,17 @@ pub(super) fn build_aggregate_bundle(
         "impossible_edge_speed_repaired_count".to_string(),
         impossible_edge_speed_stats.repaired_count,
     );
+    let duration_consistent_geometry_reselected_count = select_duration_consistent_edge_geometries(
+        &mut edge_geometries,
+        &dependency_inputs,
+        &merged_cities.city_id_remap,
+        &merged_cities.cities,
+        &edges,
+    );
+    counters.insert(
+        "duration_consistent_geometry_reselected_count".to_string(),
+        duration_consistent_geometry_reselected_count,
+    );
     let invalid_railway_route_geometry_rejected_count = reject_invalid_railway_layer_geometries(
         &mut edge_geometries,
         &merged_cities.cities,
