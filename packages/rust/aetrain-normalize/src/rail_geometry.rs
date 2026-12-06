@@ -29,6 +29,15 @@ const COMPONENT_MICRO_STITCH_TOLERANCE_METERS: f64 = 60.0;
 const COMPONENT_ENDPOINT_STITCH_TOLERANCE_METERS: f64 = 150.0;
 const ENDPOINT_TO_SEGMENT_STITCH_TOLERANCE_METERS: f64 = 25.0;
 
+/// The layers of one Geofabrik railways GeoPackage.
+#[derive(Debug)]
+pub struct GeofabrikRailwayLayers {
+    /// `rail`, `narrow_gauge` and `rack` track: the source's network.
+    pub railways: RailGeometryNetwork,
+    /// `light_rail` track, kept apart for the light-rail-tagged track tier.
+    pub light_rail: Option<RailGeometryNetwork>,
+}
+
 #[derive(Clone, Debug)]
 pub struct RailGeometryNetwork {
     nodes: Vec<GeoPoint>,
@@ -375,6 +384,16 @@ impl RailGeometryNetwork {
     }
 
     pub fn load_geofabrik_railways_gpkg(path: &Path) -> Result<Self> {
+        Self::load_geofabrik_railways_gpkg_layers(path).map(|layers| layers.railways)
+    }
+
+    /// Reads a Geofabrik railways GeoPackage once and splits it into the
+    /// supported railway network (see [`geofabrik_fclass_is_supported_railway`])
+    /// and, separately, the track tagged `light_rail` (see
+    /// [`geofabrik_fclass_is_light_rail_tagged_track`]). The light-rail layer
+    /// never joins the main network: it only feeds the guarded
+    /// light-rail-tagged track tier.
+    pub fn load_geofabrik_railways_gpkg_layers(path: &Path) -> Result<GeofabrikRailwayLayers> {
         let (connection, extracted_path) = open_gpkg_connection(path)?;
         let railways_table = resolve_geofabrik_railways_table(&connection).with_context(|| {
             format!(
@@ -397,14 +416,19 @@ impl RailGeometryNetwork {
             )
         })?;
         let mut polylines = Vec::<Vec<GeoPoint>>::new();
+        let mut light_rail_polylines = Vec::<Vec<GeoPoint>>::new();
 
         while let Some(row) = rows.next()? {
             let fclass = row.get::<_, Option<String>>(1)?.unwrap_or_default();
-            if !geofabrik_fclass_is_supported_railway(&fclass) {
+            let target = if geofabrik_fclass_is_supported_railway(&fclass) {
+                &mut polylines
+            } else if geofabrik_fclass_is_light_rail_tagged_track(&fclass) {
+                &mut light_rail_polylines
+            } else {
                 continue;
-            }
+            };
             let geom = row.get::<_, Vec<u8>>(0)?;
-            polylines.extend(parse_gpkg_lines(&geom)?);
+            target.extend(parse_gpkg_lines(&geom)?);
         }
 
         drop(rows);
@@ -414,7 +438,11 @@ impl RailGeometryNetwork {
             let _ = fs::remove_file(extracted_path);
         }
 
-        Ok(build_network_from_polylines(&polylines))
+        Ok(GeofabrikRailwayLayers {
+            railways: build_network_from_polylines(&polylines),
+            light_rail: (!light_rail_polylines.is_empty())
+                .then(|| build_network_from_polylines(&light_rail_polylines)),
+        })
     }
 
     /// Out-of-service railway track (under works or disused, track still in
@@ -431,6 +459,22 @@ impl RailGeometryNetwork {
             .filter(|line| line.len() >= 2)
             .collect::<Vec<_>>();
         Ok(build_network_from_polylines(&polylines))
+    }
+
+    /// Loads a rail geometry source with its registry loader, plus its
+    /// light-rail-tagged track layer when the loader has one (Geofabrik
+    /// GeoPackages), read in the same pass.
+    pub fn load_with_loader_and_light_rail(
+        path: &Path,
+        loader: &GeometryAuthorityLoader,
+    ) -> Result<(Self, Option<Self>)> {
+        match loader {
+            GeometryAuthorityLoader::GeofabrikRailwaysGpkg => {
+                let layers = Self::load_geofabrik_railways_gpkg_layers(path)?;
+                Ok((layers.railways, layers.light_rail))
+            }
+            _ => Ok((Self::load_with_loader(path, loader)?, None)),
+        }
     }
 
     /// Loads a rail geometry source with its registry loader.
@@ -960,9 +1004,26 @@ fn extracted_gpkg_is_fresh(zip_path: &Path, extracted_path: &Path) -> Result<boo
 /// Deliberately excluded: `tram`, `subway`, `light_rail`, `monorail`,
 /// `miniature_railway` and `funicular` are not part of the rail services the
 /// pipeline keeps, and letting them into the graph would create urban
-/// shortcuts between heavy-rail stations.
+/// shortcuts between heavy-rail stations. `light_rail` track is read into a
+/// separate layer for the guarded light-rail-tagged track tier only (see
+/// [`geofabrik_fclass_is_light_rail_tagged_track`]).
 fn geofabrik_fclass_is_supported_railway(fclass: &str) -> bool {
     matches!(fclass, "rail" | "narrow_gauge" | "rack")
+}
+
+/// Geofabrik `gis_osm_railways_free` classes of the light-rail-tagged track
+/// tier: `light_rail` only.
+///
+/// OpenStreetMap tags some heavy suburban railways `railway=light_rail`
+/// because of their electrification or signalling, not because trams run on
+/// them: the Hamburg S-Bahn (DB, EBO heavy rail) is mapped that way, so the
+/// S1 hop Rissen-Wedel has no `rail` track at all. This class stays out of
+/// the main networks (see [`geofabrik_fclass_is_supported_railway`]); it is
+/// only a guarded last-resort tier for heavy and suburban rail route types.
+/// `tram`, `subway`, `monorail`, `miniature_railway` and `funicular` stay
+/// excluded everywhere.
+fn geofabrik_fclass_is_light_rail_tagged_track(fclass: &str) -> bool {
+    fclass == "light_rail"
 }
 
 fn parse_gpkg_lines(blob: &[u8]) -> Result<Vec<Vec<GeoPoint>>> {
@@ -2147,6 +2208,58 @@ mod tests {
             .expect("route should cross the rack section");
         let length = polyline_distance_meters(&route);
         assert!((11_000..12_500).contains(&length), "length={length}");
+
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn geofabrik_gpkg_layers_keep_light_rail_out_of_the_main_network() {
+        // Hamburg S-Bahn style: `rail` track to Blankenese, then `light_rail`
+        // to Wedel, plus a tram line that no layer may use.
+        let path = write_test_gpkg().expect("gpkg should be created");
+        let connection = Connection::open(&path).expect("gpkg should open");
+        for (osm_id, code, fclass, points) in [
+            (20i64, 6101i64, "rail", [(9.80, 53.58), (9.76, 53.58)]),
+            (21, 6103, "light_rail", [(9.76, 53.58), (9.70, 53.58)]),
+            (22, 6104, "tram", [(9.70, 53.58), (9.65, 53.58)]),
+        ] {
+            connection
+                .execute(
+                    "INSERT INTO gis_osm_railways_free (osm_id, code, fclass, geom) VALUES (?1, ?2, ?3, ?4)",
+                    (osm_id, code, fclass, encode_gpkg_linestring(&points)),
+                )
+                .expect("row should insert");
+        }
+        drop(connection);
+        let layers = RailGeometryNetwork::load_geofabrik_railways_gpkg_layers(&path)
+            .expect("layers should parse");
+        let rissen = crate::test_util::point(53.58, 9.76);
+        let wedel = crate::test_util::point(53.58, 9.70);
+        let tram_end = crate::test_util::point(53.58, 9.65);
+
+        // The main network is unchanged: no route onto light-rail track.
+        let main_route = layers.railways.route_polyline(rissen, wedel);
+        assert!(main_route.is_none_or(|route| {
+            route
+                .iter()
+                .all(|point| point.lon() > 9.75 || point.lon() < 9.70)
+        }));
+        let light_rail = layers.light_rail.expect("light-rail layer");
+        let route = light_rail
+            .route_polyline(rissen, wedel)
+            .expect("light-rail layer routes Rissen-Wedel");
+        assert!((3_500..4_500).contains(&polyline_distance_meters(&route)));
+        // Tram track is in neither layer.
+        assert!(
+            light_rail
+                .nearest_nodes_with_distance(tram_end, 1_000, 1)
+                .is_empty()
+        );
+        assert!(
+            !geofabrik_fclass_is_light_rail_tagged_track("tram")
+                && !geofabrik_fclass_is_light_rail_tagged_track("subway")
+                && !geofabrik_fclass_is_light_rail_tagged_track("rail")
+        );
 
         let _ = fs::remove_file(path);
     }

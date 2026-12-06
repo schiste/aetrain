@@ -247,8 +247,19 @@ OVapi international shapes cross Germany in 33-501 km chords).
 The pipeline applies the same rule when it builds geometries: a degenerate
 shape segment or railway path is treated as missing, the hop falls through
 to the next tier (primary authority, shape, fallback OSM network,
-out-of-service track) and becomes a `straight_line_fallback` only if no tier
-has real track. The aggregate never lets a degenerate geometry win a merge or
+light-rail-tagged track, out-of-service track) and becomes a
+`straight_line_fallback` only if no tier has real track.
+
+The light-rail-tagged track tier reads the `light_rail` class of the
+target's Geofabrik GeoPackages (same pass, separate layer; the main networks
+keep `rail`, `narrow_gauge` and `rack` only), merged with the primary
+authority. OpenStreetMap tags some heavy suburban railways `light_rail`: the
+Hamburg S-Bahn is mapped that way, so the S1 hop Rissen-Wedel has no `rail`
+track. The tier is consulted only for hops of GTFS route types 2 and
+100-117 (109 is S-Bahn), never for tram, metro or light-rail route types,
+and never for road-replacement feeds; its paths go through the same
+plausibility, speed and degenerate checks (provenance
+`geometry:light-rail-tagged-track-tier`). The aggregate never lets a degenerate geometry win a merge or
 a duration re-pick, and downgrades any that remain to a straight line
 (provenance `geometry:degenerate-polyline-rejected`, counter
 `degenerate_route_geometry_rejected_count`) before the aggregate authority
