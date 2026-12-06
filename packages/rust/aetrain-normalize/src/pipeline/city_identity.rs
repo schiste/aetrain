@@ -42,6 +42,7 @@ pub(super) fn apply_cross_feed_identity(
     inputs: &[AggregateTargetInput],
     merged: &mut MergedCityOutput,
     external_station_qids: &BTreeMap<aetrain_domain::StationId, String>,
+    settlements: Option<&SettlementNameIndex>,
     aggregate_source_id: &str,
 ) -> CrossFeedIdentity {
     let feed_stations = inputs
@@ -55,7 +56,7 @@ pub(super) fn apply_cross_feed_identity(
         })
         .collect::<Vec<_>>();
     let StationIdentityOutcome { remap, report } =
-        unify_stations(&feed_stations, external_station_qids);
+        unify_stations(&feed_stations, external_station_qids, settlements);
 
     // Cities reference canonical stations from here on.
     for city in &mut merged.cities {
@@ -70,7 +71,14 @@ pub(super) fn apply_cross_feed_identity(
     }
 
     let mut city_stats = CityIdentityStats::default();
-    let city_merges = unify_cities(inputs, merged, &remap, aggregate_source_id, &mut city_stats);
+    let city_merges = unify_cities(
+        inputs,
+        merged,
+        &remap,
+        settlements,
+        aggregate_source_id,
+        &mut city_stats,
+    );
     CrossFeedIdentity {
         station_remap: remap,
         station_report: report,
@@ -89,6 +97,7 @@ fn unify_cities(
     inputs: &[AggregateTargetInput],
     merged: &mut MergedCityOutput,
     station_remap: &StationIdRemap,
+    settlements: Option<&SettlementNameIndex>,
     aggregate_source_id: &str,
     stats: &mut CityIdentityStats,
 ) -> BTreeMap<aetrain_domain::CityId, aetrain_domain::CityId> {
@@ -208,10 +217,12 @@ fn unify_cities(
         if members.len() < 2 {
             continue;
         }
-        let canonical =
-            choose_canonical_city(members.iter().map(|position| &merged.cities[*position]))
-                .city_id
-                .clone();
+        let canonical = choose_cross_feed_canonical_city(
+            members.iter().map(|position| &merged.cities[*position]),
+            settlements,
+        )
+        .city_id
+        .clone();
         let canonical_matches_geometry = merged
             .cities
             .iter()
@@ -262,6 +273,47 @@ fn unify_cities(
     merges
 }
 
+/// Population of the settlement a city's own name denotes (0 when the name is
+/// not a known settlement, or says more than the settlement name).
+fn city_settlement_population(
+    city: &aetrain_domain::City,
+    settlements: Option<&SettlementNameIndex>,
+) -> u64 {
+    settlements
+        .and_then(|index| index.settlement_of(&city.display_name, city.location))
+        .filter(|found| residual_is_main_station_only(&found.residual))
+        .map_or(0, |found| found.population)
+}
+
+/// Surviving city of a cross-feed group: a city whose country agrees with the
+/// country polygon wins (as in [`choose_canonical_city`]); then the city whose
+/// name is the larger settlement. One feed's city can hold stations another
+/// feed files under separate cities (SNCB's "München" holds München-Pasing,
+/// DELFI has "Pasing" on its own), and the group must keep the name München,
+/// not the district that happened to have more stop places.
+fn choose_cross_feed_canonical_city<'a>(
+    cities: impl Iterator<Item = &'a aetrain_domain::City>,
+    settlements: Option<&SettlementNameIndex>,
+) -> &'a aetrain_domain::City {
+    let index = crate::CountryIndex::embedded();
+    cities
+        .map(|city| {
+            (
+                city_country_matches_geometry(index, city),
+                city_settlement_population(city, settlements),
+                city,
+            )
+        })
+        .max_by(|left, right| {
+            left.0
+                .cmp(&right.0)
+                .then_with(|| left.1.cmp(&right.1))
+                .then_with(|| canonical_city_rank(left.2).cmp(&canonical_city_rank(right.2)))
+        })
+        .map(|(_, _, city)| city)
+        .expect("city merge component should not be empty")
+}
+
 pub(super) fn insert_cross_feed_identity_counters(
     counters: &mut BTreeMap<String, u64>,
     identity: &CrossFeedIdentity,
@@ -300,6 +352,10 @@ pub(super) fn insert_cross_feed_identity_counters(
         (
             "station_identity_merged_by_name_and_distance_count",
             stats.merged_by_name_and_distance_count,
+        ),
+        (
+            "station_identity_merged_by_settlement_name_count",
+            stats.merged_by_settlement_name_count,
         ),
         (
             "station_identity_merged_by_close_compatible_name_count",
@@ -437,7 +493,8 @@ mod tests {
                 .flat_map(|input| input.canonical.cities.clone())
                 .collect(),
         );
-        let identity = apply_cross_feed_identity(&inputs, &mut output, &BTreeMap::new(), "europe");
+        let identity =
+            apply_cross_feed_identity(&inputs, &mut output, &BTreeMap::new(), None, "europe");
         assert_eq!(output.cities.len(), 1);
         assert_eq!(output.cities[0].city_id.as_str(), "praha-cz-1");
         assert_eq!(output.cities[0].country_code, "CZ");
@@ -509,9 +566,44 @@ mod tests {
                 .flat_map(|input| input.canonical.cities.clone())
                 .collect(),
         );
-        let identity = apply_cross_feed_identity(&inputs, &mut output, &BTreeMap::new(), "europe");
+        let identity =
+            apply_cross_feed_identity(&inputs, &mut output, &BTreeMap::new(), None, "europe");
         assert_eq!(output.cities.len(), 2);
         assert_eq!(identity.city_stats.skipped_far_apart_count, 1);
+    }
+
+    #[test]
+    fn cross_feed_group_keeps_the_name_of_the_larger_settlement() {
+        let mut settlements = SettlementNameIndex::default();
+        for name in ["München", "Munich"] {
+            settlements.insert(
+                name,
+                0,
+                GeoPoint::new(48.1371, 11.5754).expect("point"),
+                1_505_036,
+            );
+        }
+        let munchen = city("munchen-de", "Munchen", "DE", 48.1402, 11.5600, &["s1"]);
+        let pasing = city(
+            "pasing-de",
+            "Pasing",
+            "DE",
+            48.1492,
+            11.4599,
+            &["s2", "s3", "s4", "s5"],
+        );
+        let members = [pasing.clone(), munchen.clone()];
+        let chosen = choose_cross_feed_canonical_city(members.iter(), Some(&settlements));
+        assert_eq!(chosen.city_id, munchen.city_id);
+        // Without settlement knowledge the station count decides, as before.
+        let chosen = choose_cross_feed_canonical_city(members.iter(), None);
+        assert_eq!(chosen.city_id, pasing.city_id);
+        // A foreign ghost (country disagrees with the polygon) still loses,
+        // however large the settlement its name denotes.
+        let ghost = city("munich-zz", "Munich", "ZZ", 48.1401, 11.5587, &["s6"]);
+        let members = [ghost, pasing.clone()];
+        let chosen = choose_cross_feed_canonical_city(members.iter(), Some(&settlements));
+        assert_eq!(chosen.city_id, pasing.city_id);
     }
 
     fn test_input(

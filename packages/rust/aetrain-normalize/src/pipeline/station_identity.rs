@@ -13,8 +13,12 @@
 //!
 //! 1. `uic`: same normalized 7-digit UIC code (see [`extract_uic_candidates`]).
 //! 2. `wikidata_qid`: same Wikidata station QID.
-//! 3. `name_and_distance`: strongly matching names AND distance <= 300 m.
-//! 4. `close_compatible_name`: distance <= 80 m AND compatible names.
+//! 3. `name_and_distance`: strongly matching names (or a dual-place name
+//!    "A - B" whose part A strongly matches) AND distance <= 300 m.
+//! 4. `settlement_name`: both names start with the same Wikidata settlement
+//!    (under any of its names, so exonyms match: "Trèves" / "Trier Hbf") and
+//!    say nothing else beyond a main-station marker, AND distance <= 300 m.
+//! 5. `close_compatible_name`: distance <= 80 m AND compatible names.
 //!
 //! Distance alone never merges. Guards shared by every rule:
 //!
@@ -27,7 +31,9 @@
 //! * UIC/QID agreement across more than 3 km is a data error, not a match;
 //! * distance-based matches must be unique in each direction (one candidate
 //!   per other feed); otherwise the pair is recorded as an ambiguity and
-//!   nothing is merged.
+//!   nothing is merged. Candidates of one feed that carry the same name are
+//!   that feed's duplicate listing of one station, not an ambiguity: the best
+//!   of them is taken.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -68,8 +74,8 @@ impl StationIdRemap {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StationIdentityEvidence {
-    /// `same_station_id`, `uic`, `wikidata_qid`, `name_and_distance` or
-    /// `close_compatible_name`.
+    /// `same_station_id`, `uic`, `wikidata_qid`, `name_and_distance`,
+    /// `settlement_name` or `close_compatible_name`.
     pub kind: String,
     pub detail: String,
 }
@@ -113,6 +119,8 @@ pub struct StationIdentityStats {
     pub merged_by_uic_count: u64,
     pub merged_by_wikidata_qid_count: u64,
     pub merged_by_name_and_distance_count: u64,
+    #[serde(default)]
+    pub merged_by_settlement_name_count: u64,
     pub merged_by_close_compatible_name_count: u64,
     pub ambiguity_count: u64,
 }
@@ -454,6 +462,128 @@ fn names_compatible(left: &BTreeSet<String>, right: &BTreeSet<String>) -> bool {
     shared / union >= 0.5
 }
 
+/// Cores of the parts of a dual-place station name written "A - B" (SNCF:
+/// "Chambéry - Challes-les-Eaux", "Landaul - Mendon"). Only the spaced
+/// hyphen separates places; "Trier-Zewen" is one place.
+fn dual_name_part_cores(name: &str) -> Vec<BTreeSet<String>> {
+    if !name.contains(" - ") {
+        return Vec::new();
+    }
+    name.split(" - ")
+        .map(station_name_core)
+        .filter(|core| !core.is_empty())
+        .collect()
+}
+
+// --- settlement names ----------------------------------------------------
+
+/// A Wikidata settlement must lie this close to a station to name it.
+const SETTLEMENT_MATCH_MAX_DISTANCE_METERS: f64 = 15_000.0;
+
+/// Wikidata settlement names (labels in every language, native names,
+/// aliases), normalized, for recognising the same place under an exonym:
+/// SNCF "Trèves" / DELFI "Trier, Hauptbahnhof", SNCF "Francfort sur le Main" /
+/// DELFI "Frankfurt (Main) Hauptbahnhof", SNCB "Vilvorde" / DELFI "Vilvoorde".
+#[derive(Clone, Debug, Default)]
+pub(super) struct SettlementNameIndex {
+    /// normalized name -> (entity index, location, population)
+    by_name: std::collections::HashMap<String, Vec<(usize, GeoPoint, u64)>>,
+}
+
+/// The settlement a station name starts with, and what the name says beyond it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct SettlementMatch {
+    pub(super) entity: usize,
+    pub(super) population: u64,
+    /// Station-name core of the words after the settlement name.
+    pub(super) residual: BTreeSet<String>,
+}
+
+impl SettlementNameIndex {
+    pub(super) fn from_snapshot(snapshot: &crate::WikidataSnapshot) -> Self {
+        let mut index = Self::default();
+        for (entity_index, entity) in snapshot.entities.iter().enumerate() {
+            let Ok(location) = GeoPoint::new(entity.lat, entity.lon) else {
+                continue;
+            };
+            let population = entity.population.unwrap_or(0);
+            let names = entity
+                .all_names()
+                .iter()
+                .map(|name| normalize_name(name))
+                .filter(|name| !name.is_empty())
+                .collect::<BTreeSet<_>>();
+            for name in names {
+                index
+                    .by_name
+                    .entry(name)
+                    .or_default()
+                    .push((entity_index, location, population));
+            }
+        }
+        index
+    }
+
+    #[cfg(test)]
+    pub(super) fn insert(
+        &mut self,
+        name: &str,
+        entity: usize,
+        location: GeoPoint,
+        population: u64,
+    ) {
+        self.by_name
+            .entry(normalize_name(name))
+            .or_default()
+            .push((entity, location, population));
+    }
+
+    /// Longest leading run of words of `name` that is the name of a settlement
+    /// near `location` (the most populous one if several share the name).
+    pub(super) fn settlement_of(&self, name: &str, location: GeoPoint) -> Option<SettlementMatch> {
+        let normalized = normalize_name(name);
+        let tokens = normalized.split_whitespace().collect::<Vec<_>>();
+        for prefix_len in (1..=tokens.len()).rev() {
+            let Some(entries) = self.by_name.get(&tokens[..prefix_len].join(" ")) else {
+                continue;
+            };
+            let best = entries
+                .iter()
+                .filter(|(_, point, _)| {
+                    geo_distance_meters(location, *point) <= SETTLEMENT_MATCH_MAX_DISTANCE_METERS
+                })
+                .max_by(|left, right| left.2.cmp(&right.2).then_with(|| right.0.cmp(&left.0)));
+            if let Some((entity, _, population)) = best {
+                return Some(SettlementMatch {
+                    entity: *entity,
+                    population: *population,
+                    residual: station_name_core(&tokens[prefix_len..].join(" ")),
+                });
+            }
+        }
+        None
+    }
+}
+
+/// Words that may differ between two names of one station once the place
+/// itself is identified: the main-station marker and descriptors.
+pub(super) fn residual_is_main_station_only(residual: &BTreeSet<String>) -> bool {
+    residual
+        .iter()
+        .all(|token| token == "main" || DESCRIPTOR_TOKENS.contains(&token.as_str()))
+}
+
+fn settlements_match(left: &[SettlementMatch], right: &[SettlementMatch]) -> bool {
+    left.iter().any(|left| {
+        right.iter().any(|right| {
+            left.entity == right.entity
+                && (left.residual == right.residual
+                    || (residual_is_main_station_only(&left.residual)
+                        && residual_is_main_station_only(&right.residual)))
+        })
+    })
+}
+
 // --- clustering ----------------------------------------------------------
 
 struct Node {
@@ -461,6 +591,10 @@ struct Node {
     feeds: BTreeSet<String>,
     display_name: String,
     name_cores: Vec<BTreeSet<String>>,
+    /// Cores of the place parts of "A - B" names.
+    part_cores: Vec<BTreeSet<String>>,
+    /// Settlements the station's names start with.
+    settlements: Vec<SettlementMatch>,
     location: GeoPoint,
     uic_keys: Vec<UicKey>,
     qid: Option<String>,
@@ -472,6 +606,7 @@ enum Rule {
     Uic,
     Qid,
     NameAndDistance,
+    SettlementName,
     CloseCompatibleName,
 }
 
@@ -481,6 +616,7 @@ impl Rule {
             Rule::Uic => "uic",
             Rule::Qid => "wikidata_qid",
             Rule::NameAndDistance => "name_and_distance",
+            Rule::SettlementName => "settlement_name",
             Rule::CloseCompatibleName => "close_compatible_name",
         }
     }
@@ -515,6 +651,7 @@ impl Union {
 pub(super) fn unify_stations(
     feed_stations: &[(&str, &Station)],
     external_qids: &BTreeMap<StationId, String>,
+    settlements: Option<&SettlementNameIndex>,
 ) -> StationIdentityOutcome {
     let mut stats = StationIdentityStats {
         input_station_count: feed_stations.len() as u64,
@@ -532,6 +669,8 @@ pub(super) fn unify_stations(
                 feeds: BTreeSet::new(),
                 display_name: station.display_name.clone(),
                 name_cores: Vec::new(),
+                part_cores: Vec::new(),
+                settlements: Vec::new(),
                 location: station.location,
                 uic_keys: Vec::new(),
                 qid: None,
@@ -548,6 +687,17 @@ pub(super) fn unify_stations(
             let core = station_name_core(name);
             if !core.is_empty() && !node.name_cores.contains(&core) {
                 node.name_cores.push(core);
+            }
+            for core in dual_name_part_cores(name) {
+                if !node.part_cores.contains(&core) {
+                    node.part_cores.push(core);
+                }
+            }
+            if let Some(found) =
+                settlements.and_then(|index| index.settlement_of(name, station.location))
+                && !node.settlements.contains(&found)
+            {
+                node.settlements.push(found);
             }
         }
         for key in station_uic_keys(station) {
@@ -685,12 +835,54 @@ pub(super) fn unify_stations(
                 .insert(*left);
         }
     }
+    // Several candidates in one other feed are not ambiguous when that feed
+    // simply lists the same station more than once under one name (DELFI's
+    // "Landau, Hauptbahnhof" as de:07313:8304 and de:07313:8304_G, or four
+    // "München Hbf" stop places): they are the same station to the matching
+    // node, so it takes the best of them (strongest rule, then nearest) and
+    // leaves the others to that feed's own clustering.
+    let pair_rule = spatial
+        .iter()
+        .map(|(rule, left, right, _)| ((*left.min(right), *left.max(right)), *rule))
+        .collect::<BTreeMap<_, _>>();
+    let mut suppressed_pairs = BTreeSet::<(usize, usize)>::new();
     let mut ambiguous_nodes = BTreeSet::<usize>::new();
     for ((node, _), partners) in &partner_count {
-        if partners.len() > 1 {
+        if partners.len() < 2 {
+            continue;
+        }
+        let partners = partners.iter().copied().collect::<Vec<_>>();
+        if !same_named_siblings(&nodes, &partners) {
             ambiguous_nodes.insert(*node);
+            continue;
+        }
+        let best = partners
+            .iter()
+            .copied()
+            .min_by(|left, right| {
+                let key = |other: usize| {
+                    (
+                        pair_rule[&((*node).min(other), (*node).max(other))],
+                        geo_distance_meters(nodes[*node].location, nodes[other].location),
+                    )
+                };
+                let (left_key, right_key) = (key(*left), key(*right));
+                left_key
+                    .0
+                    .cmp(&right_key.0)
+                    .then_with(|| left_key.1.total_cmp(&right_key.1))
+                    .then_with(|| left.cmp(right))
+            })
+            .expect("at least two partners");
+        for other in partners {
+            if other != best {
+                suppressed_pairs.insert(((*node).min(other), (*node).max(other)));
+            }
         }
     }
+    spatial.retain(|(_, left, right, _)| {
+        !suppressed_pairs.contains(&((*left).min(*right), (*left).max(*right)))
+    });
     for node in &ambiguous_nodes {
         let mut involved = BTreeSet::from([*node]);
         for (_, left, right, _) in &spatial {
@@ -806,6 +998,7 @@ pub(super) fn unify_stations(
             Rule::Uic => stats.merged_by_uic_count += 1,
             Rule::Qid => stats.merged_by_wikidata_qid_count += 1,
             Rule::NameAndDistance => stats.merged_by_name_and_distance_count += 1,
+            Rule::SettlementName => stats.merged_by_settlement_name_count += 1,
             Rule::CloseCompatibleName => stats.merged_by_close_compatible_name_count += 1,
         }
     }
@@ -880,8 +1073,37 @@ pub(super) fn unify_stations(
     }
 }
 
+/// Candidates of one feed that carry the very same name (an identical name
+/// core shared pairwise): one feed's duplicate listing of one station.
+fn same_named_siblings(nodes: &[Node], candidates: &[usize]) -> bool {
+    candidates.iter().enumerate().all(|(offset, left)| {
+        candidates[offset + 1..].iter().all(|right| {
+            nodes[*left]
+                .name_cores
+                .iter()
+                .any(|core| nodes[*right].name_cores.contains(core))
+        })
+    })
+}
+
 fn best_name_rule(left: &Node, right: &Node, distance: f64) -> Option<Rule> {
     let mut best = None::<Rule>;
+    if distance <= STATION_IDENTITY_NAME_MAX_DISTANCE_METERS {
+        // A dual-place name "A - B" names place A as fully as "A" does.
+        let part_match = left.part_cores.iter().any(|part| {
+            right
+                .name_cores
+                .iter()
+                .any(|core| names_strongly_match(part, core))
+        }) || right.part_cores.iter().any(|part| {
+            left.name_cores
+                .iter()
+                .any(|core| names_strongly_match(part, core))
+        });
+        if part_match {
+            return Some(Rule::NameAndDistance);
+        }
+    }
     for left_core in &left.name_cores {
         for right_core in &right.name_cores {
             if names_strongly_match(left_core, right_core)
@@ -895,6 +1117,11 @@ fn best_name_rule(left: &Node, right: &Node, distance: f64) -> Option<Rule> {
                 best = Some(Rule::CloseCompatibleName);
             }
         }
+    }
+    if distance <= STATION_IDENTITY_NAME_MAX_DISTANCE_METERS
+        && settlements_match(&left.settlements, &right.settlements)
+    {
+        return Some(Rule::SettlementName);
     }
     if best.is_none()
         && distance <= STATION_IDENTITY_CLOSE_MAX_DISTANCE_METERS
@@ -972,7 +1199,7 @@ mod tests {
             .iter()
             .map(|(feed, station)| (*feed, station))
             .collect::<Vec<_>>();
-        unify_stations(&refs, &BTreeMap::new())
+        unify_stations(&refs, &BTreeMap::new(), None)
     }
 
     fn sid(id: &str) -> StationId {
@@ -1069,7 +1296,7 @@ mod tests {
             (sid("station-a-1"), "Q1234".to_string()),
             (sid("station-b-1"), "Q1234".to_string()),
         ]);
-        let outcome = unify_stations(&[("sncf", &left), ("db", &right)], &qids);
+        let outcome = unify_stations(&[("sncf", &left), ("db", &right)], &qids, None);
         assert_eq!(outcome.report.stats.merged_by_wikidata_qid_count, 1);
     }
 
@@ -1207,8 +1434,14 @@ mod tests {
     fn ambiguous_distance_candidates_are_recorded_not_guessed() {
         let outcome = run(&[
             ("a", station("station-a-1", "Bern", 46.9489, 7.4391, "a:1")),
-            ("b", station("station-b-1", "Bern", 46.9490, 7.4392, "b:1")),
-            ("b", station("station-b-2", "Bern", 46.9491, 7.4390, "b:2")),
+            (
+                "b",
+                station("station-b-1", "Bern Wankdorf", 46.9490, 7.4392, "b:1"),
+            ),
+            (
+                "b",
+                station("station-b-2", "Bern Bümpliz", 46.9491, 7.4390, "b:2"),
+            ),
         ]);
         assert!(outcome.remap.is_empty());
         assert!(
@@ -1217,6 +1450,23 @@ mod tests {
                 .ambiguities
                 .iter()
                 .any(|ambiguity| ambiguity.kind == "ambiguous_candidates")
+        );
+    }
+
+    #[test]
+    fn same_named_distance_candidates_take_the_nearest() {
+        let outcome = run(&[
+            ("a", station("station-a-1", "Bern", 46.9489, 7.4391, "a:1")),
+            ("b", station("station-b-1", "Bern", 46.9490, 7.4392, "b:1")),
+            ("b", station("station-b-2", "Bern", 46.9493, 7.4388, "b:2")),
+        ]);
+        assert_eq!(
+            outcome.remap.resolve(&sid("station-a-1")),
+            outcome.remap.resolve(&sid("station-b-1"))
+        );
+        assert_ne!(
+            outcome.remap.resolve(&sid("station-b-1")),
+            outcome.remap.resolve(&sid("station-b-2"))
         );
     }
 
@@ -1289,5 +1539,262 @@ mod tests {
             outcome.report.canonical_stations[0].evidence[0].kind,
             "same_station_id"
         );
+    }
+
+    fn run_with(
+        stations: &[(&str, Station)],
+        settlements: &SettlementNameIndex,
+    ) -> StationIdentityOutcome {
+        let refs = stations
+            .iter()
+            .map(|(feed, station)| (*feed, station))
+            .collect::<Vec<_>>();
+        unify_stations(&refs, &BTreeMap::new(), Some(settlements))
+    }
+
+    fn point(lat: f64, lon: f64) -> GeoPoint {
+        GeoPoint::new(lat, lon).expect("point")
+    }
+
+    #[test]
+    fn duplicate_listing_in_one_feed_is_not_an_ambiguity() {
+        // SNCF lists Landau (Pfalz) Hbf once, DELFI twice (8304 and 8304_G).
+        let outcome = run(&[
+            (
+                "sncf",
+                station(
+                    "station-sncf-landau",
+                    "Landau (Pfalz) Hbf",
+                    49.1982,
+                    8.1260,
+                    "s:1",
+                ),
+            ),
+            (
+                "delfi",
+                station(
+                    "station-delfi-a",
+                    "Landau, Hauptbahnhof",
+                    49.19796,
+                    8.125998,
+                    "d:8304",
+                ),
+            ),
+            (
+                "delfi",
+                station(
+                    "station-delfi-b",
+                    "Landau, Hauptbahnhof",
+                    49.197741,
+                    8.126204,
+                    "d:8304_G",
+                ),
+            ),
+        ]);
+        assert!(
+            outcome
+                .report
+                .ambiguities
+                .iter()
+                .all(|ambiguity| ambiguity.kind != "ambiguous_candidates")
+        );
+        // The nearer DELFI listing is the match; the other one stays DELFI's.
+        assert_eq!(
+            outcome.remap.resolve(&sid("station-sncf-landau")),
+            outcome.remap.resolve(&sid("station-delfi-a"))
+        );
+        assert_ne!(
+            outcome.remap.resolve(&sid("station-delfi-a")),
+            outcome.remap.resolve(&sid("station-delfi-b"))
+        );
+    }
+
+    #[test]
+    fn differently_named_candidates_in_one_feed_stay_ambiguous() {
+        let outcome = run(&[
+            (
+                "sbb",
+                station("station-sbb-basel", "Basel", 47.5476, 7.5897, "a:1"),
+            ),
+            (
+                "db",
+                station("station-db-sbb", "Basel SBB", 47.5474, 7.5895, "b:1"),
+            ),
+            (
+                "db",
+                station("station-db-bad", "Basel Bad Bf", 47.5478, 7.5899, "b:2"),
+            ),
+        ]);
+        assert!(
+            outcome
+                .report
+                .ambiguities
+                .iter()
+                .any(|ambiguity| ambiguity.kind == "ambiguous_candidates")
+        );
+        assert!(outcome.remap.is_empty());
+    }
+
+    fn settlement_index() -> SettlementNameIndex {
+        let mut index = SettlementNameIndex::default();
+        for name in ["Trier", "Trèves", "Treveris"] {
+            index.insert(name, 0, point(49.7499, 6.6371), 105_054);
+        }
+        for name in ["Frankfurt", "Francfort-sur-le-Main", "Frankfurt am Main"] {
+            index.insert(name, 1, point(50.1106, 8.6820), 760_656);
+        }
+        index.insert("Konz", 2, point(49.7000, 6.5800), 18_000);
+        index
+    }
+
+    #[test]
+    fn settlement_exonyms_identify_the_same_station() {
+        let index = settlement_index();
+        let outcome = run_with(
+            &[
+                (
+                    "sncf",
+                    station("station-sncf-treves", "Trèves", 49.7568, 6.6522, "s:1"),
+                ),
+                (
+                    "delfi",
+                    station(
+                        "station-delfi-trier",
+                        "Trier, Hauptbahnhof",
+                        49.756846,
+                        6.652453,
+                        "d:1",
+                    ),
+                ),
+                (
+                    "sncf",
+                    station(
+                        "station-sncf-ffm",
+                        "Francfort sur le Main",
+                        50.1073,
+                        8.6624,
+                        "s:2",
+                    ),
+                ),
+                (
+                    "delfi",
+                    station(
+                        "station-delfi-ffm",
+                        "Frankfurt (Main) Hauptbahnhof",
+                        50.106682,
+                        8.662828,
+                        "d:2",
+                    ),
+                ),
+                (
+                    "delfi",
+                    station(
+                        "station-delfi-ffm-tief",
+                        "Frankfurt (Main) Hauptbahnhof tief",
+                        50.10711,
+                        8.662561,
+                        "d:3",
+                    ),
+                ),
+            ],
+            &index,
+        );
+        assert_eq!(outcome.report.stats.merged_by_settlement_name_count, 2);
+        assert_eq!(
+            outcome.remap.resolve(&sid("station-sncf-treves")),
+            outcome.remap.resolve(&sid("station-delfi-trier"))
+        );
+        assert_eq!(
+            outcome.remap.resolve(&sid("station-sncf-ffm")),
+            outcome.remap.resolve(&sid("station-delfi-ffm"))
+        );
+        // "tief" is another platform level: the name says more than the place.
+        assert_ne!(
+            outcome.remap.resolve(&sid("station-delfi-ffm-tief")),
+            outcome.remap.resolve(&sid("station-delfi-ffm"))
+        );
+    }
+
+    #[test]
+    fn settlement_rule_keeps_other_stations_and_places_apart() {
+        let index = settlement_index();
+        let outcome = run_with(
+            &[
+                // Same place, but the DELFI stop is the south station.
+                (
+                    "sncf",
+                    station("station-sncf-treves", "Trèves", 49.7450, 6.6365, "s:1"),
+                ),
+                (
+                    "delfi",
+                    station("station-delfi-sud", "Trier Süd", 49.7446, 6.6367, "d:1"),
+                ),
+                // Different settlements next to each other.
+                (
+                    "sncf",
+                    station("station-sncf-konz", "Konz", 49.7020, 6.5790, "s:2"),
+                ),
+                (
+                    "delfi",
+                    station("station-delfi-x", "Treveris", 49.7030, 6.5800, "d:2"),
+                ),
+            ],
+            &index,
+        );
+        assert_eq!(outcome.report.stats.merged_by_settlement_name_count, 0);
+        assert!(outcome.remap.is_empty());
+    }
+
+    #[test]
+    fn settlement_rule_needs_proximity() {
+        let index = settlement_index();
+        let outcome = run_with(
+            &[
+                (
+                    "sncf",
+                    station("station-sncf-treves", "Trèves", 49.7568, 6.6522, "s:1"),
+                ),
+                (
+                    "delfi",
+                    station("station-delfi-trier", "Trier", 49.7600, 6.6600, "d:1"),
+                ),
+            ],
+            &index,
+        );
+        assert!(outcome.remap.is_empty());
+    }
+
+    #[test]
+    fn dual_place_name_matches_its_first_place() {
+        let outcome = run(&[
+            (
+                "ovapi",
+                station("station-ov-chambery", "Chambéry", 45.571982, 5.91867, "o:1"),
+            ),
+            (
+                "sncf",
+                station(
+                    "station-sncf-chambery",
+                    "Chambéry - Challes-les-Eaux",
+                    45.571398,
+                    5.919650,
+                    "s:1",
+                ),
+            ),
+        ]);
+        assert_eq!(outcome.report.stats.merged_by_name_and_distance_count, 1);
+        // A hyphenated single place is not a dual name.
+        assert!(dual_name_part_cores("Trier-Zewen").is_empty());
+        let outcome = run(&[
+            (
+                "a",
+                station("station-a-trier", "Trier", 49.7200, 6.5809, "a:1"),
+            ),
+            (
+                "b",
+                station("station-b-zewen", "Trier-Zewen", 49.7212, 6.5820, "b:1"),
+            ),
+        ]);
+        assert!(outcome.remap.is_empty());
     }
 }

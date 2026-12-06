@@ -574,6 +574,81 @@ mod tests {
         assert!(issues.is_empty());
     }
 
+    fn leakage_city(id: &str, country: &str, lat: f64, lon: f64) -> City {
+        City {
+            city_id: CityId::new(id).expect("valid city id"),
+            slug: id.to_string(),
+            display_name: id.to_string(),
+            country_code: country.to_string(),
+            location: crate::test_util::point(lat, lon),
+            wikidata_qid: None,
+            population: None,
+            interest_score: None,
+            station_ids: Vec::new(),
+            aliases: Vec::new(),
+        }
+    }
+
+    fn leakage_edge(from: &City, to: &City, provenance: &str) -> TravelEdge {
+        TravelEdge {
+            from_city_id: from.city_id.clone(),
+            to_city_id: to.city_id.clone(),
+            duration_min: 10,
+            service_kind: ServiceKind::Rail,
+            service_class: ServiceClass::Regional,
+            change_count_estimate: Some(0),
+            itinerary: Default::default(),
+            source_confidence: 100,
+            provenance: vec![provenance.to_string()],
+        }
+    }
+
+    #[test]
+    fn foreign_feed_edge_where_domestic_feed_serves_neither_city_is_kept() {
+        // DB serves the Außerfernbahn in Tirol; no ÖBB edge reaches it.
+        let lermoos = leakage_city("lermoos-at", "AT", 47.4054, 10.8786);
+        let ehrwald = leakage_city("ehrwald-at", "AT", 47.4000, 10.9200);
+        // Leonding is served by ÖBB: DELFI's copy of the Westbahn hop is leakage.
+        let linz = leakage_city("linz-at", "AT", 48.2900, 14.2900);
+        let leonding = leakage_city("leonding-at", "AT", 48.2740, 14.2539);
+        let mut edges = vec![
+            leakage_edge(&lermoos, &ehrwald, "de-delfi-gtfs:RB-6"),
+            leakage_edge(&leonding, &linz, "de-delfi-gtfs:WB"),
+            // An ÖBB edge makes AT a country with its own feed.
+            leakage_edge(&linz, &leonding, "at-oebb-gtfs:R-1"),
+        ];
+        let mut edge_geometries = EdgeGeometryArtifact {
+            geometries: Vec::new(),
+        };
+        let mut issues = Vec::new();
+
+        let rejected = reject_foreign_domestic_feed_leakage(
+            &mut edges,
+            &mut edge_geometries,
+            &[
+                lermoos.clone(),
+                ehrwald.clone(),
+                linz.clone(),
+                leonding.clone(),
+            ],
+            "europe-validated",
+            &mut issues,
+        );
+
+        assert_eq!(rejected, 1);
+        assert!(
+            edges
+                .iter()
+                .any(|edge| edge.from_city_id == lermoos.city_id
+                    && edge.to_city_id == ehrwald.city_id)
+        );
+        assert!(
+            !edges.iter().any(
+                |edge| edge.from_city_id == leonding.city_id && edge.to_city_id == linz.city_id
+            )
+        );
+    }
+
     #[test]
     fn reject_foreign_cross_border_feed_leakage_removes_edge_and_geometry() {
         let amsterdam = City {

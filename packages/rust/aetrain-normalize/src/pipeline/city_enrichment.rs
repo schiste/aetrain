@@ -70,16 +70,29 @@ fn city_match_names(city: &aetrain_domain::City) -> BTreeSet<String> {
     names
 }
 
-pub(super) fn apply_wikidata_enrichment(
-    cities: &mut [aetrain_domain::City],
-    snapshot: &WikidataSnapshot,
-) -> (WikidataEnrichmentStats, SitelinksByCity) {
-    let entities = &snapshot.entities;
-    let mut stats = WikidataEnrichmentStats {
-        city_count: cities.len() as u64,
-        ..WikidataEnrichmentStats::default()
-    };
+enum Proposal {
+    ExistingQid(usize),
+    ByName(Candidate),
+}
 
+impl Proposal {
+    fn entity_index(&self) -> usize {
+        match self {
+            Proposal::ExistingQid(entity_index) => *entity_index,
+            Proposal::ByName(candidate) => candidate.entity_index,
+        }
+    }
+}
+
+/// Phase 1 of the enrichment: one proposed entity per city (its existing QID,
+/// or the best name match within range). Unmatched and ambiguous cities are
+/// counted in `stats` and get no proposal.
+fn propose_wikidata_entities(
+    cities: &[aetrain_domain::City],
+    snapshot: &WikidataSnapshot,
+    stats: &mut WikidataEnrichmentStats,
+) -> BTreeMap<usize, Proposal> {
+    let entities = &snapshot.entities;
     let index_by_qid = entities
         .iter()
         .enumerate()
@@ -99,11 +112,6 @@ pub(super) fn apply_wikidata_enrichment(
         }
     }
 
-    // Phase 1: propose one entity per city.
-    enum Proposal {
-        ExistingQid(usize),
-        ByName(Candidate),
-    }
     let mut proposals = BTreeMap::<usize, Proposal>::new();
     for (city_index, city) in cities.iter().enumerate() {
         if let Some(entity_index) = city
@@ -157,6 +165,19 @@ pub(super) fn apply_wikidata_enrichment(
         }
         proposals.insert(city_index, Proposal::ByName(candidates[0]));
     }
+    proposals
+}
+
+pub(super) fn apply_wikidata_enrichment(
+    cities: &mut [aetrain_domain::City],
+    snapshot: &WikidataSnapshot,
+) -> (WikidataEnrichmentStats, SitelinksByCity) {
+    let entities = &snapshot.entities;
+    let mut stats = WikidataEnrichmentStats {
+        city_count: cities.len() as u64,
+        ..WikidataEnrichmentStats::default()
+    };
+    let proposals = propose_wikidata_entities(cities, snapshot, &mut stats);
 
     // Phase 2: an entity belongs to at most one city; the closest claimant
     // wins (existing-QID claims always win).
@@ -216,6 +237,88 @@ pub(super) fn apply_wikidata_enrichment(
         sitelinks.insert(city.city_id.clone(), entity.sitelinks);
     }
     (stats, sitelinks)
+}
+
+/// A city with no edge that is a feed's duplicate of a served city: both
+/// cities' names denote the same Wikidata settlement, and the edge-less city's
+/// own name is that settlement's name (not a village the settlement's aliases
+/// happen to list).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ZeroEdgeSettlementDuplicate {
+    pub(super) city_id: aetrain_domain::CityId,
+    pub(super) into_city_id: aetrain_domain::CityId,
+    pub(super) qid: String,
+}
+
+/// Finds edge-less cities that only exist because a feed spelled a served
+/// place differently, too far from the served station for station identity
+/// to match it (OVapi places "Voerde (Niederrhein)" 550 m off DELFI's
+/// "Voerde Bahnhof"; DELFI's foreign-station code for Vilvoorde contradicts
+/// SNCB's UIC). The duplicate is folded into the served city of the same
+/// settlement, nearest first; a served city never folds.
+pub(super) fn find_zero_edge_settlement_duplicates(
+    cities: &[aetrain_domain::City],
+    edges: &[aetrain_domain::TravelEdge],
+    snapshot: &WikidataSnapshot,
+) -> Vec<ZeroEdgeSettlementDuplicate> {
+    let entities = &snapshot.entities;
+    let mut degree = BTreeMap::<&aetrain_domain::CityId, usize>::new();
+    for edge in edges {
+        *degree.entry(&edge.from_city_id).or_default() += 1;
+        *degree.entry(&edge.to_city_id).or_default() += 1;
+    }
+    let served = |city: &aetrain_domain::City| degree.get(&city.city_id).copied().unwrap_or(0) > 0;
+    let mut stats = WikidataEnrichmentStats::default();
+    let proposals = propose_wikidata_entities(cities, snapshot, &mut stats);
+    let mut claimants = BTreeMap::<usize, Vec<usize>>::new();
+    for (city_index, proposal) in &proposals {
+        claimants
+            .entry(proposal.entity_index())
+            .or_default()
+            .push(*city_index);
+    }
+
+    let mut duplicates = Vec::new();
+    for (entity_index, members) in claimants {
+        if members.len() < 2 {
+            continue;
+        }
+        let entity = &entities[entity_index];
+        let entity_names = entity
+            .all_names()
+            .iter()
+            .map(|name| normalize_name(name))
+            .collect::<BTreeSet<_>>();
+        for &city_index in &members {
+            let city = &cities[city_index];
+            if served(city) || !entity_names.contains(&normalize_name(&city.display_name)) {
+                continue;
+            }
+            let target = members
+                .iter()
+                .map(|&other| &cities[other])
+                .filter(|other| served(other))
+                .filter(|other| {
+                    other.country_code == city.country_code
+                        || other.country_code == "ZZ"
+                        || city.country_code == "ZZ"
+                })
+                .min_by(|left, right| {
+                    geo_distance_meters(city.location, left.location)
+                        .total_cmp(&geo_distance_meters(city.location, right.location))
+                        .then_with(|| left.city_id.cmp(&right.city_id))
+                });
+            if let Some(target) = target {
+                duplicates.push(ZeroEdgeSettlementDuplicate {
+                    city_id: city.city_id.clone(),
+                    into_city_id: target.city_id.clone(),
+                    qid: entity.qid.clone(),
+                });
+            }
+        }
+    }
+    duplicates.sort_by(|left, right| left.city_id.cmp(&right.city_id));
+    duplicates
 }
 
 fn distance_key(distance_m: f64) -> u64 {
@@ -625,5 +728,52 @@ mod tests {
         insert_population_coverage_counters(&mut counters, &cities);
         assert_eq!(counters["city_total_count"], 2);
         assert_eq!(counters["city_population_known_count"], 1);
+    }
+
+    fn edge(from: &City, to: &City) -> aetrain_domain::TravelEdge {
+        aetrain_domain::TravelEdge {
+            from_city_id: from.city_id.clone(),
+            to_city_id: to.city_id.clone(),
+            duration_min: 10,
+            service_kind: aetrain_domain::ServiceKind::Rail,
+            service_class: aetrain_domain::ServiceClass::Regional,
+            change_count_estimate: Some(0),
+            itinerary: Default::default(),
+            source_confidence: 100,
+            provenance: vec!["test".to_string()],
+        }
+    }
+
+    #[test]
+    fn edge_less_spelling_of_a_served_settlement_is_a_duplicate() {
+        let wien = city("wien-at", "Wien", "AT", 48.1850, 16.3760);
+        let vienna = city("vienna-zz", "Vienna", "ZZ", 48.2000, 16.3500);
+        let other = city("praha-cz", "Praha", "CZ", 50.1029, 14.4539);
+        let cities = vec![wien.clone(), vienna.clone(), other.clone()];
+        let duplicates =
+            find_zero_edge_settlement_duplicates(&cities, &[edge(&wien, &other)], &snapshot());
+        assert_eq!(
+            duplicates,
+            vec![ZeroEdgeSettlementDuplicate {
+                city_id: vienna.city_id.clone(),
+                into_city_id: wien.city_id.clone(),
+                qid: "Q1741".to_string(),
+            }]
+        );
+    }
+
+    #[test]
+    fn served_cities_and_district_names_never_fold() {
+        let wien = city("wien-at", "Wien", "AT", 48.1850, 16.3760);
+        let vienna = city("vienna-at", "Vienna", "AT", 48.2000, 16.3500);
+        // Its stem proposes Vienna, but its own name is a station of it.
+        let hbf = city("wien-hbf-at", "Wien Hbf", "AT", 48.1850, 16.3770);
+        let other = city("praha-cz", "Praha", "CZ", 50.1029, 14.4539);
+        let cities = vec![wien.clone(), vienna.clone(), hbf, other.clone()];
+        // Both spellings carry traffic: two served cities are not folded here.
+        let edges = vec![edge(&wien, &other), edge(&vienna, &other)];
+        assert!(find_zero_edge_settlement_duplicates(&cities, &edges, &snapshot()).is_empty());
+        // No served city of the settlement: nothing to fold into.
+        assert!(find_zero_edge_settlement_duplicates(&cities, &[], &snapshot()).is_empty());
     }
 }
