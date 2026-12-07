@@ -102,6 +102,7 @@ use self::cross_border::*;
 pub use self::edge_stage::enrich_web_artifact_dir;
 use self::edge_stage::*;
 use self::export::*;
+use self::layout_export::edge_geometry_source_name;
 pub use self::layout_export::{
     DatasetLayoutSummary, LayoutOptions, build_dataset_layout, build_dataset_layout_with,
 };

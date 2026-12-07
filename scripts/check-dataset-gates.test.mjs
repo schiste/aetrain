@@ -50,6 +50,34 @@ test("pipeline gates: pass, hard fail, advisory, ceiling", () => {
   assert.equal(status(checks, "pipeline:route_like_city_unresolved_count"), "warn");
 });
 
+test("pipeline gates: required gates must be present and cannot be relaxed", () => {
+  const policy = {
+    ...DEFAULT_POLICY,
+    required_gates: ["degenerate_route_geometry_count_zero", "domestic_straight_line_fallback_count_zero"],
+    advisory_gates: ["degenerate_route_geometry_count_zero"],
+    gate_ceilings: { degenerate_route_geometry_count_zero: { max: 5000 } }
+  };
+  const failing = evaluatePipelineGates(
+    [
+      gate("degenerate_route_geometry_count_zero", 3, "== 0", "fail"),
+      gate("domestic_straight_line_fallback_count_zero", 0, "== 0", "pass")
+    ],
+    policy
+  );
+  assert.equal(status(failing, "pipeline:degenerate_route_geometry_count_zero"), "fail");
+  assert.equal(status(failing, "pipeline:domestic_straight_line_fallback_count_zero"), "pass");
+  const missing = evaluatePipelineGates([gate("domestic_straight_line_fallback_count_zero", 0, "== 0", "pass")], policy);
+  assert.equal(status(missing, "pipeline:degenerate_route_geometry_count_zero"), "fail");
+  const passing = evaluatePipelineGates(
+    [
+      gate("degenerate_route_geometry_count_zero", 0, "== 0", "pass"),
+      gate("domestic_straight_line_fallback_count_zero", 0, "== 0", "pass")
+    ],
+    policy
+  );
+  assert.ok(passing.every((check) => check.status === "pass"));
+});
+
 test("freshness: 14 day horizon boundary, exemption, undated source", () => {
   const today = parseDay("2026-12-05");
   const sources = new Map([

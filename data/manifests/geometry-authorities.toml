@@ -163,6 +163,11 @@ loader = "geofabrik_railways_gpkg"
 notes = "SE country Geofabrik (OpenStreetMap) railways GeoPackage authority/fallback source."
 
 [[source]]
+source_id = "fi-geofabrik-railways-gpkg"
+loader = "geofabrik_railways_gpkg"
+notes = "FI country Geofabrik (OpenStreetMap) railways GeoPackage fallback source."
+
+[[source]]
 source_id = "dk-geofabrik-railways-gpkg"
 loader = "geofabrik_railways_gpkg"
 notes = "DK country Geofabrik (OpenStreetMap) railways GeoPackage authority/fallback source."

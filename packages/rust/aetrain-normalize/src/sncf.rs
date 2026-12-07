@@ -20,8 +20,8 @@ use serde::{Deserialize, Serialize};
 use zip::ZipArchive;
 
 use crate::geo::{
-    IngestDropStats, derived_point, haversine_meters, try_round_i32, try_round_u32,
-    validate_lat_lon,
+    IngestDropStats, derived_point, haversine_meters, polyline_is_degenerate, try_round_i32,
+    try_round_u32, validate_lat_lon,
 };
 use crate::stable_id::stable_hash;
 
@@ -321,6 +321,9 @@ struct HopRecorder<'a, 'r> {
     /// Never set for feeds whose unroutable hops are road replacements:
     /// for them, no operating railway means no train.
     out_of_service_router: Option<RailGeometryRouter<'r>>,
+    /// Never set for road-replacement feeds either; consulted only for hops
+    /// of heavy and suburban rail route types.
+    light_rail_router: Option<RailGeometryRouter<'r>>,
     /// See `SourceDefinition::unroutable_hops_are_road_replacement`.
     unroutable_hops_are_road_replacement: bool,
     /// Hops recognised as rail-replacement road services (never rail edges).
@@ -424,6 +427,9 @@ impl HopRecorder<'_, '_> {
                 .and_then(|shape_id| self.shapes_by_id.get(shape_id)),
             primary: self.primary_router.as_mut(),
             fallback: self.fallback_router.as_mut(),
+            light_rail: self.light_rail_router.as_mut().filter(|_| {
+                light_rail_tagged_track_tier_allows_route_type(trip_descriptor.route_type)
+            }),
             out_of_service: self.out_of_service_router.as_mut(),
         };
         let (geometry_points, geometry_source, geometry_provenance) = build_edge_geometry(
@@ -575,6 +581,9 @@ struct GtfsShapeRow {
 #[derive(Clone, Debug)]
 struct TripDescriptor {
     route_id: String,
+    /// GTFS `route_type` of the trip's route (gates the light-rail-tagged
+    /// track tier, see [`light_rail_tagged_track_tier_allows_route_type`]).
+    route_type: i16,
     shape_id: Option<String>,
 }
 
@@ -775,6 +784,7 @@ pub(crate) fn build_sncf_dataset_with_rail_geometry_tiers(
             shapes_by_id: &shapes_by_id,
             primary_rail_geometry,
             fallback_rail_geometry,
+            light_rail_rail_geometry: None,
             out_of_service_rail_geometry: None,
             stop_to_station_key: &stop_to_station_key,
             station_locations: &station_locations,
@@ -920,6 +930,7 @@ pub fn build_gtfs_basic_dataset_with_loaded_rail_geometry(
                 source_id: rail_geometry_source_id,
             }),
             fallback: None,
+            light_rail: None,
             out_of_service: None,
         },
     )
@@ -930,14 +941,19 @@ pub fn build_gtfs_basic_dataset_with_loaded_rail_geometry(
 pub(crate) struct RailGeometryTiers<'a> {
     pub(crate) primary: Option<RailGeometryTier<'a>>,
     pub(crate) fallback: Option<RailGeometryTier<'a>>,
+    /// Primary merged with track OpenStreetMap tags `light_rail`, for heavy
+    /// and suburban rail hops only: tried after the fallback tier and before
+    /// the out-of-service tier.
+    pub(crate) light_rail: Option<RailGeometryTier<'a>>,
     /// Primary merged with out-of-service track (closed for works or
     /// disused): the last tier before a straight line.
     pub(crate) out_of_service: Option<RailGeometryTier<'a>>,
 }
 
 /// GTFS build with an explicit geometry fallback order: primary authority,
-/// then GTFS shapes, then the fallback network, then out-of-service track,
-/// and only then a straight line.
+/// then GTFS shapes, then the fallback network, then light-rail-tagged track
+/// (heavy and suburban rail hops only), then out-of-service track, and only
+/// then a straight line.
 pub(crate) fn build_gtfs_basic_dataset_with_rail_geometry_tiers(
     inputs: GtfsBasicBuildInputs<'_>,
     tiers: RailGeometryTiers<'_>,
@@ -945,6 +961,7 @@ pub(crate) fn build_gtfs_basic_dataset_with_rail_geometry_tiers(
     let RailGeometryTiers {
         primary: primary_rail_geometry,
         fallback: fallback_rail_geometry,
+        light_rail: light_rail_rail_geometry,
         out_of_service: out_of_service_rail_geometry,
     } = tiers;
     let GtfsBasicBuildInputs {
@@ -1005,6 +1022,7 @@ pub(crate) fn build_gtfs_basic_dataset_with_rail_geometry_tiers(
             shapes_by_id: &shapes_by_id,
             primary_rail_geometry,
             fallback_rail_geometry,
+            light_rail_rail_geometry,
             out_of_service_rail_geometry,
             stop_to_station_key: &stop_to_station_key,
             station_locations: &station_locations,
@@ -1669,6 +1687,9 @@ struct BuildCityEdgesInputs<'a> {
     shapes_by_id: &'a HashMap<String, Vec<GeoPoint>>,
     primary_rail_geometry: Option<RailGeometryTier<'a>>,
     fallback_rail_geometry: Option<RailGeometryTier<'a>>,
+    /// Like the out-of-service tier, never consulted for road-replacement
+    /// feeds.
+    light_rail_rail_geometry: Option<RailGeometryTier<'a>>,
     /// Never consulted for feeds whose unroutable hops are road
     /// replacements: for them, no operating railway means no train.
     out_of_service_rail_geometry: Option<RailGeometryTier<'a>>,
@@ -1703,6 +1724,7 @@ fn build_city_edges(
         shapes_by_id,
         primary_rail_geometry,
         fallback_rail_geometry,
+        light_rail_rail_geometry,
         out_of_service_rail_geometry,
         stop_to_station_key,
         station_locations,
@@ -1731,6 +1753,9 @@ fn build_city_edges(
         primary_router: primary_rail_geometry
             .map(|tier| RailGeometryRouter::new(tier, station_locations)),
         fallback_router: fallback_rail_geometry
+            .map(|tier| RailGeometryRouter::new(tier, station_locations)),
+        light_rail_router: light_rail_rail_geometry
+            .filter(|_| !unroutable_hops_are_road_replacement)
             .map(|tier| RailGeometryRouter::new(tier, station_locations)),
         out_of_service_router: out_of_service_rail_geometry
             .filter(|_| !unroutable_hops_are_road_replacement)
@@ -1902,7 +1927,8 @@ fn build_city_edges(
 /// True when no rail geometry tier knows a railway path between the two
 /// stations: neither the primary authority nor the fallback networks have a
 /// path within the plausible length for the station distance, and the trip's
-/// own shape has no segment between them.
+/// own shape has no segment between them that is dense enough to follow
+/// track (a stop-to-stop "shape" is no evidence of a railway).
 /// Without any rail network there is no evidence either way, so false.
 fn hop_has_no_railway_in_any_tier(
     from_location: GeoPoint,
@@ -1914,10 +1940,10 @@ fn hop_has_no_railway_in_any_tier(
     if ctx.primary.is_none() && ctx.fallback.is_none() {
         return false;
     }
-    if ctx
-        .shape_points
-        .is_some_and(|shape| extract_shape_segment(shape, from_location, to_location).is_some())
-    {
+    if ctx.shape_points.is_some_and(|shape| {
+        extract_shape_segment(shape, from_location, to_location)
+            .is_some_and(|segment| !polyline_is_degenerate(&segment))
+    }) {
         return false;
     }
     [ctx.primary.as_deref_mut(), ctx.fallback.as_deref_mut()]
@@ -2054,6 +2080,7 @@ impl<'a> RailGeometryRouter<'a> {
                 );
                 if local_route.as_ref().is_some_and(|points| {
                     route_geometry_distance_is_plausible(points, from_location, to_location)
+                        && !polyline_is_degenerate(points)
                 }) {
                     local_route
                 } else {
@@ -2072,6 +2099,8 @@ struct EdgeGeometryContext<'a, 'r> {
     shape_points: Option<&'a Vec<GeoPoint>>,
     primary: Option<&'a mut RailGeometryRouter<'r>>,
     fallback: Option<&'a mut RailGeometryRouter<'r>>,
+    /// Set only for hops whose route type may use light-rail-tagged track.
+    light_rail: Option<&'a mut RailGeometryRouter<'r>>,
     out_of_service: Option<&'a mut RailGeometryRouter<'r>>,
 }
 
@@ -2084,18 +2113,37 @@ pub(crate) const FALLBACK_RAIL_GEOMETRY_TIER_PROVENANCE: &str = "geometry:fallba
 /// trains on it.
 pub(crate) const OUT_OF_SERVICE_RAIL_GEOMETRY_TIER_PROVENANCE: &str =
     "geometry:out-of-service-track-tier";
+/// Marks a geometry drawn over track OpenStreetMap tags `light_rail` (a
+/// heavy suburban railway such as the Hamburg S-Bahn), only ever for hops of
+/// heavy and suburban rail route types.
+pub(crate) const LIGHT_RAIL_TAGGED_TRACK_TIER_PROVENANCE: &str =
+    "geometry:light-rail-tagged-track-tier";
+
+/// GTFS route types whose hops may be drawn on light-rail-tagged track:
+/// railway (2) and the extended railway types 100-117 (109 is S-Bahn).
+/// Tram (0, 900-906), metro and urban rail (1, 400-405), road and every
+/// other mode never use it: for them `light_rail` track could be the very
+/// tram or Stadtbahn line, or a shortcut no train takes.
+fn light_rail_tagged_track_tier_allows_route_type(route_type: i16) -> bool {
+    route_type == 2 || (100..=117).contains(&route_type)
+}
+
 /// Records that the primary authority produced an implausible path for an
 /// edge that the fallback tier then resolved (`<prefix><source_id>`).
 pub(crate) const REJECTED_PRIMARY_AUTHORITY_PROVENANCE_PREFIX: &str =
     "geometry:rejected-primary-authority:";
 
-/// Geometry fallback order for one edge:
+/// Geometry fallback order for one edge (each candidate must pass
+/// [`rail_path_is_plausible`], which also rejects degenerate polylines):
 /// 1. primary rail authority (infrastructure graph),
 /// 2. the feed's own GTFS shape,
 /// 3. the fallback network tier (primary merged with OpenStreetMap networks),
-/// 4. the out-of-service track tier (primary merged with track that
+/// 4. the light-rail-tagged track tier (primary merged with track
+///    OpenStreetMap tags `light_rail`), present in the context only for
+///    heavy and suburban rail route types,
+/// 5. the out-of-service track tier (primary merged with track that
 ///    OpenStreetMap shows as closed for works or disused),
-/// 5. a straight line, only when no plausible railway path exists anywhere.
+/// 6. a straight line, only when no plausible railway path exists anywhere.
 fn build_edge_geometry(
     from_location: GeoPoint,
     to_location: GeoPoint,
@@ -2160,16 +2208,32 @@ fn build_edge_geometry(
         );
     }
 
-    if let Some(router) = ctx.out_of_service.as_deref_mut()
-        && let Some(points) =
+    for (router, tier_provenance) in [
+        (
+            ctx.light_rail.as_deref_mut(),
+            LIGHT_RAIL_TAGGED_TRACK_TIER_PROVENANCE,
+        ),
+        (
+            ctx.out_of_service.as_deref_mut(),
+            OUT_OF_SERVICE_RAIL_GEOMETRY_TIER_PROVENANCE,
+        ),
+    ] {
+        let Some(router) = router else {
+            continue;
+        };
+        let Some(points) =
             router.route(from_location, to_location, from_station_key, to_station_key)
-        && rail_path_is_plausible(&points, from_location, to_location, duration_min)
-    {
+        else {
+            continue;
+        };
+        if !rail_path_is_plausible(&points, from_location, to_location, duration_min) {
+            continue;
+        }
         let mut provenance = Vec::new();
         if let Some(source_id) = router.tier.source_id {
             provenance.push(format!("geometry:{source_id}"));
         }
-        provenance.push(OUT_OF_SERVICE_RAIL_GEOMETRY_TIER_PROVENANCE.to_string());
+        provenance.push(tier_provenance.to_string());
         if let Some(source_id) = rejected_primary_source_id {
             provenance.push(format!(
                 "{REJECTED_PRIMARY_AUTHORITY_PROVENANCE_PREFIX}{source_id}"
@@ -2245,15 +2309,24 @@ fn build_rejected_geometry_metrics_provenance(metrics: &RouteGeometryMetrics) ->
 /// for the timetable falls through to the next geometry tier instead.
 const MAX_PLAUSIBLE_IMPLIED_SPEED_KMH: u32 = 380;
 
-/// Distance plausibility plus the physical speed check against the
+/// Distance plausibility, a polyline dense enough to follow track (see
+/// [`polyline_is_degenerate`]), plus the physical speed check against the
 /// scheduled duration (skipped when the duration is unknown or zero).
+///
+/// Every geometry tier goes through this check, so a degenerate candidate
+/// (a feed "shape" that only lists its stops, as DELFI publishes, or a
+/// railway path made mostly of station snap connectors) falls through to the
+/// next tier like a missing one, and ends as an honest straight-line
+/// fallback when no tier has real track.
 fn rail_path_is_plausible(
     points: &[GeoPoint],
     from_location: GeoPoint,
     to_location: GeoPoint,
     duration_min: u32,
 ) -> bool {
-    if !route_geometry_distance_is_plausible(points, from_location, to_location) {
+    if !route_geometry_distance_is_plausible(points, from_location, to_location)
+        || polyline_is_degenerate(points)
+    {
         return false;
     }
     route_geometry_metrics(points, from_location, to_location, Some(duration_min))
@@ -2458,11 +2531,12 @@ fn load_trip_descriptors(
     let mut trip_descriptors = HashMap::new();
     for row in reader.deserialize::<GtfsTripRow>() {
         let row = row.context("failed to parse GTFS trip")?;
-        if allowed_routes.contains_key(&row.route_id) {
+        if let Some(route_type) = allowed_routes.get(&row.route_id).copied() {
             trip_descriptors.insert(
                 row.trip_id,
                 TripDescriptor {
                     route_id: row.route_id,
+                    route_type,
                     shape_id: row.shape_id.and_then(|shape_id| {
                         let shape_id = shape_id.trim().to_string();
                         if shape_id.is_empty() {
@@ -5070,6 +5144,7 @@ mod tests {
             shape_points: shape,
             primary: primary.as_mut(),
             fallback: fallback.as_mut(),
+            light_rail: None,
             out_of_service: None,
         };
         build_edge_geometry(fixture.from, fixture.to, "a", "b", 20, &mut ctx)
@@ -5133,11 +5208,14 @@ mod tests {
     fn edge_geometry_prefers_feed_shape_over_fallback_tier() {
         let fixture = tier_fixture();
         let fallback = test_rail_network(&[&[(7.0, 46.0), (7.2, 46.0)]]);
-        let shape = vec![
-            crate::test_util::point(46.0, 6.99),
-            crate::test_util::point(46.005, 7.1),
-            crate::test_util::point(46.0, 7.21),
-        ];
+        let shape = crate::test_util::densified(
+            &[
+                crate::test_util::point(46.0, 6.99),
+                crate::test_util::point(46.005, 7.1),
+                crate::test_util::point(46.0, 7.21),
+            ],
+            200.0,
+        );
         let (_, source, provenance) = run_tiers(
             &fixture,
             Some(&shape),
@@ -5149,6 +5227,101 @@ mod tests {
         );
         assert_eq!(source, EdgeGeometrySource::GtfsShapeSegment);
         assert!(provenance.is_empty());
+    }
+
+    #[test]
+    fn stop_to_stop_shape_falls_through_to_the_fallback_tier() {
+        let fixture = tier_fixture();
+        // A DELFI-style "shape": one vertex per stop, 15 km between them.
+        let stops_only_shape = vec![
+            crate::test_util::point(46.0, 6.999),
+            crate::test_util::point(46.0, 7.201),
+        ];
+        let fallback = test_rail_network(&[&[(7.0, 46.0), (7.1, 46.005), (7.2, 46.0)]]);
+        let (points, source, provenance) = run_tiers(
+            &fixture,
+            Some(&stops_only_shape),
+            None,
+            Some(RailGeometryTier {
+                network: &fallback,
+                source_id: Some("fallback-src"),
+            }),
+        );
+        assert_eq!(source, EdgeGeometrySource::InfrastructureGraphFallback);
+        assert!(provenance.contains(&FALLBACK_RAIL_GEOMETRY_TIER_PROVENANCE.to_string()));
+        assert!(!polyline_is_degenerate(&points));
+    }
+
+    #[test]
+    fn stop_to_stop_shape_without_any_track_is_an_honest_straight_line() {
+        let fixture = tier_fixture();
+        let stops_only_shape = vec![
+            crate::test_util::point(46.0, 6.999),
+            crate::test_util::point(46.003, 7.1),
+            crate::test_util::point(46.0, 7.201),
+        ];
+        let (points, source, provenance) = run_tiers(&fixture, Some(&stops_only_shape), None, None);
+        assert_eq!(source, EdgeGeometrySource::StraightLineFallback);
+        assert_eq!(points, vec![fixture.from, fixture.to]);
+        // Not a rejected authority path: the straight-line gate counts it.
+        assert!(provenance.is_empty());
+    }
+
+    #[test]
+    fn short_two_point_shape_segment_is_still_a_shape() {
+        // Two stations 2.3 km apart, joined by a two-point shape segment.
+        let from = crate::test_util::point(46.0, 7.0);
+        let to = crate::test_util::point(46.0, 7.03);
+        let shape = vec![from, to];
+        let mut ctx = EdgeGeometryContext {
+            shape_points: Some(&shape),
+            primary: None,
+            fallback: None,
+            light_rail: None,
+            out_of_service: None,
+        };
+        let (points, source, _) = build_edge_geometry(from, to, "a", "b", 3, &mut ctx);
+        assert_eq!(source, EdgeGeometrySource::GtfsShapeSegment);
+        assert_eq!(points.len(), 2);
+    }
+
+    #[test]
+    fn degenerate_primary_path_falls_through_to_the_fallback_tier() {
+        // Stations 6.2 km apart; the primary graph only knows a 300 m stub
+        // midway, so its "route" is two ~3 km station snap connectors.
+        let fixture = TierFixture {
+            from: crate::test_util::point(46.0, 7.0),
+            to: crate::test_util::point(46.0, 7.08),
+            stations: HashMap::from([
+                ("a".to_string(), crate::test_util::point(46.0, 7.0)),
+                ("b".to_string(), crate::test_util::point(46.0, 7.08)),
+            ]),
+        };
+        let primary = test_rail_network(&[&[(7.038, 46.0), (7.042, 46.0)]]);
+        let fallback = test_rail_network(&[&[(7.0, 46.0), (7.04, 46.002), (7.08, 46.0)]]);
+        let primary_tier = || RailGeometryTier {
+            network: &primary,
+            source_id: Some("primary-src"),
+        };
+        // On its own the primary path is drawn... as a straight line.
+        let (points, source, _) = run_tiers(&fixture, None, Some(primary_tier()), None);
+        assert_eq!(source, EdgeGeometrySource::StraightLineFallback);
+        assert_eq!(points.len(), 2);
+        let (points, source, provenance) = run_tiers(
+            &fixture,
+            None,
+            Some(primary_tier()),
+            Some(RailGeometryTier {
+                network: &fallback,
+                source_id: Some("fallback-src"),
+            }),
+        );
+        assert_eq!(source, EdgeGeometrySource::InfrastructureGraphFallback);
+        assert!(provenance.contains(&FALLBACK_RAIL_GEOMETRY_TIER_PROVENANCE.to_string()));
+        assert!(provenance.contains(&format!(
+            "{REJECTED_PRIMARY_AUTHORITY_PROVENANCE_PREFIX}primary-src"
+        )));
+        assert!(!polyline_is_degenerate(&points));
     }
 
     fn raw_stop(station_key: &str, sequence: u32) -> RawServiceStop {
@@ -5255,20 +5428,28 @@ mod tests {
                 shape_points: shape,
                 primary: Some(&mut router),
                 fallback: None,
+                light_rail: None,
                 out_of_service: None,
             };
             hop_has_no_railway_in_any_tier(fixture.from, fixture.to, "a", "b", &mut ctx)
         };
         assert!(unroutable(&disconnected, None));
         assert!(!unroutable(&connected, None));
-        // The feed's own shape is evidence of track.
-        let shape = vec![fixture.from, crate::test_util::point(46.0, 7.1), fixture.to];
+        // The feed's own shape is evidence of track...
+        let shape = crate::test_util::densified(
+            &[fixture.from, crate::test_util::point(46.0, 7.1), fixture.to],
+            200.0,
+        );
         assert!(!unroutable(&disconnected, Some(&shape)));
+        // ...but a shape that only lists the stops is not.
+        let stops_only_shape = vec![fixture.from, crate::test_util::point(46.0, 7.1), fixture.to];
+        assert!(unroutable(&disconnected, Some(&stops_only_shape)));
         // Without any rail network there is no evidence either way.
         let mut ctx = EdgeGeometryContext {
             shape_points: None,
             primary: None,
             fallback: None,
+            light_rail: None,
             out_of_service: None,
         };
         assert!(!hop_has_no_railway_in_any_tier(
@@ -5306,6 +5487,7 @@ mod tests {
             shape_points: None,
             primary: Some(&mut primary_router),
             fallback: None,
+            light_rail: None,
             out_of_service: Some(&mut out_of_service_router),
         };
         let (points, source, provenance) =
@@ -5316,14 +5498,299 @@ mod tests {
         assert!(provenance.contains(&OUT_OF_SERVICE_RAIL_GEOMETRY_TIER_PROVENANCE.to_string()));
 
         // A feed shape that fits is preferred over out-of-service track.
-        let shape = vec![
-            crate::test_util::point(46.0, 6.99),
-            crate::test_util::point(46.005, 7.1),
-            crate::test_util::point(46.0, 7.21),
-        ];
+        let shape = crate::test_util::densified(
+            &[
+                crate::test_util::point(46.0, 6.99),
+                crate::test_util::point(46.005, 7.1),
+                crate::test_util::point(46.0, 7.21),
+            ],
+            200.0,
+        );
         ctx.shape_points = Some(&shape);
         let (_, source, _) = build_edge_geometry(fixture.from, fixture.to, "a", "b", 20, &mut ctx);
         assert_eq!(source, EdgeGeometrySource::GtfsShapeSegment);
+    }
+
+    #[test]
+    fn light_rail_tagged_track_tier_sits_between_fallback_and_out_of_service() {
+        let fixture = tier_fixture();
+        // The OpenStreetMap `rail` network stops short of the second station;
+        // the rest of the line is tagged `light_rail` (Hamburg S-Bahn style).
+        let fallback = test_rail_network(&[&[(7.0, 46.0), (7.08, 46.0)]]);
+        let light_rail = test_rail_network(&[&[(7.0, 46.0), (7.1, 46.003), (7.2, 46.0)]]);
+        let closed_section = test_rail_network(&[&[(7.0, 46.0), (7.1, 46.006), (7.2, 46.0)]]);
+        let mut fallback_router = RailGeometryRouter::new(
+            RailGeometryTier {
+                network: &fallback,
+                source_id: Some("osm-rail"),
+            },
+            &fixture.stations,
+        );
+        let mut light_rail_router = RailGeometryRouter::new(
+            RailGeometryTier {
+                network: &light_rail,
+                source_id: Some("osm-light-rail"),
+            },
+            &fixture.stations,
+        );
+        let mut out_of_service_router = RailGeometryRouter::new(
+            RailGeometryTier {
+                network: &closed_section,
+                source_id: Some("osm-closed"),
+            },
+            &fixture.stations,
+        );
+        let mut ctx = EdgeGeometryContext {
+            shape_points: None,
+            primary: None,
+            fallback: Some(&mut fallback_router),
+            light_rail: Some(&mut light_rail_router),
+            out_of_service: Some(&mut out_of_service_router),
+        };
+        let (points, source, provenance) =
+            build_edge_geometry(fixture.from, fixture.to, "a", "b", 20, &mut ctx);
+        assert_eq!(source, EdgeGeometrySource::InfrastructureGraphFallback);
+        assert!(!polyline_is_degenerate(&points));
+        assert_eq!(provenance[0], "geometry:osm-light-rail");
+        assert!(provenance.contains(&LIGHT_RAIL_TAGGED_TRACK_TIER_PROVENANCE.to_string()));
+
+        // Without the light-rail tier (a tram hop, see the recorder test),
+        // the out-of-service tier is next.
+        ctx.light_rail = None;
+        let (_, _, provenance) =
+            build_edge_geometry(fixture.from, fixture.to, "a", "b", 20, &mut ctx);
+        assert!(provenance.contains(&OUT_OF_SERVICE_RAIL_GEOMETRY_TIER_PROVENANCE.to_string()));
+
+        // `rail` track that reaches both stations wins over light-rail track.
+        let full_fallback = test_rail_network(&[&[(7.0, 46.0), (7.2, 46.0)]]);
+        let mut full_fallback_router = RailGeometryRouter::new(
+            RailGeometryTier {
+                network: &full_fallback,
+                source_id: Some("osm-rail"),
+            },
+            &fixture.stations,
+        );
+        let mut light_rail_router = RailGeometryRouter::new(
+            RailGeometryTier {
+                network: &light_rail,
+                source_id: Some("osm-light-rail"),
+            },
+            &fixture.stations,
+        );
+        let mut ctx = EdgeGeometryContext {
+            shape_points: None,
+            primary: None,
+            fallback: Some(&mut full_fallback_router),
+            light_rail: Some(&mut light_rail_router),
+            out_of_service: None,
+        };
+        let (_, _, provenance) =
+            build_edge_geometry(fixture.from, fixture.to, "a", "b", 20, &mut ctx);
+        assert!(provenance.contains(&FALLBACK_RAIL_GEOMETRY_TIER_PROVENANCE.to_string()));
+        assert!(!provenance.contains(&LIGHT_RAIL_TAGGED_TRACK_TIER_PROVENANCE.to_string()));
+    }
+
+    #[test]
+    fn light_rail_tagged_track_must_pass_the_plausibility_checks() {
+        let fixture = tier_fixture();
+        // Light-rail track that wanders 65 km north between two stations
+        // 15 km apart (a 9x detour) is another network, not the hop's railway.
+        let detour = test_rail_network(&[&[(7.0, 46.0), (7.1, 46.6), (7.2, 46.0)]]);
+        let mut light_rail_router = RailGeometryRouter::new(
+            RailGeometryTier {
+                network: &detour,
+                source_id: Some("osm-light-rail"),
+            },
+            &fixture.stations,
+        );
+        let mut ctx = EdgeGeometryContext {
+            shape_points: None,
+            primary: None,
+            fallback: None,
+            light_rail: Some(&mut light_rail_router),
+            out_of_service: None,
+        };
+        let (points, source, _) =
+            build_edge_geometry(fixture.from, fixture.to, "a", "b", 60, &mut ctx);
+        assert_eq!(source, EdgeGeometrySource::StraightLineFallback);
+        assert_eq!(points.len(), 2);
+
+        // Real light-rail track, but too long for a 2-minute timetable.
+        let light_rail = test_rail_network(&[&[(7.0, 46.0), (7.2, 46.0)]]);
+        let mut light_rail_router = RailGeometryRouter::new(
+            RailGeometryTier {
+                network: &light_rail,
+                source_id: Some("osm-light-rail"),
+            },
+            &fixture.stations,
+        );
+        let mut ctx = EdgeGeometryContext {
+            shape_points: None,
+            primary: None,
+            fallback: None,
+            light_rail: Some(&mut light_rail_router),
+            out_of_service: None,
+        };
+        let (_, source, _) = build_edge_geometry(fixture.from, fixture.to, "a", "b", 2, &mut ctx);
+        assert_eq!(source, EdgeGeometrySource::StraightLineFallback);
+    }
+
+    #[test]
+    fn light_rail_tagged_track_tier_admits_heavy_and_suburban_rail_only() {
+        for route_type in [2, 100, 106, 109, 116, 117] {
+            assert!(
+                light_rail_tagged_track_tier_allows_route_type(route_type),
+                "{route_type}"
+            );
+        }
+        // Tram, metro / urban rail, bus, ferry, coach and replacement services.
+        for route_type in [
+            0, 1, 3, 4, 7, 200, 400, 401, 405, 700, 714, 900, 901, 906, 1000,
+        ] {
+            assert!(
+                !light_rail_tagged_track_tier_allows_route_type(route_type),
+                "{route_type}"
+            );
+        }
+    }
+
+    #[test]
+    fn hop_recorder_uses_light_rail_tagged_track_for_s_bahn_never_for_trams() {
+        // Rissen -> Wedel (Hamburg S-Bahn S1): OpenStreetMap only has track
+        // tagged `light_rail` between the two stations.
+        let rissen = stop_visit("rissen", "rissen-de", 53.58322, 9.75706, 3_600);
+        let wedel = stop_visit("wedel", "wedel-de", 53.58200, 9.70516, 3_840);
+        let light_rail = test_rail_network(&[&[
+            (9.75706, 53.58322),
+            (9.74, 53.5855),
+            (9.72, 53.5850),
+            (9.70516, 53.58200),
+        ]]);
+        let stations = HashMap::from([
+            ("rissen".to_string(), rissen.location),
+            ("wedel".to_string(), wedel.location),
+        ]);
+        let station_key_confidence = HashMap::new();
+        let city_country_by_id = HashMap::new();
+        let shapes_by_id = HashMap::new();
+        let record = |route_type: i16| {
+            let mut recorder = HopRecorder {
+                gtfs_source_id: "de-delfi-gtfs",
+                source_country_code: "DE",
+                city_country_by_id: &city_country_by_id,
+                station_key_confidence: &station_key_confidence,
+                shapes_by_id: &shapes_by_id,
+                primary_router: None,
+                fallback_router: None,
+                light_rail_router: Some(RailGeometryRouter::new(
+                    RailGeometryTier {
+                        network: &light_rail,
+                        source_id: Some("de-geofabrik-hamburg-railways-gpkg"),
+                    },
+                    &stations,
+                )),
+                out_of_service_router: None,
+                unroutable_hops_are_road_replacement: false,
+                road_replacement_hops: BTreeSet::new(),
+                edge_map: BTreeMap::new(),
+            };
+            let trip = TripDescriptor {
+                route_id: "S1".to_string(),
+                route_type,
+                shape_id: None,
+            };
+            let mut issues = Vec::new();
+            recorder.record(&rissen, &wedel, 4, false, &trip, &mut issues);
+            let edge = recorder
+                .edge_map
+                .remove(&(rissen.city_id.clone(), wedel.city_id.clone()))
+                .expect("the hop makes an edge");
+            (edge.geometry_source, edge.provenance)
+        };
+
+        let (source, provenance) = record(109);
+        assert_eq!(source, EdgeGeometrySource::InfrastructureGraphFallback);
+        assert!(provenance.contains(&LIGHT_RAIL_TAGGED_TRACK_TIER_PROVENANCE.to_string()));
+        let (source, _) = record(2);
+        assert_eq!(source, EdgeGeometrySource::InfrastructureGraphFallback);
+
+        // The same hop as a tram (or light-rail) route never uses the tier.
+        for route_type in [0, 900, 400] {
+            let (source, provenance) = record(route_type);
+            assert_eq!(
+                source,
+                EdgeGeometrySource::StraightLineFallback,
+                "{route_type}"
+            );
+            assert!(!provenance.contains(&LIGHT_RAIL_TAGGED_TRACK_TIER_PROVENANCE.to_string()));
+        }
+    }
+
+    #[test]
+    fn road_replacement_feeds_never_get_the_light_rail_tagged_track_tier() {
+        let entries: [(&str, &str); 4] = [
+            (
+                "stops.txt",
+                "stop_id,stop_name,stop_lat,stop_lon,location_type,parent_station\n\
+A,Alpha,46.0,7.0,1,\n\
+B,Beta,46.0,7.2,1,\n",
+            ),
+            ("routes.txt", "route_id,route_type\nR1,109\n"),
+            ("trips.txt", "route_id,trip_id\nR1,T1\n"),
+            (
+                "stop_times.txt",
+                "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n\
+T1,08:00:00,08:00:00,A,1\n\
+T1,08:20:00,08:20:00,B,2\n",
+            ),
+        ];
+        let light_rail = test_rail_network(&[&[(7.0, 46.0), (7.1, 46.003), (7.2, 46.0)]]);
+        let build = |name: &str, road_replacement: bool| {
+            let zip_path = write_test_gtfs_zip(name, &entries).expect("zip should be created");
+            let output = build_gtfs_basic_dataset_with_rail_geometry_tiers(
+                GtfsBasicBuildInputs {
+                    gtfs_path: &zip_path,
+                    gtfs_source_id: "test-gtfs",
+                    country_code: "CH",
+                    dataset_version: "test-version",
+                    generated_at: "2026-12-06T00:00:00Z",
+                    source_snapshots: Vec::new(),
+                    overrides: &ManualOverrideRegistry::default(),
+                    unroutable_hops_are_road_replacement: road_replacement,
+                },
+                RailGeometryTiers {
+                    primary: None,
+                    fallback: None,
+                    light_rail: Some(RailGeometryTier {
+                        network: &light_rail,
+                        source_id: Some("osm-light-rail"),
+                    }),
+                    out_of_service: None,
+                },
+            )
+            .expect("dataset should build");
+            let _ = fs::remove_file(zip_path);
+            output
+        };
+
+        let output = build("aetrain-light-rail-tier-rail.zip", false);
+        assert_eq!(output.edge_geometries.geometries.len(), 1);
+        assert_eq!(
+            output.edge_geometries.geometries[0].source,
+            EdgeGeometrySource::InfrastructureGraphFallback
+        );
+        assert!(
+            output.edge_geometries.geometries[0]
+                .provenance
+                .contains(&LIGHT_RAIL_TAGGED_TRACK_TIER_PROVENANCE.to_string())
+        );
+
+        let output = build("aetrain-light-rail-tier-road.zip", true);
+        assert!(output.edge_geometries.geometries.iter().all(|geometry| {
+            !geometry
+                .provenance
+                .contains(&LIGHT_RAIL_TAGGED_TRACK_TIER_PROVENANCE.to_string())
+        }));
     }
 
     #[test]
@@ -5386,11 +5853,14 @@ mod tests {
         let fixture = tier_fixture();
         // The feed attached the reverse-direction shape to the trip: the
         // stops appear from `to` to `from` along it (Renfe Cádiz tram-train).
-        let reversed_shape = vec![
-            crate::test_util::point(46.0, 7.21),
-            crate::test_util::point(46.005, 7.1),
-            crate::test_util::point(46.0, 6.99),
-        ];
+        let reversed_shape = crate::test_util::densified(
+            &[
+                crate::test_util::point(46.0, 7.21),
+                crate::test_util::point(46.005, 7.1),
+                crate::test_util::point(46.0, 6.99),
+            ],
+            200.0,
+        );
         let (points, source, _) = run_tiers(&fixture, Some(&reversed_shape), None, None);
         assert_eq!(source, EdgeGeometrySource::GtfsShapeSegment);
         assert_eq!(points.first(), Some(&fixture.from));
@@ -5453,6 +5923,7 @@ mod tests {
             shape_points: None,
             primary: Some(&mut primary),
             fallback: Some(&mut fallback),
+            light_rail: None,
             out_of_service: None,
         };
         let (_, source, provenance) =
@@ -5491,6 +5962,7 @@ mod tests {
             shape_points: None,
             primary: Some(&mut primary),
             fallback: Some(&mut fallback),
+            light_rail: None,
             out_of_service: None,
         };
         let (_, source, provenance) =
@@ -7198,6 +7670,22 @@ T1,09:05:00,09:05:00,S2,2\n",
 
     #[test]
     fn sncf_dataset_exports_shape_segment_geometry() {
+        let shape = crate::test_util::densified(
+            &[
+                crate::test_util::point(48.8809, 2.3553),
+                crate::test_util::point(48.3000, 2.9000),
+                crate::test_util::point(47.3000, 3.7000),
+                crate::test_util::point(46.4000, 4.3000),
+                crate::test_util::point(45.7604, 4.8599),
+            ],
+            500.0,
+        );
+        let shapes_txt =
+            std::iter::once("shape_id,shape_pt_lat,shape_pt_lon,shape_pt_sequence\n".to_string())
+                .chain(shape.iter().enumerate().map(|(index, point)| {
+                    format!("S1,{:.6},{:.6},{}\n", point.lat(), point.lon(), index + 1)
+                }))
+                .collect::<String>();
         let zip_path = write_test_gtfs_zip(
             "aetrain-shapes-test.zip",
             &[
@@ -7215,15 +7703,7 @@ StopArea:OCE8772319,Lyon Part Dieu,45.7604,4.8599,1,\n",
 T1,08:00:00,08:05:00,StopArea:OCE8727100,1\n\
 T1,10:00:00,10:05:00,StopArea:OCE8772319,2\n",
                 ),
-                (
-                    "shapes.txt",
-                    "shape_id,shape_pt_lat,shape_pt_lon,shape_pt_sequence\n\
-S1,48.8809,2.3553,1\n\
-S1,48.3000,2.9000,2\n\
-S1,47.3000,3.7000,3\n\
-S1,46.4000,4.3000,4\n\
-S1,45.7604,4.8599,5\n",
-                ),
+                ("shapes.txt", shapes_txt.as_str()),
             ],
         )
         .expect("test GTFS zip should be created");
@@ -7703,6 +8183,7 @@ ref-lyon-part-dieu,Lyon Part Dieu,\"45.7604,4.8599\",69123,8772319\n",
             shapes_by_id: &shapes_by_id,
             primary_router: None,
             fallback_router: None,
+            light_rail_router: None,
             out_of_service_router: None,
             unroutable_hops_are_road_replacement: false,
             road_replacement_hops: BTreeSet::new(),
@@ -7710,6 +8191,7 @@ ref-lyon-part-dieu,Lyon Part Dieu,\"45.7604,4.8599\",69123,8772319\n",
         };
         let trip = TripDescriptor {
             route_id: "SJ-94".to_string(),
+            route_type: 2,
             shape_id: None,
         };
         let mut issues = Vec::new();

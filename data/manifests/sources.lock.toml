@@ -538,23 +538,31 @@ last_modified = "Tue, 01 Dec 2026 01:13:51 GMT"
 source_id = "es-renfe-cercanias-gtfs"
 url = "https://ssl.renfe.com/ftransit/Fichero_CER_FOMENTO/fomento_transit.zip"
 sha256 = "b30f774d927ecc4e0801b69d83d1fa7816b7d7e9693371cf39bc6bfc5c8a01d5"
-fetched_at = "2026-12-06T14:57:39.072657Z"
-etag = '"6b14d1eb-f01bc9"'
-last_modified = "Sun, 06 Dec 2026 03:09:31 GMT"
+fetched_at = "2026-12-06T22:43:17.847179Z"
+etag = '"6b14d1e1-f01bc9"'
+last_modified = "Sun, 06 Dec 2026 03:09:21 GMT"
 
 [[source]]
 source_id = "es-renfe-mainline-gtfs"
 url = "https://ssl.renfe.com/gtransit/Fichero_AV_LD/google_transit.zip"
-sha256 = "6cacf9be4c77cca2afc2852068acf68dc927cd816d2dff32644559e8305ba905"
-fetched_at = "2026-12-06T14:57:20.103823Z"
-etag = '"6b14a6a2-b9084"'
-last_modified = "Sun, 06 Dec 2026 00:04:50 GMT"
+sha256 = "e8d6458b1d43de9ed6ef100828aef21a563442afa9003ae7f2467da47eb047dc"
+fetched_at = "2026-12-06T22:42:56.247237Z"
+etag = '"6b14a69f-b9084"'
+last_modified = "Sun, 06 Dec 2026 00:04:47 GMT"
 
 [[source]]
 source_id = "fi-digitraffic-gtfs"
 url = "https://rata.digitraffic.fi/api/v1/trains/gtfs-passenger-stops.zip"
 sha256 = "55724df2dea9e577a4a956aa57f5f64fabc59919f229fa9ccdc8cbdba069fb11"
-fetched_at = "2026-12-06T14:57:39.596277Z"
+fetched_at = "2026-12-06T22:43:18.251069Z"
+
+[[source]]
+source_id = "fi-geofabrik-railways-gpkg"
+url = "https://download.geofabrik.de/europe/finland/finland-latest-free.gpkg.zip"
+sha256 = "b84bfcc9d8ce2226e1b0234cbe78a7913f409c0f0e5d77af5ead0b7667650bfd"
+fetched_at = "2026-12-06T22:10:28.880801Z"
+etag = '"60ebe78d-66188bb6b7e58"'
+last_modified = "Tue, 01 Dec 2026 01:49:08 GMT"
 
 [[source]]
 source_id = "fr-geofabrik-alsace-railways-gpkg"
@@ -919,10 +927,10 @@ last_modified = "Sat, 05 Dec 2026 00:13:36 GMT"
 [[source]]
 source_id = "no-entur-netex"
 url = "https://storage.googleapis.com/marduk-production/outbound/netex/rb_norway-aggregated-netex.zip"
-sha256 = "414ec5d2140f17b79e85bbf732a6db5296f044bfef0247e537c73bf938c7b981"
-fetched_at = "2026-12-06T13:22:43.29409Z"
-etag = '"02f1c2ad921c4796b6c9aca2aeb12e30"'
-last_modified = "Sun, 06 Dec 2026 12:26:26 GMT"
+sha256 = "65727853b4758e18c8b9c089f6a993787d6d51259850431358e706c820f8dc56"
+fetched_at = "2026-12-06T22:42:31.442972Z"
+etag = '"a0a924a7aaebfde13788d79e3418ca5c"'
+last_modified = "Sun, 06 Dec 2026 21:04:17 GMT"
 
 [[source]]
 source_id = "no-geofabrik-nord-norge-railways-gpkg"
@@ -1135,10 +1143,10 @@ last_modified = "Tue, 01 Dec 2026 01:39:46 GMT"
 [[source]]
 source_id = "sncf-fr-gtfs"
 url = "https://eu.ftp.opendatasoft.com/sncf/plandata/Export_OpenData_SNCF_GTFS_NewTripId.zip"
-sha256 = "a3d5477e0ee6eb244ccc0a22bf1ae0c90728d76b849e22889cb064535da2a7a9"
-fetched_at = "2026-12-05T23:47:51.590344Z"
-etag = '"6b1478a8-5c8ae7"'
-last_modified = "Sat, 05 Dec 2026 20:48:40 GMT"
+sha256 = "b8b71ac5ee52414c2ee85b0e033293a138269d412676d9447694807bd68b3730"
+fetched_at = "2026-12-06T22:42:05.315103Z"
+etag = '"6b15c93e-5b9e2c"'
+last_modified = "Sun, 06 Dec 2026 20:44:46 GMT"
 
 [[source]]
 source_id = "sncf-fr-rfn-lines"

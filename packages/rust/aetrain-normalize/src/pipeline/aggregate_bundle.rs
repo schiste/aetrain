@@ -437,6 +437,16 @@ pub(super) fn build_aggregate_bundle(
         "duration_consistent_geometry_reselected_count".to_string(),
         duration_consistent_geometry_reselected_count,
     );
+    let degenerate_route_geometry_rejected_count = reject_degenerate_drawn_geometries(
+        &mut edge_geometries,
+        &merged_cities.cities,
+        request.target.id.as_str(),
+        &mut merged_cities.issues,
+    );
+    counters.insert(
+        "degenerate_route_geometry_rejected_count".to_string(),
+        degenerate_route_geometry_rejected_count,
+    );
     let invalid_railway_route_geometry_rejected_count = reject_invalid_railway_layer_geometries(
         &mut edge_geometries,
         &merged_cities.cities,

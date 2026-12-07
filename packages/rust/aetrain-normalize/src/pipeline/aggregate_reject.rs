@@ -283,6 +283,62 @@ pub(super) fn reject_invalid_railway_layer_geometries(
     rejected_count
 }
 
+/// Downgrades every drawn geometry (feed shape or railway path) whose
+/// polyline is degenerate for its length to an honest straight-line
+/// fallback, so it is counted by the straight-line gates instead of being
+/// shown as real track. Runs after the duration-consistent re-pick (which
+/// prefers any real geometry of the same city pair) and before the
+/// aggregate authority repair (which may still route it on real track).
+/// Returns the number of geometries downgraded.
+pub(super) fn reject_degenerate_drawn_geometries(
+    edge_geometries: &mut EdgeGeometryArtifact,
+    cities: &[City],
+    aggregate_source_id: &str,
+    issues: &mut Vec<NormalizationIssue>,
+) -> u64 {
+    let cities_by_id = cities
+        .iter()
+        .map(|city| (city.city_id.clone(), city))
+        .collect::<BTreeMap<_, _>>();
+    let mut rejected_count = 0;
+
+    for geometry in &mut edge_geometries.geometries {
+        if !edge_geometry_is_degenerate_drawn(geometry) {
+            continue;
+        }
+        let (Some(from_city), Some(to_city)) = (
+            cities_by_id.get(&geometry.from_city_id),
+            cities_by_id.get(&geometry.to_city_id),
+        ) else {
+            continue;
+        };
+        let label = edge_geometry_source_name(&geometry.source);
+        let point_count = geometry.points.len();
+        let length_km = meters_to_km_u32(edge_geometry_length_meters(&geometry.points));
+        geometry.points = vec![
+            scale_geo_point_e5_for_pipeline(from_city.location),
+            scale_geo_point_e5_for_pipeline(to_city.location),
+        ];
+        geometry.source = EdgeGeometrySource::StraightLineFallback;
+        merge_string_vec(
+            &mut geometry.provenance,
+            &[DEGENERATE_ROUTE_GEOMETRY_REJECTED_PROVENANCE.to_string()],
+        );
+        rejected_count += 1;
+        issues.push(NormalizationIssue {
+            severity: crate::IssueSeverity::Warning,
+            source_id: aggregate_source_id.to_string(),
+            entity_ref: format!("{}->{}", geometry.from_city_id, geometry.to_city_id),
+            message: format!(
+                "rejected degenerate {label} geometry from {} to {}: {point_count} points over {length_km}km do not follow track",
+                from_city.display_name, to_city.display_name,
+            ),
+        });
+    }
+
+    rejected_count
+}
+
 pub(super) fn reject_invalid_gtfs_shape_geometries(
     edge_geometries: &mut EdgeGeometryArtifact,
     cities: &[City],
@@ -372,6 +428,10 @@ pub(super) fn reject_invalid_gtfs_shape_geometries(
 /// with a 26 km path the NL feed drew over its own authority), and the
 /// railway plausibility check turned real track into a straight line.
 ///
+/// A drawn geometry whose polyline is degenerate (a stop-to-stop feed
+/// "shape", see [`e5_polyline_is_degenerate`]) never fits: it is re-picked
+/// the same way, and never picked as a replacement.
+///
 /// For those edges, every input geometry of the same city pair is
 /// considered and the best-ranked one that is plausible for the edge's
 /// duration replaces the merged geometry. Thresholds are unchanged: an edge
@@ -404,6 +464,7 @@ pub(super) fn select_duration_consistent_edge_geometries(
             return false;
         };
         geometry.source != EdgeGeometrySource::StraightLineFallback
+            && !e5_polyline_is_degenerate(&geometry.points)
             && edge_geometry_is_plausible_for_duration(
                 geometry,
                 from_city.location,
@@ -439,8 +500,8 @@ pub(super) fn select_duration_consistent_edge_geometries(
                 continue;
             }
             let replace = best.get(&key).is_none_or(|current| {
-                let current_rank = edge_geometry_source_rank(&current.source);
-                let rank = edge_geometry_source_rank(&geometry.source);
+                let current_rank = edge_geometry_merge_rank(current);
+                let rank = edge_geometry_merge_rank(geometry);
                 rank < current_rank
                     || (rank == current_rank && geometry.points.len() > current.points.len())
             });
@@ -640,5 +701,148 @@ mod tests {
         );
         assert_eq!(replaced, 0);
         assert_eq!(merged.geometries[0].points, path.points);
+    }
+
+    /// A real (dense) polyline between two points, vertex every ~200 m.
+    fn dense(points: &[(f64, f64)]) -> Vec<(f64, f64)> {
+        crate::test_util::densified(
+            &points
+                .iter()
+                .map(|(lat, lon)| crate::test_util::point(*lat, *lon))
+                .collect::<Vec<_>>(),
+            200.0,
+        )
+        .into_iter()
+        .map(|point| (point.lat(), point.lon()))
+        .collect()
+    }
+
+    #[test]
+    fn degenerate_drawn_geometry_never_wins_the_merge() {
+        let from = city("from", 47.0, 7.0);
+        let to = city("to", 47.0, 7.1);
+        // A railway path made of station connectors (best source rank)...
+        let mut merged = geometry(
+            &from,
+            &to,
+            &[(47.0, 7.0), (47.002, 7.05), (47.0, 7.1)],
+            EdgeGeometrySource::InfrastructureGraphFallback,
+        );
+        // ...loses to a dense feed shape of the same city pair.
+        let shape = geometry(
+            &from,
+            &to,
+            &dense(&[(47.0, 7.0), (47.004, 7.05), (47.0, 7.1)]),
+            EdgeGeometrySource::GtfsShapeSegment,
+        );
+        merge_edge_geometry_record(&mut merged, &shape);
+        assert_eq!(merged.source, EdgeGeometrySource::GtfsShapeSegment);
+        assert_eq!(merged.points, shape.points);
+        // A degenerate incoming geometry does not replace the shape.
+        let stops_only = geometry(
+            &from,
+            &to,
+            &[(47.0, 7.0), (47.0, 7.1)],
+            EdgeGeometrySource::InfrastructureGraphFallback,
+        );
+        merge_edge_geometry_record(&mut merged, &stops_only);
+        assert_eq!(merged.source, EdgeGeometrySource::GtfsShapeSegment);
+    }
+
+    #[test]
+    fn degenerate_merged_geometry_is_reselected_from_a_real_input() {
+        let from = city("from", 47.0, 7.0);
+        let to = city("to", 47.0, 7.1);
+        let stops_only = geometry(
+            &from,
+            &to,
+            &[(47.0, 7.0), (47.001, 7.05), (47.0, 7.1)],
+            EdgeGeometrySource::GtfsShapeSegment,
+        );
+        let track = geometry(
+            &from,
+            &to,
+            &dense(&[(47.0, 7.0), (47.004, 7.05), (47.0, 7.1)]),
+            EdgeGeometrySource::GtfsShapeSegment,
+        );
+        let mut input_a =
+            test_aggregate_input_with_edges("a", Vec::new(), Vec::new(), vec![edge(&from, &to, 6)]);
+        input_a.edge_geometries.geometries = vec![stops_only.clone()];
+        let mut input_b =
+            test_aggregate_input_with_edges("b", Vec::new(), Vec::new(), vec![edge(&from, &to, 6)]);
+        input_b.edge_geometries.geometries = vec![track.clone()];
+        let edges = vec![edge(&from, &to, 6)];
+        let mut merged = EdgeGeometryArtifact {
+            geometries: vec![stops_only],
+        };
+        let replaced = select_duration_consistent_edge_geometries(
+            &mut merged,
+            &[input_a, input_b],
+            &BTreeMap::new(),
+            &[from, to],
+            &edges,
+        );
+        assert_eq!(replaced, 1);
+        assert_eq!(merged.geometries[0].points, track.points);
+    }
+
+    #[test]
+    fn degenerate_drawn_geometries_become_honest_straight_lines() {
+        let from = city("from", 47.0, 7.0);
+        let to = city("to", 47.0, 7.1);
+        let near = city("near", 47.0, 7.03);
+        let mut geometries = EdgeGeometryArtifact {
+            geometries: vec![
+                // 7.6 km "shape" listing only its two stops.
+                geometry(
+                    &from,
+                    &to,
+                    &[(47.0, 7.0), (47.0, 7.1)],
+                    EdgeGeometrySource::GtfsShapeSegment,
+                ),
+                // Dense shape: kept.
+                geometry(
+                    &to,
+                    &from,
+                    &dense(&[(47.0, 7.1), (47.004, 7.05), (47.0, 7.0)]),
+                    EdgeGeometrySource::GtfsShapeSegment,
+                ),
+                // Short two-point hop (2.3 km): kept.
+                geometry(
+                    &from,
+                    &near,
+                    &[(47.0, 7.0), (47.0, 7.03)],
+                    EdgeGeometrySource::GtfsShapeSegment,
+                ),
+            ],
+        };
+        let cities = vec![from, to, near];
+        let mut issues = Vec::new();
+        let rejected =
+            reject_degenerate_drawn_geometries(&mut geometries, &cities, "test", &mut issues);
+        assert_eq!(rejected, 1);
+        let downgraded = &geometries.geometries[0];
+        assert_eq!(downgraded.source, EdgeGeometrySource::StraightLineFallback);
+        assert!(
+            downgraded
+                .provenance
+                .contains(&DEGENERATE_ROUTE_GEOMETRY_REJECTED_PROVENANCE.to_string())
+        );
+        // Classified as an ordinary straight line, so the straight-line gates
+        // (not the rejected-authority or rejected-shape gates) count it.
+        let metrics =
+            edge_geometry_metrics(downgraded, cities[0].location, cities[1].location, Some(6));
+        assert_eq!(
+            route_geometry_anomaly_type(downgraded, None, &metrics).as_deref(),
+            Some("straight_line_fallback")
+        );
+        assert_eq!(
+            geometries.geometries[1].source,
+            EdgeGeometrySource::GtfsShapeSegment
+        );
+        assert_eq!(
+            geometries.geometries[2].source,
+            EdgeGeometrySource::GtfsShapeSegment
+        );
     }
 }
