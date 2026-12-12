@@ -484,10 +484,9 @@ impl RailGeometryNetwork {
                         continue;
                     }
                     if let Some(path) = self.shortest_path(*start, *end, &mut scratch, Some(limit))
+                        && path.len() > 2
                     {
-                        if path.len() > 2 {
-                            return Some(path.into_iter().map(|i| self.nodes[i]).collect());
-                        }
+                        return Some(path.into_iter().map(|i| self.nodes[i]).collect());
                     }
                 }
             }

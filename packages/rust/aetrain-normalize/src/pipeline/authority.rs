@@ -520,28 +520,27 @@ pub(super) fn export_rail_network_artifacts(
         };
         let file_name = format!("{}.json", safe_artifact_file_name(&source_id));
         let relative_file = format!("sources/{file_name}");
-        if let (Some(dir), Some(manifest)) = (reuse, &cached) {
-            if let Some(record) = manifest.sources.iter().find(|r| {
+        if let (Some(dir), Some(manifest)) = (reuse, &cached)
+            && let Some(record) = manifest.sources.iter().find(|r| {
                 r.source_id == source_id
                     && r.source_sha256 == source_artifact.sha256
                     && r.file == relative_file
-            }) {
-                let origin = dir.join(&relative_file);
-                if let Ok(artifact) = read_json::<RailNetworkArtifact>(&origin) {
-                    if artifact.schema_version == 1
-                        && artifact.source_id == source_id
-                        && artifact.source_sha256.as_ref() == Some(&source_artifact.sha256)
-                        && artifact.nodes.len() == record.node_count
-                        && artifact.segments.len() == record.segment_count
-                        && artifact.node_count == record.node_count
-                        && artifact.segment_count == record.segment_count
-                        && artifact.component_count == record.component_count
-                    {
-                        fs::copy(origin, source_dir.join(&file_name))?;
-                        sources.push(record.clone());
-                        continue;
-                    }
-                }
+            })
+        {
+            let origin = dir.join(&relative_file);
+            if let Ok(artifact) = read_json::<RailNetworkArtifact>(&origin)
+                && artifact.schema_version == 1
+                && artifact.source_id == source_id
+                && artifact.source_sha256.as_ref() == Some(&source_artifact.sha256)
+                && artifact.nodes.len() == record.node_count
+                && artifact.segments.len() == record.segment_count
+                && artifact.node_count == record.node_count
+                && artifact.segment_count == record.segment_count
+                && artifact.component_count == record.component_count
+            {
+                fs::copy(origin, source_dir.join(&file_name))?;
+                sources.push(record.clone());
+                continue;
             }
         }
         let network =
