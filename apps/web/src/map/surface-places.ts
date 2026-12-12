@@ -111,6 +111,8 @@ export function drawServicePlaces(ctx: SurfaceContext, frame: MapFrame): void {
     if (!pointInViewport(point, frame.size, frame.lod.cityPadding)) {
       continue;
     }
+    const place = ctx.servicePlaces[index];
+    if (place) ctx.stationHits.push({ ...point, name: place.displayName, detail: "Rail replacement stop" });
     ctx.cityContext.beginPath();
     ctx.cityContext.arc(point.x, point.y, SERVICE_PLACE_DOT_RADIUS_PX, 0, Math.PI * 2);
     ctx.cityContext.fill();
@@ -141,12 +143,14 @@ export function drawRegistryPlaces(ctx: SurfaceContext, frame: MapFrame): void {
   ctx.cityContext.save();
   ctx.cityContext.lineWidth = 1.5;
   ctx.cityContext.strokeStyle = toCanvasColor(REGISTRY_PLACE_COLOR, 0.9 * opacity);
-  for (const world of ctx.registryPlaceWorld) {
+  for (const [index, world] of ctx.registryPlaceWorld.entries()) {
     const point = frame.projectWorld(world);
     if (!pointInViewport(point, frame.size, frame.lod.cityPadding)) {
       continue;
     }
     ctx.cityContext.beginPath();
+    const place = ctx.registryPlaces[index];
+    if (place) ctx.stationHits.push({ ...point, name: place.displayName, detail: "Municipality" });
     ctx.cityContext.arc(point.x, point.y, REGISTRY_PLACE_RING_RADIUS_PX, 0, Math.PI * 2);
     ctx.cityContext.stroke();
   }

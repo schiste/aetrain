@@ -22,7 +22,7 @@ test("mobile rail map and dated regional timetable", async ({ page }, testInfo) 
   });
   await page.goto("/#v2;t=fr-cfc-bas,fr-cfc-aja");
   await expect(page.getByRole("button", { name: "Plan journey" })).toBeVisible({ timeout: 60000 });
-  await expect(page.locator("#map-legend")).toContainText("Teal", { timeout: 30000 });
+  await expect(page.locator("#map-legend")).toContainText("All railways", { timeout: 30000 });
   expect((await shape).ok()).toBe(true);
   await page.screenshot({ path: testInfo.outputPath("map.png"), scale: "css" });
   await page.getByRole("button", { name: "Plan journey" }).click();
@@ -43,5 +43,15 @@ test("mobile rail map and dated regional timetable", async ({ page }, testInfo) 
   await waverley.click();
   await expect.poll(() => decodeURIComponent(page.url()), { timeout: 15000 }).toContain("55.95");
   await page.screenshot({ path: testInfo.outputPath("edinburgh.png"), scale: "css" });
+  const card = page.getByRole("region", { name: "Mapped station" });
+  await expect(card).toContainText("Edinburgh Waverley");
+  await card.getByRole("button", { name: "Close station" }).click();
+  await expect(card).toBeHidden();
+  const map = await page.locator("#map").boundingBox();
+  if (!map) throw new Error("Missing map bounds");
+  await page.touchscreen.tap(map.x + map.width / 2, map.y + map.height / 2);
+  await expect(card).toContainText("Edinburgh Waverley");
+  await expect(card.getByRole("link")).toHaveAttribute("href", /nationalrail/);
+  await expect(page).toHaveURL(/fr-cfc-bas.*fr-cfc-aja/);
   expect(errors).toEqual([]);
 });

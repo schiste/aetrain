@@ -181,9 +181,12 @@ feeds and dates are listed in [regional sources](../apps/web/public/regional/sou
 The snapshot is independent of the weekly base refresh. Train searches stop returning
 each service when its calendar ends. Replace short-horizon feeds promptly.
 
-The teal layer is independently switchable. It uses Geofabrik extracts of
+The additional tracks share the planner network colour. Use the railway toggle to hide them. It uses Geofabrik extracts of
 OpenStreetMap railways and named rail stations and halts under ODbL 1.0.
-These paths can include freight tracks. A mapped station can be located without
+Keep rail, narrow gauge and rack railway ways. Drop disconnected components without
+a station or halt, then prune terminal branches without a station within 250 metres
+of a source vertex. This approximation can still include freight tracks, particularly
+in yards near stations. It can also omit genuine border or remote branches. A mapped station can be located without
 claiming a passenger service. A station lookup never adds an invented trip.
 The reference layer is simplified for overview, with finer tiles from zoom 8.
 The general classifier still distinguishes countries with no passenger railway.
@@ -192,8 +195,9 @@ From a populated local preview, regenerate the assets as follows.
 
 ```sh
 python3 tools/preview-tracks.py GB IE IT FR-COR PT DK SE PL CZ SK HU SI HR RO BG GR EE LV LT UA MD BA RS MK ME XK LI MC TR GE AM AZ
-python3 tools/rail-atlas.py
 python3 tools/rail-stations.py
+python3 tools/rail-atlas.py
+python3 tools/rail-calendars.py
 curl -fL https://static.data.gouv.fr/resources/gtfs-transport-horaires-chemins-de-fer-corse-1/20260303-151209/chemin-de-fer-de-la-corse.zip -o /tmp/cfc.zip
 python3 tools/regional-rail.py /tmp/cfc.zip
 cd apps/web
@@ -211,3 +215,35 @@ timetable shards from the generated output when replacing it. The March Corsican
 archive supplies shapes and stops only. The selected daily services in the
 generator need a new operator sheet after 3 January 2027. Do not extend calendar
 masks without matching published times.
+
+## Remaining timetable sources on 12 December 2026
+
+The local preview has 41 feed IDs. The public base and regional indexes include
+25 of these plus the separate Corsican timetable. The table covers the 16
+remaining imports. A horizon is the last day with a set service bit in the
+preview, capped by its 96-day window. It does not imply daily service.
+Run `python3 tools/rail-calendars.py` after rebuilding to check for changes.
+See [candidate URLs](../data/manifests/preview-feeds.json) and the
+[main manifest](../data/manifests/europe.gtfs.sources.toml) for exact inputs.
+
+| Country | Preview provider | Horizon | Outstanding check for publication |
+| --- | --- | --- | --- |
+| United Kingdom | [GB Transit](https://planarnetwork.github.io/gb-transit/feeds/using-this-data/) | 15 Mar 2027 | Rail Settlement Plan and National Rail Enquiries terms for redistribution |
+| Italy | [BusOne Trenitalia](https://proxy.busone.app/trenitalia/) | 15 Mar 2027 | Eligibility for noncommercial use or written permission, plus original provider terms |
+| Portugal | [CP](https://publico.cp.pt/gtfs/gtfs.zip) | 15 Mar 2027 | Confirm reuse of CP timetable |
+| Czechia | Oběhy CZPTT | 20 Dec 2026 | Check source database rights and short horizon |
+| Lithuania | LTG Link via Jonah Brüchert | 8 Feb 2027 | Archive names ODbL for stops and shapes only. Verify schedules or match the [LTSA open feed](https://data.gov.lt/datasets/1929/) |
+| Greece | Hellenic Train via jbb | 31 Dec 2026 | Verify source and reuse terms |
+| Hungary | MÁV via jbb | 15 Mar 2027 | Verify MÁV terms |
+| Ukraine | Ukrzaliznytsia via jbb | 15 Mar 2027 | Verify source and reuse terms |
+| Montenegro | ŽPCG via jbb | 12 Dec 2026 | Obtain new calendar and confirm reuse |
+| Armenia | Armenian Railway via Jonah Brüchert | 15 Mar 2027 | Verify source and reuse terms |
+| Georgia | Georgian Railway Map | 15 Mar 2027 | Confirm redistribution of schedules |
+| Serbia | Srbijavoz via vekejsn | 15 Mar 2027 | Verify source and reuse terms |
+| Turkey | TCDD via yasinkaraaslan | 31 Dec 2026 | Distinguish generator licence from data rights |
+| Bosnia and Herzegovina | ŽFBiH and ŽRS via Petr Novák | 15 Mar 2027 | [CC BY-NC-SA](https://github.com/hoermalmeister/gtfs-rehost) eligibility and share-alike requirements |
+| Kosovo | Trainkos via Petr Novák | 15 Mar 2027 | Same noncommercial share-alike terms |
+| Moldova | CFM via Petr Novák | 15 Mar 2027 | Same noncommercial share-alike terms |
+
+Recheck Austrian, Croatian, Latvian and Lombardy feeds after the December
+timetable change. Their current preview calendars stop on 12 December.

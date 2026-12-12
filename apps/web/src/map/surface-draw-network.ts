@@ -16,6 +16,8 @@ import { isInteractingWithCamera } from "./surface-interaction.ts";
 import { recordFrameMetric } from "./surface-scheduler.ts";
 import type { MapFrame, RouteSegmentRender } from "./surface-types.ts";
 
+const RAIL_STROKE = "rgba(71,85,105,0.70)";
+const RAIL_WIDTH = 0.9;
 const polygonBounds = new WeakMap<WorldPoint[], ReturnType<typeof computeEdgeWorldBbox>>();
 
 function visibleLand(polygon: WorldPoint[][], frame: MapFrame): boolean {
@@ -108,7 +110,7 @@ function drawUncoveredLandmass(ctx: SurfaceContext, frame: MapFrame): void {
 
 export function drawBackgroundNetwork(ctx: SurfaceContext, frame: MapFrame): void {
   clearCanvas(ctx.networkContext, ctx.networkCanvas);
-  // A separate reference layer. It never contributes routes or station hits.
+  ctx.atlasHits.length = 0;
   if (ctx.infrastructure) {
     const context = ctx.networkContext;
     const origin = frame.projectWorld({ x: 0, y: 0 });
@@ -116,17 +118,18 @@ export function drawBackgroundNetwork(ctx: SurfaceContext, frame: MapFrame): voi
     context.save();
     context.translate(origin.x, origin.y);
     context.scale(ratio, ratio);
-    context.strokeStyle = "#56bfc8";
-    context.lineWidth = 1.2 / ratio;
+    context.strokeStyle = RAIL_STROKE;
+    context.lineWidth = RAIL_WIDTH / ratio;
     context.stroke(ctx.infrastructure.path);
     context.restore();
     context.save();
     context.font = "600 12px sans-serif";
     context.strokeStyle = OCEAN_FILL_COLOR;
     context.lineWidth = 3;
-    context.fillStyle = "#83e3e7";
+    context.fillStyle = "#7dd3fc";
     for (const station of ctx.infrastructure.stations ?? []) {
       const {x,y} = frame.projectWorld(station.world);
+      ctx.atlasHits.push({ x, y, name: station.name, detail: "Mapped station · check operator", select: station.select });
       context.beginPath();
       context.arc(x,y,station.selected ? 6 : 3,0,Math.PI*2);
       context.stroke();
@@ -181,14 +184,14 @@ export function drawBackgroundNetwork(ctx: SurfaceContext, frame: MapFrame): voi
       // Slate-500 at low alpha over the #151d2e basemap composites to a
       // muted gray-blue, well clear of the fill (the old (30,41,59) stroke
       // sat only ~6 RGB units above it and read as invisible).
-      ctx.networkContext.strokeStyle = "rgba(71,85,105,0.45)";
+      ctx.networkContext.strokeStyle = RAIL_STROKE;
       ctx.networkContext.lineWidth = 0.7;
       // Tight 1px-on / 2px-off pattern — reads as dots at this line
       // width without looking like a long dash.
       ctx.networkContext.setLineDash([1, 2]);
     } else {
-      ctx.networkContext.strokeStyle = "rgba(71,85,105,0.70)";
-      ctx.networkContext.lineWidth = 0.9;
+      ctx.networkContext.strokeStyle = RAIL_STROKE;
+      ctx.networkContext.lineWidth = RAIL_WIDTH;
       ctx.networkContext.setLineDash([]);
     }
   };

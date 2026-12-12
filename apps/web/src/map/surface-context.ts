@@ -1,3 +1,4 @@
+import type { StationHit } from "./surface-hit-test.ts";
 import type { PlannerPlace } from "../data/runtime-place-artifacts.ts";
 import type { PlannerCity } from "../types/planner-dataset.ts";
 import type { PlannerModelMetadata } from "../types/planner-engine.ts";
@@ -88,6 +89,8 @@ export interface SurfaceContext {
   lastRenderStats: RenderStats;
   /** Cross-frame label hysteresis: ids of labels placed on the previous frame. */
   previouslyPlacedLabelIds: Set<string>;
+  stationHits: StationHit[];
+  atlasHits: StationHit[];
   hitGrid: SpatialGrid<VisibleCity>;
   lastVisibleCities: VisibleCity[];
   keyboardNavActive: boolean;
@@ -353,6 +356,8 @@ export function createSurfaceContext(options: CreateCanvasMapSurfaceOptions): Su
       total: cities.length
     },
     previouslyPlacedLabelIds: new Set<string>(),
+    stationHits: [],
+    atlasHits: [],
     hitGrid: createSpatialGrid<VisibleCity>([]),
     lastVisibleCities: [],
     keyboardNavActive: false,

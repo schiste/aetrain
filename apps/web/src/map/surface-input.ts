@@ -6,7 +6,7 @@ import { BUTTON_ZOOM_DELTA, WHEEL_PIXELS_PER_ZOOM_LEVEL } from "./surface-consta
 import type { SurfaceContext } from "./surface-context.ts";
 import { diagnostics } from "./surface-diagnostics.ts";
 import { getLocalPoint, readSize } from "./surface-dom.ts";
-import { hitTestRouteSegments } from "./surface-hit-test.ts";
+import { hitStation, hitTestRouteSegments } from "./surface-hit-test.ts";
 import { beginPanInteraction, beginZoomInteraction, schedulePanSettle, scheduleZoomSettle, zoomByDelta } from "./surface-interaction.ts";
 import { enterKeyboardNav, exitKeyboardNav, selectKeyboardFocusedCity, stepKeyboardNav } from "./surface-keyboard-nav.ts";
 import { invalidateView, scheduleViewChangeNotification } from "./surface-scheduler.ts";
@@ -143,7 +143,8 @@ export function onPointerUp(ctx: SurfaceContext, event: PointerEvent): void {
     return;
   }
 
-  updateHover(ctx, point);
+  const radius = event.pointerType === "touch" ? 22 : 9;
+  updateHover(ctx, point, radius);
   const hit = hitTestSpatialGrid(ctx.hitGrid, point);
   if (hit) {
     diagnostics.info("map hit city", {
@@ -152,6 +153,16 @@ export function onPointerUp(ctx: SurfaceContext, event: PointerEvent): void {
       y: point.y
     });
     ctx.onCitySelect?.(hit.city.id);
+    return;
+  }
+
+  const station = hitStation(ctx, point, radius);
+  if (station) {
+    if (station.cityId && ctx.graph.cityMap[station.cityId]) ctx.onCitySelect?.(station.cityId);
+    else if (station.select) {
+      hideTooltip(ctx);
+      station.select();
+    }
     return;
   }
 

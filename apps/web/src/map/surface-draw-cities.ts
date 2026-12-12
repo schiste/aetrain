@@ -9,6 +9,7 @@ import { now } from "./surface-util.ts";
 export function drawCities(ctx: SurfaceContext, frame: MapFrame, visibleCities: VisibleCity[]): void {
   clearCanvas(ctx.cityContext, ctx.cityCanvas);
 
+  ctx.stationHits.length = 0;
   drawStations(ctx, frame);
   // Place layers ride on the cities canvas (same clear/redraw cadence as
   // stations). Service-places sit beneath city markers visually — drawn
@@ -42,6 +43,8 @@ export function drawStations(ctx: SurfaceContext, frame: MapFrame): void {
     if (!pointInViewport(point, frame.size, frame.lod.cityPadding)) {
       continue;
     }
+    const { name, cityId, cityName } = entry.station;
+    ctx.stationHits.push({ ...point, name, cityId, detail: cityName });
     ctx.cityContext.beginPath();
     ctx.cityContext.arc(point.x, point.y, STATION_DOT_RADIUS_PX, 0, Math.PI * 2);
     ctx.cityContext.fill();

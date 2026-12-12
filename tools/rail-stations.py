@@ -42,7 +42,7 @@ def stations(region):
 failed = []
 for code in (
     sys.argv[1:]
-    or "GB IT EE LT HU DK GR SI HR BG SK PT RS BA MD ME MK UA XK TR CZ".split()
+    or "GB IT EE LT HU DK GR SI HR BG SK PT RS BA MD ME MK UA XK TR CZ IE SE PL RO LV GE AM AZ FR-COR LI MC".split()
 ):
     target = out / (code + ".json")
     if target.exists():
@@ -62,7 +62,4 @@ for code in (
 if failed:
     raise SystemExit("Failed station layers: " + ", ".join(failed))
 
-all_stations = {p.stem: json.loads(p.read_bytes()) for p in sorted(out.glob("*.json"))}
-target = Path("apps/web/public/rail-atlas/stations.json")
-target.write_text(json.dumps(all_stations, ensure_ascii=False, separators=(",", ":")))
-print(sum(map(len, all_stations.values())), "mapped stations")
+print("Run tools/rail-atlas.py to match stations against railway tracks.")

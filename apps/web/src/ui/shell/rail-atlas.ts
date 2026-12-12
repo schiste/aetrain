@@ -13,6 +13,16 @@ type Atlas = { scale: number; regions: Record<string, Box> };
 const root = "/rail-atlas/";
 const operators: Record<string, string> = {
   GB: "https://www.nationalrail.co.uk/",
+  IE: "https://www.irishrail.ie/",
+  BA: "https://www.zfbh.ba/en/time-table/",
+  MD: "https://www.railway.md/",
+  MK: "https://mzt.mk/",
+  GE: "https://www.railway.ge/en/traffic-general-schedule/",
+  AM: "https://pass.railway.am/",
+  AZ: "https://ticket.ady.az/",
+  LI: "https://www.oebb.at/",
+  MC: "https://www.ter.sncf.com/sud-provence-alpes-cote-d-azur",
+  XK: "https://www.trainkos.com/orari/",
   IT: "https://www.trenitalia.com/",
   "FR-COR": "https://cf-corse.corsica/horaires/",
   DK: "https://www.rejseplanen.dk/",
@@ -54,7 +64,7 @@ export function railAtlas(host: HTMLElement, map: CanvasMapSurface) {
         if (!response.ok || signal.aborted) return;
         const data: Record<string, [string, number, number][]> = await response.json();
         const names = Object.entries(data).flatMap(([code, rows]) => {
-          const country = countryLabel(code);
+          const country = code === "FR-COR" ? "Corsica" : countryLabel(code);
           return rows.map(([name, lon, lat]) => ({
             name,
             country,
@@ -137,18 +147,54 @@ export function railAtlas(host: HTMLElement, map: CanvasMapSurface) {
       stations: markers.map((s) => ({
         name: s.name,
         world: mercatorProject(s.lon, s.lat),
-        selected: s === selected
+        selected: s === selected,
+        select: () => inspect(s)
       }))
     });
   }
+  const card = document.createElement("section");
+  card.className = "station-card";
+  card.hidden = true;
+  card.setAttribute("aria-label", "Mapped station");
+  card.setAttribute("aria-live", "polite");
+  const title = document.createElement("strong");
+  const note = document.createElement("span");
+  note.textContent = "Railway station · service unconfirmed";
+  const link = document.createElement("a");
+  link.textContent = "Operator timetable ↗";
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  const close = document.createElement("button");
+  close.type = "button";
+  close.setAttribute("aria-label", "Close station");
+  close.textContent = "×";
+  close.onclick = () => inspect();
+  card.append(title, note, link, close);
+  host.append(card);
+  function inspect(station?: MappedStation) {
+    selected = station;
+    card.hidden = !station;
+    if (station) {
+      title.textContent = station.name + " · " + station.country;
+      const href = operators[codes.get(station.country) ?? ""];
+      link.hidden = !href;
+      if (href) link.href = href;
+    }
+    lastKey = "";
+    void update();
+  }
+  host.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && selected) inspect();
+  }, { signal });
   const toggle = document.createElement("button");
   toggle.className = "rail-toggle";
   toggle.type = "button";
   function setEnabled(value: boolean) {
     enabled = value;
-    toggle.textContent = enabled ? "Teal tracks · service unconfirmed" : "Show all railway tracks";
+    toggle.textContent = enabled ? "All railways · check service" : "Show all railway tracks";
     toggle.setAttribute("aria-pressed", String(value));
     if (!enabled) {
+      inspect();
       map.setInfrastructure(null);
       lastKey = "";
     }
@@ -185,8 +231,7 @@ export function railAtlas(host: HTMLElement, map: CanvasMapSurface) {
         .slice(0, 4);
     },
     locate(station: MappedStation) {
-      selected = station;
-      lastKey = "";
+      inspect(station);
       const { lon, lat } = station;
       map.fitBounds(
         { west: lon - 0.01, east: lon + 0.01, north: lat + 0.01, south: lat - 0.01 },
@@ -202,6 +247,7 @@ export function railAtlas(host: HTMLElement, map: CanvasMapSurface) {
       setEnabled(true);
     },
     dispose() {
+      card.remove();
       controller.abort();
       unsubscribe();
     }

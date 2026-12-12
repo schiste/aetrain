@@ -105,7 +105,7 @@ defineComponent("ae-attribution", (host) => {
               ` : null}
               ${import.meta.env.MODE === "production" ? html`
                 <h3>Additional rail data</h3>
-                <p>Teal lines and mapped stations use © OpenStreetMap contributors via Geofabrik.
+                <p>Additional tracks and mapped stations use © OpenStreetMap contributors via Geofabrik.
                   Tracks may include freight or heritage lines. These layers are available under ODbL 1.0.
                   <a href="/regional/sources.html" target="_blank" rel="noopener noreferrer">Regional timetable sources, dates and licences</a>
                 </p>
