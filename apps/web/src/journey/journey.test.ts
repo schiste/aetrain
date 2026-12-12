@@ -133,3 +133,12 @@ test("geographic index crosses grid boundaries and enforces the six kilometre cu
     ["Q123"]
   );
 });
+
+test("Wikimedia interest rewards coverage, proximity and variety with capped contributions", async () => {
+  const {cityInterest} = await import("./interest.ts");
+  assert.equal(cityInterest([0,0,1,1,4,0]).total, 1);
+  assert.equal(cityInterest([0,0,1,1,4,1]).total, 2);
+  assert.equal(cityInterest([1,1000,0,0,0,0]).total, 3);
+  assert.equal(cityInterest([1,75,20,4,20,1]).total, 10);
+  assert.equal(decodeGuide({Q179700:[[1,48,1,"Test",10,1]]},[])[0]!.kind, "Statue");
+});

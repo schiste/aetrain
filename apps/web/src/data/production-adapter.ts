@@ -1,3 +1,5 @@
+import { cityNames } from "./city-names.ts";
+import { cityInterest, type InterestIndex } from "../journey/interest.ts";
 import { hasRailShape } from "./rail-shape.ts";
 import { createDiagnostics } from "../app-shell/diagnostics.ts";
 import type {
@@ -30,7 +32,7 @@ export function buildProductionPlannerData({
   rawEdgeGeometries,
   rawStations,
   rawCityIdRedirects
-}: ProductionArtifactBundle): PlannerDataset {
+}: ProductionArtifactBundle, index?: InterestIndex | null): PlannerDataset {
   assertProductionArtifactBundle(
     { meta, rawCities, rawEdges, rawEdgeGeometries, rawStations, rawCityIdRedirects },
     "Production runtime artifact bundle"
@@ -59,42 +61,18 @@ export function buildProductionPlannerData({
     toSet.add(edge.from_city_id);
   }
 
-  // Display names are NOT unique (e.g. two "Baden"s), so we disambiguate them
-  // for the UI: "Baden (Germany)", then "Baden [city-id]" if the country label
-  // still collides. This string is DISPLAY ONLY: nothing keys on it (the
-  // canonical city_id is the identity for routing, trips and URL state v2) and
-  // it may change when the dataset grows. The exact format is preserved from
-  // the pre-ID era because URL state v1 links hold these strings and are
-  // migrated by matching them (see state/planner-url-state.ts).
-  const nameCount = new Map<string, number>();
-  for (const city of rawCities) {
-    nameCount.set(city.display_name, (nameCount.get(city.display_name) || 0) + 1);
-  }
-  const usedNames = new Set<string>();
-  const displayNameById = new Map<string, string>();
-  const seenCityIds = new Set<string>();
-  for (const city of rawCities) {
-    if (seenCityIds.has(city.city_id)) {
-      throw new Error(`Duplicate city_id in runtime cities: ${city.city_id}`);
-    }
-    seenCityIds.add(city.city_id);
-    let name = city.display_name;
-    if ((nameCount.get(city.display_name) || 0) > 1) {
-      name = `${city.display_name} (${countryLabel(city.country_code)})`;
-    }
-    if (usedNames.has(name)) {
-      name = `${city.display_name} [${city.city_id}]`;
-    }
-    usedNames.add(name);
-    displayNameById.set(city.city_id, name);
-  }
+  const displayNameById = cityNames(rawCities, neighborMap);
 
   const cities: PlannerCity[] = rawCities.map((city): PlannerCity => {
     const degree = neighborMap.get(city.city_id)?.size || 0;
     const popDerived = city.population == null;
-    const interestDerived = city.interest_score == null;
+    const row = index?.[city.city_id];
+    const wiki = Array.isArray(row) && row.length === 6 && row.every(n => Number.isSafeInteger(n) && n >= 0)
+      ? row : null;
+    const interestDerived = index === undefined ? city.interest_score == null : !wiki;
     const population = city.population ?? derivePopulation(degree, (city.station_count ?? city.station_ids?.length) || 1);
-    const interest = city.interest_score ?? deriveInterest(degree);
+    const interest = index === undefined ? city.interest_score ?? deriveInterest(degree)
+      : wiki ? cityInterest(wiki).total : 1;
     const mapLocation = city.map_location ?? city.location;
 
     return {
@@ -106,6 +84,7 @@ export function buildProductionPlannerData({
       pop: population,
       popDerived,
       interest,
+      ...(index !== undefined ? { wiki } : {}),
       interestDerived
     };
   });
@@ -156,7 +135,7 @@ export function buildProductionPlannerData({
   for (const edge of rawEdges) {
     const from = edge.from_city_id;
     const to = edge.to_city_id;
-    if (!seenCityIds.has(from) || !seenCityIds.has(to) || from === to) {
+    if (!displayNameById.has(from) || !displayNameById.has(to) || from === to) {
       continue;
     }
 
@@ -226,7 +205,7 @@ export function buildProductionPlannerData({
   const dataset = assertPlannerDataset({
     id: "production",
     label: "Production",
-    description: `Validated Europe runtime snapshot · ${uniqueCountryCount} countries · ${rawCities.length} cities · ${Object.keys(routeData).length} undirected routes · interest/pop derived heuristics`,
+    description: `Validated Europe runtime snapshot · ${uniqueCountryCount} countries · ${rawCities.length} cities · ${Object.keys(routeData).length} undirected routes`,
     meta,
     cities,
     stations: plannerStations,

@@ -11,11 +11,14 @@ defineComponent("ae-journey", (host) => {
     if (clear) clear.hidden = !direct;
   });
   let dispose: (() => void) | undefined;
+  let launch: ((cityId?: string) => Promise<void>) | undefined;
+  const onPlaces = (event: Event) => void launch?.((event as CustomEvent<string>).detail);
+  host.addEventListener("show-places", onPlaces);
   return {
     render() {
       const ctx = tryUseAppContext();
       if (!ctx) return html``;
-      async function open() {
+      launch = async (cityId) => {
         const dialog = host.querySelector("dialog")!;
         dialog.showModal();
         try {
@@ -24,7 +27,7 @@ defineComponent("ae-journey", (host) => {
             dispose = mount(
               dialog,
               ctx,
-              host.closest("ae-app")?.getAttribute("data-dataset-version") ?? ""
+              host.closest("ae-app")?.getAttribute("data-dataset-version") ?? "", cityId
             );
         } catch {
           dialog.replaceChildren(
@@ -32,8 +35,8 @@ defineComponent("ae-journey", (host) => {
               <button onclick=${() => dialog.close()}>Close</button>`
           );
         }
-      }
-      return html`<button class="journey-open" aria-haspopup="dialog" onclick=${open}>
+      };
+      return html`<button class="journey-open" aria-haspopup="dialog" onclick=${() => launch?.()}>
           Plan journey <span aria-hidden="true">↗</span>
         </button>
         <button hidden class="jr-direct" onclick=${() => ctx.store.setDirectTimes()}>
@@ -51,6 +54,7 @@ defineComponent("ae-journey", (host) => {
         </dialog>`;
     },
     dispose() {
+      host.removeEventListener("show-places", onPlaces);
       stop();
       dispose?.();
     }

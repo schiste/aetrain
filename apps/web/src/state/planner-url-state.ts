@@ -75,7 +75,7 @@ export interface WritePlannerUrlHashArgs {
 }
 
 export function parsePlannerUrlHash(
-  hash: string | null | undefined
+  hash: string | null | undefined, defaultInterest = 5
 ): ParsedPlannerUrlState | null {
   const raw = String(hash || "").replace(/^#/, "");
   if (!raw) {
@@ -96,7 +96,7 @@ export function parsePlannerUrlHash(
   const state: ParsedPlannerUrlState = {
     version,
     trip: [],
-    filterInterest: 5,
+    filterInterest: defaultInterest,
     filterPop: 100,
     popFilterManual: false,
     legMin: 0,
@@ -424,7 +424,7 @@ export function bindPlannerUrlState({
 
   async function hydrateOnce(reason: string): Promise<void> {
     const currentHash = window.location.hash;
-    const parsed = parsePlannerUrlHash(currentHash);
+    const parsed = parsePlannerUrlHash(currentHash, cities[0]?.wiki !== undefined ? 1 : 5);
     if (!parsed) {
       diagnostics.debug("planner url hydrate skipped", { reason });
       return;

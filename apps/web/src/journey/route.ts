@@ -3,6 +3,7 @@ import type { PlannerCity } from "../types/planner-dataset.ts";
 import type { PlannerAdjacencyEntry, PlannerModelMetadata } from "../types/planner-engine.ts";
 
 export interface Sight {
+  kind?: string;
   editions?: number;
   sitelinks?: number;
   article?: string;

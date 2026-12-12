@@ -1,3 +1,4 @@
+import { cityInterest } from "./interest.ts";
 import { html } from "../ui/runtime/html.ts";
 import type { AppContext } from "../ui/runtime/context.ts";
 import { formatMinutes as duration, haversine } from "../engine/planner-core.ts";
@@ -17,7 +18,7 @@ async function catalogue() {
   const dataset = await resolveDataset().catch(() => null);
   const sources = [fallbackUrl];
   if (dataset?.pointer?.journey_guide === true)
-    sources.unshift(new URL("journey-guide.json", dataset.basePath).href);
+    sources.push(new URL("journey-guide.json", dataset.basePath).href);
   return loadGuide(sources, seed);
 }
 
@@ -32,7 +33,7 @@ function read() {
   }
   return memory;
 }
-export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: string) {
+export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: string, focusId?: string) {
   const data = read(),
     saved = new Set(data.saved);
   const city = (id: string) => ctx.graph.cityMap[id]!;
@@ -43,7 +44,7 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
   let loaded = false;
   let requested = false,
     disposed = false;
-  const expandedLists = new Set<string>();
+  const shownByCity = new Map<string, number>();
   function enrich() {
     if (requested || !trip.length || (tab !== "Places" && tab !== "Explore")) return;
     requested = true;
@@ -61,7 +62,7 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
   const closeToTrip = (id: string) => trip.some((stop) => haversine(city(stop), city(id)) < 10);
   let distances: ReturnType<typeof network> | undefined;
   const travel = (a: string, b: string) => (distances ??= network(ctx.graph))(a, b);
-  let tab: Tab = trip.length > 1 ? "Route" : "Explore",
+  let tab: Tab = focusId ? "Places" : trip.length > 1 ? "Route" : "Explore",
     hours = 4,
     direct = !!ctx.store.getState().directTimes,
     theme = "All",
@@ -76,7 +77,7 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
     name,
     go,
     save,
-    at: 0,
+    at: focusId ? Math.max(0, trip.indexOf(focusId)) : 0,
     connections: false,
     date: iso(Date.now() - new Date().getTimezoneOffset() * 60000),
     time: "08:00",
@@ -364,17 +365,18 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
     const ordered = [...list].sort(
       (a, b) => sightScore(b, theme, saved).total - sightScore(a, theme, saved).total || a.km - b.km
     );
-    const expanded = expandedLists.has(id);
-    return html`${ordered.slice(0, expanded ? ordered.length : 3).map(sight)}
+    const shown = shownByCity.get(id) ?? 3;
+    const remaining = ordered.length - shown;
+    return html`${ordered.slice(0, shown).map(sight)}
     ${ordered.length > 3
       ? html`<button
           onclick=${() => {
-            if (expanded) expandedLists.delete(id);
-            else expandedLists.add(id);
+            if (remaining <= 0) shownByCity.delete(id);
+            else shownByCity.set(id, shown + 10);
             draw();
           }}
         >
-          ${expanded ? "Show fewer" : "Show " + (ordered.length - 3) + " more sights"}
+          ${remaining <= 0 ? "Show fewer" : "Show " + Math.min(10, remaining) + " more"}
         </button>`
       : null}`;
   }
@@ -395,7 +397,7 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
           ${saved.has(s.qid) ? "Saved" : "Save"}
         </button>
       </div>
-      <small>${s.theme} · ${s.km.toFixed(1)} km from city marker</small>
+      <small>${s.kind ?? s.theme} · ${s.km.toFixed(1)} km from city marker</small>
       <details>
         <summary>
           Sight fit · ${fit.total}/100 ·
@@ -409,7 +411,7 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
       <div class="jr-row">
         ${articleUrl(s) ? link(articleUrl(s)!, "Wikipedia") : null}${link(
           "https://www.wikidata.org/wiki/" + s.qid,
-          s.qid
+          "Wikidata"
         )}
         ${s.commons
           ? link("https://commons.wikimedia.org/wiki/" + encodeURIComponent(s.commons), "Commons")
@@ -429,17 +431,28 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
       b = trip[p.at + 1];
     const base = b ? travel(a, b) : 0;
     const seen = new Set<string>();
-    const current = trip.map((id) => {
-      const list = (nearby.get(id) ?? []).filter(
-        (s) => !seen.has(s.qid) && (theme === "All" || s.theme === theme)
-      );
-      list.forEach((s) => seen.add(s.qid));
-      return list.length
-        ? html`<details>
-            <summary>${name(id)} · ${list.length} nearby</summary>
-            ${ranked(list, id)}
-          </details>`
-        : null;
+    const first = focusId && trip.includes(focusId) ? focusId : a;
+    const current = [...new Set([first, ...trip])].map((id) => {
+      const list = (nearby.get(id) ?? []).filter(s => theme === "All" || s.theme === theme);
+      list.forEach(s => seen.add(s.qid));
+      const row = city(id).wiki;
+      const parts = row && cityInterest(row);
+      const search = encodeURIComponent(name(id).split(" (")[0] + " " + city(id).country);
+      return html`<details ?open=${id === first}>
+        <summary>${name(id)} · ${list.length} nearby</summary>
+        <div class="jr-row">
+          ${link("https://en.wikivoyage.org/wiki/Special:Search?search=" + search, "Wikivoyage")}
+          ${row?.[0] ? link("https://www.wikidata.org/wiki/Q" + row[0], "City on Wikidata") : null}
+        </div>
+        ${row && parts ? html`<details>
+          <summary>Wikimedia interest · ${parts.total}/10</summary>
+          <p>City coverage (${row[1]} links) ${parts.coverage}/3 · Sights within 6 km (${row[2]}) ${parts.choice}/3 ·
+          Themes (${row[3]}) ${parts.variety}/2 · Landmark with 20+ links ${parts.landmark}/1 ·
+          Sight within 2 km ${parts.proximity}/1</p>
+          <small>Based on Wikimedia coverage, which varies by region. Distances are straight from the city marker.</small>
+        </details>` : row === null ? html`<p>Not enough Wikimedia data to score this stop.</p>` : null}
+        ${list.length ? ranked(list, id) : html`<p>${loaded ? "No matching sights within 6 km in this guide." : "Loading sights…"}</p>`}
+      </details>`;
     });
     const candidates = [...nearby]
       .flatMap(([id, list]) => {
@@ -514,7 +527,7 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
           }
         )}
       </div>
-      ${current.some(Boolean) ? current : html`<p>No matching sights at your stops in this guide.</p>`}
+      ${current}
       <h3>${b ? "Detours" : "Next stops"}</h3>
       ${legPicker(p)}
       <p>

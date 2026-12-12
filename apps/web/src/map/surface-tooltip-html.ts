@@ -43,6 +43,12 @@ export function buildTooltipHtml(
   const stars = "★".repeat(Math.min(hit.city.interest, 10));
   let tooltip = `<b>${escapeHtml(hit.city.name)}</b><br><span class="${MUTED}">${escapeHtml(hit.city.country)} · ${escapeHtml(formatPopulation(hit.city.pop))}</span><br><span class="${ACCENT}">${escapeHtml(stars)} ${hit.city.interest}/10</span>`;
 
+  if (hit.city.wiki !== undefined) {
+    const { wiki, name, country, pop, popDerived, interest } = hit.city;
+    tooltip = `<b>${escapeHtml(name)}</b><br><span class="${MUTED}">${escapeHtml(country)}${popDerived ? "" : " · " + escapeHtml(formatPopulation(pop))}</span>`;
+    if (wiki) tooltip += `<br><span class="${ACCENT}">Wikimedia interest ${interest}/10 · ${wiki[2]} nearby</span>`;
+  }
+
   if (
     plannerState.trip.length >= 1 &&
     hit.travelTime !== undefined &&

@@ -1,3 +1,4 @@
+import kinds from "./kinds.json" with { type: "json" };
 import categories from "./categories.json" with { type: "json" };
 import type { Sight } from "./route.ts";
 
@@ -31,8 +32,12 @@ export function decodeGuide(snapshot: unknown, curated: Sight[]): Sight[] {
       }
       count++;
       const qid = "Q" + id;
-      if (!items.has(qid))
+      const label = kinds[kind as keyof typeof kinds];
+      const existing = items.get(qid);
+      if (existing && !existing.kind) items.set(qid, { ...existing, kind: label });
+      if (!existing)
         items.set(qid, {
+          kind: label,
           qid,
           lat,
           lon,

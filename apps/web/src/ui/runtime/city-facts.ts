@@ -1,12 +1,3 @@
-// What we are allowed to present as a *fact* about a city.
-//
-// The production adapter derives a population (bucketed from rail degree) when
-// the dataset has none, and an interest score that is currently close to
-// constant. Showing "110k" or five stars for those would pass heuristics off
-// as data, so the UI asks these helpers first and hides what is not real.
-// Once the dataset carries real populations / a discriminating score, they
-// light up automatically with no further UI change.
-
 import { formatPopulation } from "./format.ts";
 
 export interface CityFactsInput {
@@ -24,19 +15,18 @@ export function populationFact(city: CityFactsInput): string | null {
   return formatPopulation(city.pop);
 }
 
-/**
- * True when the interest score actually discriminates between cities. A
- * score where one value covers most of the dataset (today: ~63% are 5)
- * carries no information, so stars are hidden rather than shown as facts.
- */
+// Exclude missing evidence from the distribution. A routing fallback of 1
+// would otherwise mask the spread of actual scores across covered cities.
 export function interestIsMeaningful(
   cities: readonly { interest: number; interestDerived?: boolean }[],
   dominanceLimit = 0.5
 ): boolean {
   if (cities.length === 0) return false;
-  if (cities.every((city) => city.interestDerived === true)) return false;
+  let measured = 0;
   const counts = new Map<number, number>();
   for (const city of cities) {
+    if (city.interestDerived) continue;
+    measured++;
     counts.set(city.interest, (counts.get(city.interest) ?? 0) + 1);
   }
   if (counts.size < 3) return false;
@@ -44,5 +34,5 @@ export function interestIsMeaningful(
   for (const count of counts.values()) {
     if (count > max) max = count;
   }
-  return max / cities.length <= dominanceLimit;
+  return max / measured <= dominanceLimit;
 }

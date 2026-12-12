@@ -25,6 +25,7 @@ def download(kind):
     query = f"""SELECT ?item ?coord ?name ?links ?article WHERE {{
       ?item wdt:P31 wd:{kind}; wikibase:sitelinks ?links; wdt:P625 ?coord; rdfs:label ?name.
       FILTER(?links>=4 && lang(?name)="en")
+      FILTER NOT EXISTS {{ ?item wdt:P576 ?end. FILTER(?end < NOW()) }}
       OPTIONAL {{?article schema:about ?item; schema:isPartOf <https://en.wikipedia.org/>.}}
     }}"""
     return subprocess.check_output(
@@ -135,7 +136,7 @@ def refresh(force=False, offline=False, dataset=None, cache_only=False):
     old = json.loads(OUT.read_text()) if OUT.exists() else {}
     result = {}
     for kind in TYPES:
-        path = CACHE / (kind + ".json")
+        path = CACHE / (kind + "-active.json")
         rows = old.get(kind, [])
         cached = False
         if path.exists():

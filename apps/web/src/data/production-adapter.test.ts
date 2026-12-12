@@ -246,3 +246,25 @@ test("buildProductionPlannerData flags derived population and interest values", 
   assert.equal(lyon.popDerived, true);
   assert.equal(lyon.interestDerived, true);
 });
+
+test("homonyms keep readable unique labels and Wikimedia evidence follows the city ID", () => {
+  const bundle = {
+    meta: { dataset_version: "test", generated_at: "2026-05-08T18:00:00Z", schema_version: 1 },
+    rawCities: ["baden-secret1", "baden-secret2", "vienna"].map((city_id,i) => ({
+      city_id, country_code: "AT", display_name: i === 2 ? "Vienna" : "Baden",
+      location: { lat: 48, lon: 16 + i }
+    })),
+    rawEdges: [{from_city_id:"baden-secret2", to_city_id:"vienna", duration_min:25}],
+    rawEdgeGeometries: { geometries: [] }
+  };
+  const make = () => buildProductionPlannerData(bundle, {
+    "baden-secret2": [123, 80, 20, 4, 25, 2]
+  }).cities;
+  const before = make();
+  assert.equal(before[0]!.wiki, null);
+  assert.equal(before[1]!.interest, 10);
+  assert.equal(before[1]!.interestDerived, false);
+  assert.equal(before[1]!.name, "Baden (towards Vienna, Austria)");
+  bundle.rawCities.reverse();
+  assert.deepEqual(make().reverse(), before);
+});

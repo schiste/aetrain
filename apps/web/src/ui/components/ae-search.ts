@@ -406,7 +406,7 @@ function renderResult(
   showInterest: boolean
 ): DocumentFragment {
   const dots: DocumentFragment[] = [];
-  if (showInterest) {
+  if (showInterest && city.wiki !== null) {
     const filled = Math.ceil(city.interest / 2);
     for (let i = 0; i < 5; i += 1) {
       const on = i < filled;
