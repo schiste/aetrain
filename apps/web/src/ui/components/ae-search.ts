@@ -312,8 +312,9 @@ defineComponent("ae-search", (host) => {
         ? explainNoResult(query, ctx.coveredCountries) : null;
       const country = explanation?.country;
       const trackCountry = ctx.showInfrastructure && country &&
-        ["Albania", "Belarus", "Russia"].includes(country) &&
-        !state.searchResults.some(city => normalizeForCoverage(city.name) === normalizeForCoverage(query))
+        (ctx.hasInfrastructure?.(country) ?? ["Albania", "Belarus", "Russia"].includes(country)) &&
+        !state.searchResults.some(city => normalizeForCoverage(city.name) === normalizeForCoverage(query) ||
+          (ctx.hasInfrastructure && city.country === country && explanation?.kind === "partial-country"))
         ? country : null;
       const matches = !explanation || trackCountry ? [] : state.searchResults;
       visibleMatches = matches;
@@ -349,9 +350,12 @@ defineComponent("ae-search", (host) => {
           ? [query, explanation.country].join(", ") : query;
         const href = transitDirections(to, from);
         const showTracks = ctx.showInfrastructure;
-        const noteKey = href + explanation.message;
+        const stations = ctx.mappedStations?.(query, trackCountry ?? undefined) ?? [];
+        const noteKey = href + explanation.message + stations.map(s => s.name).join();
         if (noteKey !== lastNoteKey) {
           lastNoteKey = noteKey;
+          const operatorCountry = trackCountry ?? stations[0]?.country;
+          const timetable = operatorCountry && ctx.operatorTimetable?.(operatorCountry);
           const tracks = showTracks && trackCountry
             ? html`<button type="button" class="track-map-link" onclick=${() => {
                 ctx.search.setOpen(false);
@@ -360,8 +364,14 @@ defineComponent("ae-search", (host) => {
               }}>View railway tracks only</button>` : null;
           noteNode.replaceChildren(
             html`
-              <p class="sr-note-title">${explanation.message}</p>
+              <p class="sr-note-title">${stations.length ? "Mapped stations · no train times here" : explanation.message}</p>
+              ${stations.map(station => html`<button class="track-map-link" type="button" onclick=${() => {
+                ctx.search.setOpen(false);
+                endSearchSession(true);
+                ctx.locateStation?.(station);
+              }}>Locate ${station.name} · ${station.country}</button>`)}
               ${tracks}
+              ${timetable ? html`<a class="transit-link" href=${timetable} target="_blank" rel="noopener noreferrer">Check operator timetable ↗</a>` : null}
               <a class="transit-link" href=${href} target="_blank" rel="noopener noreferrer">Check public transport on Google Maps ↗</a>
               <p class="sr-note-hint">Stops in this dataset: ${formatCountryList(ctx.coveredCountries)}.</p>
             `

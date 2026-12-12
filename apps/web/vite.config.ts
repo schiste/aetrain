@@ -22,7 +22,7 @@ function copyWebAssets(mode: string): Plugin {
       const data = resolve(root, "data");
       cpSync(root, dir, {
         recursive: true,
-        filter: file => file !== data
+        filter: file => file !== data && (mode !== "e2e" || !["rail-atlas", "regional"].some(name => file === resolve(root, name)))
       });
       if (mode === "e2e") {
         cpSync(resolve(data, "fixture"), resolve(dir, "data/fixture"), { recursive: true });

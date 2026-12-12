@@ -11,6 +11,19 @@ import zipfile
 
 ROOT = Path("data/build/europe-preview/tracks")
 REGIONS = {
+    "FR-COR": ["france/corse"],
+    "DK": ["denmark"], "SE": ["sweden"], "PT": ["portugal"],
+    "PL": ["poland/" + r for r in (
+        "dolnoslaskie", "kujawsko-pomorskie", "lodzkie", "lubelskie", "lubuskie",
+        "malopolskie", "mazowieckie", "opolskie", "podkarpackie", "podlaskie",
+        "pomorskie", "slaskie", "swietokrzyskie", "warminsko-mazurskie",
+        "wielkopolskie", "zachodniopomorskie")],
+    "CZ": ["czech-republic/" + r for r in (
+        "jihocesky", "jihomoravsky", "karlovarsky", "kralovehradecky", "liberecky",
+        "moravskoslezky", "olomoucky", "pardubicky", "plzensky", "praha",
+        "stredocesky", "ustecky", "vysocina", "zlinsky")], "HU": ["hungary"], "RO": ["romania"],
+    "HR": ["croatia"], "SK": ["slovakia"], "SI": ["slovenia"],
+    "UA": ["ukraine"], "LI": ["liechtenstein"], "MC": ["monaco"],
     "GB": ["united-kingdom/" + r for r in ("england", "scotland", "wales")],
     "RU": ["russia/" + r for r in ("central-fed-district", "kaliningrad",
           "north-caucasus-fed-district", "northwestern-fed-district",
@@ -42,7 +55,7 @@ def read_range(url, span, limit):
     return data[:pos], data[pos + 4:].decode()
 
 
-def members(region):
+def members(region, layer="railways"):
     path = region if region.startswith(("asia/", "russia/")) else "europe/" + region
     url = f"https://download.geofabrik.de/{path}/{region.split('/')[-1]}-latest-free.shp.zip"
     tail, pinned = read_range(url, "-65536", 65536)
@@ -59,7 +72,7 @@ def members(region):
         with zipfile.ZipFile(tmp) as archive:
             parts = {}
             for ext in ("dbf", "shp"):
-                info = archive.getinfo("gis_osm_railways_free_1." + ext)
+                info = archive.getinfo(f"gis_osm_{layer}_free_1." + ext)
                 start = info.header_offset
                 length = info.compress_size + 1024
                 if length > 128_000_000 or info.file_size > 512_000_000:

@@ -129,6 +129,32 @@ test.describe("trip list", () => {
 });
 
 test.describe("mobile sheet", () => {
+  test("pinch zooms both ways and releasing fingers does not select a city", async ({ page, isMobile }) => {
+    test.skip(!isMobile, "touch device only");
+    await ready(page, "/#v2;ui.map=6.000%2F48.8500%2F2.3500");
+    const zoom = () => page.evaluate(() => Number(/ui\.map=([0-9.]+)/.exec(location.hash)?.[1]));
+    await expect.poll(zoom, { timeout: 15000 }).toBeCloseTo(6);
+    const client = await page.context().newCDPSession(page);
+    const points = (distance: number) => [
+      { x: 190 - distance, y: 270, id: 1 },
+      { x: 190 + distance, y: 270, id: 2 }
+    ];
+    async function pinch(from: number, to: number) {
+      await client.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: points(from) });
+      for (let step = 1; step <= 5; step++) {
+        const distance = from + (to - from) * step / 5;
+        await client.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: points(distance) });
+      }
+      await client.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    }
+    await pinch(50, 100);
+    await expect.poll(zoom, { timeout: 10000 }).toBeCloseTo(7, 1);
+    await pinch(100, 50);
+    await expect.poll(zoom, { timeout: 10000 }).toBeCloseTo(6, 1);
+    expect(page.url()).not.toContain("t=paris");
+    await expect(page.locator("#side")).toHaveAttribute("data-sheet-state", "peek");
+  });
+
   test("peek shows search, data sources reachable and no overlap with zoom", async ({ page, isMobile }) => {
     test.skip(!isMobile, "mobile only");
     await ready(page);

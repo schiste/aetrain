@@ -55,7 +55,17 @@ export function onPointerDown(ctx: SurfaceContext, event: PointerEvent): void {
 
   stopFlyAnimation(ctx);
   hideTooltip(ctx);
+  const active = ctx.pointerState;
+  const touch = event.pointerType === "touch";
+  if (active) {
+    if (!active.touch || !touch || active.second || active.id === event.pointerId) return;
+    active.moved = true;
+    active.second = { id: event.pointerId, lastPoint: getLocalPoint(event, ctx.mapRoot) };
+    ctx.surfaceRoot.setPointerCapture(event.pointerId);
+    return;
+  }
   ctx.pointerState = {
+    touch,
     dragDistance: 0,
     id: event.pointerId,
     lastPoint: getLocalPoint(event, ctx.mapRoot),
@@ -68,19 +78,44 @@ export function onPointerDown(ctx: SurfaceContext, event: PointerEvent): void {
 export function onPointerMove(ctx: SurfaceContext, event: PointerEvent): void {
   const point = getLocalPoint(event, ctx.mapRoot);
 
-  if (!ctx.pointerState || ctx.pointerState.id !== event.pointerId) {
-    updateHover(ctx, point);
+  const active = ctx.pointerState;
+  if (active?.second) {
+    const other = active.second;
+    if (event.pointerId !== active.id && event.pointerId !== other.id) return;
+    const moving = event.pointerId === active.id ? active : other;
+    const fixed = event.pointerId === active.id ? other.lastPoint : active.lastPoint;
+    const prev = moving.lastPoint;
+    moving.lastPoint = point;
+    // Keep the map under the stationary finger fixed. Scaling around the
+    // old midpoint then translating to the new midpoint also handles panning.
+    const before = Math.hypot(prev.x - fixed.x, prev.y - fixed.y);
+    const after = Math.hypot(point.x - fixed.x, point.y - fixed.y);
+    const delta = Math.log2(Math.max(8, after) / Math.max(8, before));
+    const zoom = clampZoom(ctx.camera.zoom + delta, ctx.currentSize);
+    const anchor = { x: (prev.x + fixed.x) / 2, y: (prev.y + fixed.y) / 2 };
+    beginZoomInteraction(ctx);
+    const scaled = zoomCameraAroundPoint(ctx.camera, ctx.currentSize, anchor, zoom);
+    ctx.camera = clampCamera(
+      panCameraByPixels(scaled, (point.x - prev.x) / 2, (point.y - prev.y) / 2),
+      ctx.currentSize
+    );
+    invalidateView(ctx, "pinch-zoom");
+    scheduleZoomSettle(ctx);
+    return;
+  }
+  if (!active || active.id !== event.pointerId) {
+    if (!active && event.pointerType !== "touch") updateHover(ctx, point);
     return;
   }
 
-  const deltaX = point.x - ctx.pointerState.lastPoint.x;
-  const deltaY = point.y - ctx.pointerState.lastPoint.y;
-  ctx.pointerState.dragDistance += Math.hypot(deltaX, deltaY);
-  ctx.pointerState.moved ||= ctx.pointerState.dragDistance > 3;
-  ctx.pointerState.lastPoint = point;
+  const deltaX = point.x - active.lastPoint.x;
+  const deltaY = point.y - active.lastPoint.y;
+  active.dragDistance += Math.hypot(deltaX, deltaY);
+  active.moved ||= active.dragDistance > (active.touch ? 8 : 3);
+  active.lastPoint = point;
 
-  if (!ctx.pointerState.moved) {
-    updateHover(ctx, point);
+  if (!active.moved) {
+    if (!active.touch) updateHover(ctx, point);
     return;
   }
 
@@ -91,7 +126,11 @@ export function onPointerMove(ctx: SurfaceContext, event: PointerEvent): void {
 }
 
 export function onPointerUp(ctx: SurfaceContext, event: PointerEvent): void {
-  if (!ctx.pointerState || ctx.pointerState.id !== event.pointerId) {
+  if (ctx.pointerState?.second) {
+    finishPointerInteraction(ctx, event.pointerId);
+    return;
+  }
+  if (ctx.pointerState?.id !== event.pointerId) {
     return;
   }
 
@@ -100,9 +139,7 @@ export function onPointerUp(ctx: SurfaceContext, event: PointerEvent): void {
   finishPointerInteraction(ctx, event.pointerId);
 
   if (wasDrag) {
-    schedulePanSettle(ctx);
-    scheduleViewChangeNotification(ctx);
-    updateHover(ctx, point);
+    if (event.pointerType !== "touch") updateHover(ctx, point);
     return;
   }
 
@@ -157,12 +194,22 @@ export function onPointerLeave(ctx: SurfaceContext): void {
 }
 
 export function finishPointerInteraction(ctx: SurfaceContext, pointerId: number): void {
-  if (!ctx.pointerState || ctx.pointerState.id !== pointerId) {
-    return;
-  }
-
+  const active = ctx.pointerState;
+  if (!active || (active.id !== pointerId && active.second?.id !== pointerId)) return;
   if (ctx.surfaceRoot.hasPointerCapture(pointerId)) {
     ctx.surfaceRoot.releasePointerCapture(pointerId);
+  }
+  if (active.second) {
+    if (active.id === pointerId) {
+      active.id = active.second.id;
+      active.lastPoint = active.second.lastPoint;
+    }
+    delete active.second;
+    return;
+  }
+  if (active.moved) {
+    schedulePanSettle(ctx);
+    scheduleViewChangeNotification(ctx);
   }
   ctx.pointerState = null;
   ctx.surfaceRoot.style.cursor = "grab";
@@ -305,6 +352,7 @@ export function attachInputListeners(ctx: SurfaceContext): void {
   listeners.add<PointerEvent>(surfaceRoot, "pointermove", (event) => onPointerMove(ctx, event));
   listeners.add<PointerEvent>(surfaceRoot, "pointerup", (event) => onPointerUp(ctx, event));
   listeners.add<PointerEvent>(surfaceRoot, "pointercancel", (event) => onPointerCancel(ctx, event));
+  listeners.add<PointerEvent>(surfaceRoot, "lostpointercapture", (event) => onPointerCancel(ctx, event));
   listeners.add(surfaceRoot, "pointerleave", () => onPointerLeave(ctx));
   // Keyboard a11y: arrows to pan, +/- to zoom, Enter to select the
   // hovered city (the most recent pointer position is tracked).

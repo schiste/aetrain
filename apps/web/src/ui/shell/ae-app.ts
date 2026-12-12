@@ -177,7 +177,9 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
     try {
       [dataset, { borderData }] = await Promise.all([
         loadPlannerDataset(),
-        import("../../data/landmass-borders.ts")
+        import.meta.env.MODE === "production"
+          ? import("../../data/detailed-borders.ts")
+          : import("../../data/landmass-borders.ts")
       ]);
     } catch (error) {
       // No POC fallback to silently degrade to. Release the pre-warmed
@@ -289,7 +291,9 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
           reachable: stats.reachable
         });
         const ccText = document.getElementById("cc-text");
-        const countLabel = formatCityCount(stats.shown);
+        const countLabel = !stats.shown && import.meta.env.MODE === "production"
+          ? "No trip stops in view · Filters"
+          : formatCityCount(stats.shown);
         if (ccText && ccText.textContent !== countLabel) ccText.textContent = countLabel;
         statusText.set(countLabel);
       }
@@ -304,12 +308,19 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
       }, 6000);
     }
 
+    const atlas = import.meta.env.MODE === "production"
+      ? (await import("./rail-atlas.ts")).railAtlas(host, mapSurface)
+      : null;
     const trackMaps = import.meta.env.MODE === "europe"
       ? (await import("./preview-infrastructure.ts")).trackMaps(host, mapSurface)
       : null;
     const context: AppContext = {
       fitTrip: () => fitPlannerView(mapSurface, dataset.cities, plannerStore.getState().trip, graph.cityMap),
-      showInfrastructure: trackMaps?.show,
+      showInfrastructure: trackMaps?.show ?? atlas?.show,
+      mappedStations: atlas?.search,
+      locateStation: atlas?.locate,
+      hasInfrastructure: atlas?.has,
+      operatorTimetable: atlas?.timetable,
       store: plannerStore,
       state: stateSignal,
       graph,
@@ -594,6 +605,7 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
         fitButton.onclick = null;
         filtersButton.onclick = null;
         trackMaps?.dispose();
+        atlas?.dispose();
         mapSurface.dispose();
       }
     };

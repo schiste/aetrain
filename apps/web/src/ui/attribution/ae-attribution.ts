@@ -103,6 +103,13 @@ defineComponent("ae-attribution", (host) => {
                   <a href="/preview-sources.json" target="_blank" rel="noopener noreferrer">Preview providers and licence notes</a>
                 </p>
               ` : null}
+              ${import.meta.env.MODE === "production" ? html`
+                <h3>Additional rail data</h3>
+                <p>Teal lines and mapped stations use © OpenStreetMap contributors via Geofabrik.
+                  Tracks may include freight or heritage lines. These layers are available under ODbL 1.0.
+                  <a href="/regional/sources.html" target="_blank" rel="noopener noreferrer">Regional timetable sources, dates and licences</a>
+                </p>
+              ` : null}
               <h3>Aetrain</h3>
               <p>
                 Aetrain itself is free software licensed under the

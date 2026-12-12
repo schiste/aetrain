@@ -212,3 +212,14 @@ dialog.journey[open] {
     gap: 7px;
   }
 }
+@media (max-width: 800px), (pointer: coarse) {
+  .journey :is(button, input:not([type="checkbox"]), select, summary) { min-height: 44px; }
+  .journey :is(input, select) { font-size: 16px; }
+  .journey header button { width: 44px; }
+  .journey header { padding-top: max(14px, env(safe-area-inset-top)); }
+  .journey section { padding-bottom: max(20px, env(safe-area-inset-bottom)); }
+  .journey nav { flex: none; overflow-x: auto; overscroll-behavior-x: contain; }
+  .journey nav button { min-width: max-content; padding-inline: 8px; }
+  .jr-row { flex-wrap: wrap; }
+  .jr-row label { min-width: min(135px, 100%); }
+}

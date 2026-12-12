@@ -137,6 +137,8 @@ export interface RenderPlanCache {
 }
 
 export interface PointerState {
+  touch: boolean;
+  second?: { id: number; lastPoint: MapPoint };
   dragDistance: number;
   id: number;
   lastPoint: MapPoint;
@@ -279,6 +281,7 @@ export interface MapViewportBounds {
 }
 
 export interface InfrastructureLayer {
+  stations?: { name: string; world: WorldPoint; selected: boolean }[];
   path: Path2D;
   scale: number;
 }

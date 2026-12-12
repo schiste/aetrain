@@ -62,7 +62,7 @@ function serviceDay(day: number, zone: string) {
 
 export function collect(query: Query, start: string) {
   const day = Date.parse(query.date);
-  const offset = (day - Date.parse(start)) / DAY;
+
   const direct: Ride[][] = [];
   const first = new Map<string, Ride[]>(),
     last = new Map<string, Ride[]>();
@@ -70,7 +70,8 @@ export function collect(query: Query, start: string) {
     if (!map.has(id)) map.set(id, []);
     map.get(id)!.push(ride);
   }
-  function scan(data: Shard, file: string) {
+  function scan(data: Shard, file: string, calendarStart = start) {
+    const offset = (day - Date.parse(calendarStart)) / DAY;
     const { stops, services, lines, fares } = data;
     for (const [index, [line, calendar, train, calls]] of data.trains.entries()) {
       const [route, zone, operator, url] = lines[line]!;
