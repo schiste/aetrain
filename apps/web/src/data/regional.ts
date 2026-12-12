@@ -16,6 +16,17 @@ export async function regionalFile<T>(name: string): Promise<T | null> {
 // Append only. The base station artefact and redirects use the original city indices.
 export function addRegionalNetwork(cities: RawCity[], edges: RawEdge[], extra: RegionalNetwork) {
   assertRuntimeCities(extra.cities, "regional cities");
+  // These IDs belong to the published base and are also used in saved trips.
+  // GTFS groups London terminals under one city. Each ride retains its stop.
+  const london = extra.cities.find((city) => city.city_id === "london-st-pancras-int-gb-8641c358");
+  for (const city of cities) {
+    if (city.city_id === "monaco-monte-carlo-zz-fb9faa5f") city.country_code = "MC";
+    if (city.city_id === "nendeln-at-898783bc" || city.city_id === "schaan-li-51cc027e") city.country_code = "LI";
+    if (london && city.city_id === london.city_id) {
+      city.aliases = [...new Set([city.display_name, ...(city.aliases ?? []), ...(london.aliases ?? [])])];
+      city.display_name = london.display_name;
+    }
+  }
   const ids = new Set(cities.map((city) => city.city_id));
   const additions = extra.cities.filter((city) => !ids.has(city.city_id));
   for (const city of additions) ids.add(city.city_id);
