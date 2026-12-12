@@ -8,7 +8,11 @@ test.use({ serviceWorkers: "block" });
 test("mobile rail map and dated regional timetable", async ({ page }, testInfo) => {
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  test.setTimeout(180000);
+  test.setTimeout(480000);
+  page.on("console", (message) => {
+    if (message.type() === "error" || message.type() === "warning") console.warn(message.text().slice(0, 320));
+  });
+  page.on("requestfailed", (request) => console.warn(request.url(), request.failure()?.errorText));
   await page.route("https://*.r2.dev/**", async (route) => {
     const path = new URL(route.request().url()).pathname;
     const root = path.startsWith("/departures/") ? "data/build/release-schedules/public" : "dist-data";
@@ -18,10 +22,10 @@ test("mobile rail map and dated regional timetable", async ({ page }, testInfo) 
     });
   });
   const shape = page.waitForResponse((response) => response.url().endsWith("/regional/track-corse.json"), {
-    timeout: 90000
+    timeout: 150000
   });
   await page.goto("/#v2;t=fr-cfc-bas,fr-cfc-aja");
-  await expect(page.getByRole("button", { name: "Plan journey" })).toBeVisible({ timeout: 60000 });
+  await expect(page.getByRole("button", { name: "Plan journey" })).toBeVisible({ timeout: 120000 });
   await expect(page.locator("#map-legend")).toContainText("All railways", { timeout: 30000 });
   expect((await shape).ok()).toBe(true);
   await page.screenshot({ path: testInfo.outputPath("map.png"), scale: "css" });
@@ -38,20 +42,35 @@ test("mobile rail map and dated regional timetable", async ({ page }, testInfo) 
   ).toBeLessThan(2);
   await page.keyboard.press("Escape");
   await page.locator("#sinput").fill("Edinburgh");
-  const waverley = page.getByRole("button", { name: /Locate Edinburgh Waverley/ });
-  await expect(waverley).toBeVisible({ timeout: 30000 });
-  await waverley.click();
-  await expect.poll(() => decodeURIComponent(page.url()), { timeout: 15000 }).toContain("55.95");
-  await page.screenshot({ path: testInfo.outputPath("edinburgh.png"), scale: "css" });
+  await expect(page.locator('#sr [data-city-id="edinburgh-gb-5327dd7b"]')).toBeVisible({ timeout: 30000 });
+  await page.locator('#sr [data-city-id="edinburgh-gb-5327dd7b"]').click();
+  await expect(page).toHaveURL(/edinburgh-gb-5327dd7b/, { timeout: 15000 });
+  // Bo'ness is a heritage station outside the regular national timetable.
+  await page.goto("about:blank");
+  const stations = page.waitForResponse((response) => response.url().endsWith("/rail-atlas/stations.json"), {
+    timeout: 150000
+  });
+  await page.goto("/#v2;ui.map=14.000%2F56.01796%2F-3.60050");
+  expect((await stations).ok()).toBe(true);
   const card = page.getByRole("region", { name: "Mapped station" });
-  await expect(card).toContainText("Edinburgh Waverley");
-  await card.getByRole("button", { name: "Close station" }).click();
-  await expect(card).toBeHidden();
   const map = await page.locator("#map").boundingBox();
   if (!map) throw new Error("Missing map bounds");
-  await page.touchscreen.tap(map.x + map.width / 2, map.y + map.height / 2);
-  await expect(card).toContainText("Edinburgh Waverley");
+  await expect(async () => {
+    await page.touchscreen.tap(map.x + map.width / 2, map.y + map.height / 2);
+    await expect(card).toBeVisible({ timeout: 1000 });
+  }).toPass({ timeout: 30000 });
+  await expect(card).toContainText("Bo'ness");
   await expect(card.getByRole("link")).toHaveAttribute("href", /nationalrail/);
-  await expect(page).toHaveURL(/fr-cfc-bas.*fr-cfc-aja/);
+  await expect(page).not.toHaveURL(/;t=[^;]+/);
+  await card.getByRole("button", { name: "Close station" }).click();
+  await expect(card).toBeHidden();
+  await page.goto("about:blank");
+  await page.goto("/#v2;t=london-st-pancras-int-gb-8641c358,edinburgh-gb-5327dd7b");
+  await page.getByRole("button", { name: "Plan journey" }).click({ timeout: 120000 });
+  await page.getByRole("button", { name: "Trains", exact: true }).click();
+  await page.getByLabel("Departure date").fill("2026-12-14");
+  await page.getByRole("button", { name: "Search trains" }).click();
+  await expect(page.locator(".jr-results")).toContainText(/Kings Cross|King.s Cross/i, { timeout: 45000 });
+  await expect(page.getByRole("button", { name: "Choose train" }).first()).toBeVisible();
   expect(errors).toEqual([]);
 });

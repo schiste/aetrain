@@ -1,5 +1,6 @@
 """Export reviewed additional rail feeds for the app, independent of the R2 map."""
 
+from array import array
 import csv
 import datetime as dt
 import hashlib
@@ -19,26 +20,34 @@ OUT.mkdir(parents=True, exist_ok=True)
 INDEX = json.loads((SCHEDULES / "index.json").read_bytes())
 START = dt.date.fromisoformat(INDEX["start"])
 DAYS = INDEX["days"]
-FEEDS = {
-    "bg-bdz-gtfs",
-    "dk-rejseplanen-gtfs",
-    "ee-elron-gtfs",
-    "mk-railway-gtfs",
-    "si-ijpp-gtfs",
-    "hr-hzpp-gtfs",
-    "sk-zsr-gtfs",
-    "gb-eurostar-gtfs",
-    "se-mdb-gtfs",
-    "lv-vivi-gtfs",
-    "it-trenord-gtfs",
-    "ro-railway-gtfs",
-    "pl-polish-trains-gtfs",
+# IDs already delivered via the base release. Include every other preview
+# operator, including the national services alongside international feeds.
+BASE_FEEDS = {
+    "at-oebb-gtfs",
+    "be-sncb-gtfs",
+    "ch-gtfs",
+    "de-delfi-gtfs",
+    "es-renfe-cercanias-gtfs",
+    "es-renfe-mainline-gtfs",
+    "fi-digitraffic-gtfs",
+    "ie-nta-irish-rail-gtfs",
+    "lu-atp-gtfs",
+    "nl-ovapi-gtfs",
+    "no-entur-netex",
+    "sncf-fr-gtfs",
 }
 LONDON = "london-st-pancras-int-gb-8641c358"
 
 
+REDIRECTS = {
+    "london-gb-4554a3f0": LONDON,
+    "monaco-monte-carlo-mc-35feba72": "monaco-monte-carlo-zz-fb9faa5f",
+    "nendeln-li-898783bc": "nendeln-at-898783bc",
+}
+
+
 def canonical(city):
-    return LONDON if city == "london-gb-4554a3f0" else city
+    return REDIRECTS.get(city, city)
 
 
 def encode(data):
@@ -109,7 +118,7 @@ def corsica(archive, cities, paths):
             path = min(options)[1]
             paths["fr-cfc-" + u.lower(), "fr-cfc-" + v.lower()] = (
                 "gtfs_shape_segment",
-                path,
+                pack_curve(path),
             )
     # Selected daily services at major stops, from the operator's Grandes
     # Lignes winter sheet. No weekday-only, conditional or connecting runs.
@@ -178,6 +187,11 @@ def reduce_curve(points):
     return [points[i] for i in sorted(keep)]
 
 
+def pack_curve(points):
+    # Discard full-resolution vertices before advancing to the next tile.
+    return array("i", (v for point in reduce_curve(points) for v in point))
+
+
 def export_network(cities, edges, geometry):
     groups = defaultdict(list)
     by_id = {c["city_id"]: c for c in cities}
@@ -193,15 +207,10 @@ def export_network(cities, edges, geometry):
         for a, b, source, flat in rows:
             i, j = ids.setdefault(a, len(ids)), ids.setdefault(b, len(ids))
             k = sources.setdefault(source, len(sources))
-            points = []
-            y = x = 0
-            for dy, dx in zip(flat[::2], flat[1::2]):
-                y += dy
-                x += dx
-                points.append((y, x))
-                ys.append(y)
-                xs.append(x)
-            points = reduce_curve(points)
+            points = list(zip(flat[::2], flat[1::2]))
+            ys.extend(flat[::2])
+            xs.extend(flat[1::2])
+            y, x = points[-1]
             forward = [i, j, k, *points[0]]
             for (p, q), (u, v) in zip(points, points[1:]):
                 forward.extend([u - p, v - q])
@@ -215,6 +224,7 @@ def export_network(cities, edges, geometry):
         )
         file = "track-" + key + ".json"
         (OUT / file).write_bytes(raw)
+        print(key, len(rows), flush=True)
         box = dict(
             west=min(xs) / 1e5,
             east=max(xs) / 1e5,
@@ -249,12 +259,14 @@ def main():
             served[city].append(len(files))
         payload = encode(shard)
         name = feed + "-" + hashlib.sha256(payload).hexdigest()[:16] + ".json"
-        (OUT / name).write_bytes(payload)
+        target = OUT / name
+        if not target.exists() or target.read_bytes() != payload:
+            target.write_bytes(payload)
         files.append(name)
 
     include("fr-cfc", corsica(sys.argv[1], cities, paths))
     for file in INDEX["files"]:
-        if file.rsplit("-", 1)[0] in FEEDS:
+        if file.rsplit("-", 1)[0] not in BASE_FEEDS:
             data = (SCHEDULES / file).read_bytes()
             if not file.endswith(hashlib.sha256(data).hexdigest()[:16] + ".json"):
                 raise ValueError(file)
@@ -262,9 +274,28 @@ def main():
     boot = json.loads((WEB / "boot.json").read_bytes())
     c = boot["cities"]
     aliases = dict(c["aliases"])
+    # The operating graph also contains request stops and seasonal stops.
+    # Retain their mapped hops for journey estimates. Only the dated GTFS
+    # shards above are allowed to produce departure results.
+    base = Path("dist-data/datasets")
+    base_version = json.loads((base / "current.json").read_bytes())["dataset_version"]
+    existing = set(
+        json.loads((base / base_version / "boot.json").read_bytes())["cities"]["id"]
+    )
+    ids = [canonical(k) for k in c["id"]]
+    e = boot["edges"]
+    for i, j, minutes, direct in zip(e["from"], e["to"], e["min"], e["direct"]):
+        a, b = ids[i], ids[j]
+        if (
+            direct == 1
+            and minutes > 0
+            and a != b
+            and (a not in existing or b not in existing)
+        ):
+            durations.setdefault((a, b), minutes)
     for i, original in enumerate(c["id"]):
         city = canonical(original)
-        if city not in served:
+        if city == LONDON and original == LONDON:
             continue
         cities[city] = dict(
             city_id=city,
@@ -275,6 +306,7 @@ def main():
             country_code=boot["countries"][c["country"][i]],
             aliases=aliases.get(i, []),
         )
+    cities[LONDON]["aliases"].extend(["London St Pancras Int", "London St Pancras"])
     # Read one geometry tile at a time. Never synthesise a connection.
     manifest = json.loads((WEB / "edge-geometries.manifest.json").read_bytes())
     for chunk in manifest["chunks"]:
@@ -291,7 +323,7 @@ def main():
                 x += row[i + 1]
                 points.append((y, x))
             if len(points) > 2:
-                paths[a, b] = (tile["sources"][row[2]], points)
+                paths[a, b] = (tile["sources"][row[2]], pack_curve(points))
     edges, geometry = [], []
     for (a, b), minutes in sorted(durations.items()):
         if (a, b) not in paths and (b, a) not in paths:
@@ -300,12 +332,7 @@ def main():
     for (a, b), (source, points) in paths.items():
         if (a, b) not in durations and (b, a) not in durations:
             continue
-        flat = []
-        y = x = 0
-        for lat, lon in points:
-            flat.extend([lat - y, lon - x])
-            y, x = lat, lon
-        geometry.append([a, b, source, flat])
+        geometry.append((a, b, source, points))
     active = {city for a, b, _ in edges for city in (a, b)}
     export_network([cities[k] for k in sorted(active)], edges, geometry)
     (OUT / "index.json").write_bytes(

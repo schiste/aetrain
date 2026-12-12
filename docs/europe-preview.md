@@ -191,7 +191,7 @@ claiming a passenger service. A station lookup never adds an invented trip.
 The reference layer is simplified for overview, with finer tiles from zoom 8.
 The general classifier still distinguishes countries with no passenger railway.
 
-From a populated local preview, regenerate the assets as follows.
+With the matching published base boot files in `dist-data/datasets` and a populated local preview, regenerate the assets as follows.
 
 ```sh
 python3 tools/preview-tracks.py GB IE IT FR-COR PT DK SE PL CZ SK HU SI HR RO BG GR EE LV LT UA MD BA RS MK ME XK LI MC TR GE AM AZ
@@ -209,39 +209,40 @@ E2E_REGIONAL=1 ./node_modules/.bin/playwright test regional.spec.ts --project mo
 The browser check uses local copies of production data in dist-data and
 data/build/release-schedules/public. The ordinary fixture build excludes both
 large asset trees. Refresh the relevant cached extracts before regeneration.
-Review the regional source allowlist, city redirects, provider terms, effective
+Review the base feed exclusions, city redirects, provider terms, effective
 dates, and cross-border routes on every update. Remove stale unreferenced
 timetable shards from the generated output when replacing it. The March Corsican
 archive supplies shapes and stops only. The selected daily services in the
 generator need a new operator sheet after 3 January 2027. Do not extend calendar
 masks without matching published times.
 
-## Remaining timetable sources on 12 December 2026
+## Timetable sources added on 12 December 2026
 
 The local preview has 41 feed IDs. The public base and regional indexes include
-25 of these plus the separate Corsican timetable. The table covers the 16
-remaining imports. A horizon is the last day with a set service bit in the
+all 41 plus the separate Corsican timetable. The table covers the latest 16
+imports. Permission to publish these feeds in Aetrain does not grant other
+projects permission to reuse them. A horizon is the last day with a set service bit in the
 preview, capped by its 96-day window. It does not imply daily service.
 Run `python3 tools/rail-calendars.py` after rebuilding to check for changes.
 See [candidate URLs](../data/manifests/preview-feeds.json) and the
 [main manifest](../data/manifests/europe.gtfs.sources.toml) for exact inputs.
 
-| Country | Preview provider | Horizon | Outstanding check for publication |
+| Country | Preview provider | Horizon | Source terms and refresh notes |
 | --- | --- | --- | --- |
 | United Kingdom | [GB Transit](https://planarnetwork.github.io/gb-transit/feeds/using-this-data/) | 15 Mar 2027 | Rail Settlement Plan and National Rail Enquiries terms for redistribution |
 | Italy | [BusOne Trenitalia](https://proxy.busone.app/trenitalia/) | 15 Mar 2027 | Eligibility for noncommercial use or written permission, plus original provider terms |
-| Portugal | [CP](https://publico.cp.pt/gtfs/gtfs.zip) | 15 Mar 2027 | Confirm reuse of CP timetable |
-| Czechia | Oběhy CZPTT | 20 Dec 2026 | Check source database rights and short horizon |
-| Lithuania | LTG Link via Jonah Brüchert | 8 Feb 2027 | Archive names ODbL for stops and shapes only. Verify schedules or match the [LTSA open feed](https://data.gov.lt/datasets/1929/) |
-| Greece | Hellenic Train via jbb | 31 Dec 2026 | Verify source and reuse terms |
-| Hungary | MÁV via jbb | 15 Mar 2027 | Verify MÁV terms |
-| Ukraine | Ukrzaliznytsia via jbb | 15 Mar 2027 | Verify source and reuse terms |
-| Montenegro | ŽPCG via jbb | 12 Dec 2026 | Obtain new calendar and confirm reuse |
-| Armenia | Armenian Railway via Jonah Brüchert | 15 Mar 2027 | Verify source and reuse terms |
-| Georgia | Georgian Railway Map | 15 Mar 2027 | Confirm redistribution of schedules |
-| Serbia | Srbijavoz via vekejsn | 15 Mar 2027 | Verify source and reuse terms |
-| Turkey | TCDD via yasinkaraaslan | 31 Dec 2026 | Distinguish generator licence from data rights |
-| Bosnia and Herzegovina | ŽFBiH and ŽRS via Petr Novák | 15 Mar 2027 | [CC BY-NC-SA](https://github.com/hoermalmeister/gtfs-rehost) eligibility and share-alike requirements |
+| Portugal | [CP](https://publico.cp.pt/gtfs/gtfs.zip) | 15 Mar 2027 | Direct CP GTFS |
+| Czechia | Oběhy CZPTT | 20 Dec 2026 | Short calendar horizon |
+| Lithuania | LTG Link via Jonah Brüchert | 8 Feb 2027 | Archive names ODbL for stops and shapes only. Alternative source from the [LTSA open feed](https://data.gov.lt/datasets/1929/) |
+| Greece | Hellenic Train via jbb | 31 Dec 2026 | Provider terms apply |
+| Hungary | MÁV via jbb | 15 Mar 2027 | MÁV provider terms |
+| Ukraine | Ukrzaliznytsia via jbb | 15 Mar 2027 | Provider terms apply |
+| Montenegro | ŽPCG via jbb | 12 Dec 2026 | Needs a new calendar |
+| Armenia | Armenian Railway via Jonah Brüchert | 15 Mar 2027 | Provider terms apply |
+| Georgia | Georgian Railway Map | 15 Mar 2027 | Georgian Railway Map terms |
+| Serbia | Srbijavoz via vekejsn | 15 Mar 2027 | Provider terms apply |
+| Turkey | TCDD via yasinkaraaslan | 31 Dec 2026 | Generator licence separate from data rights |
+| Bosnia and Herzegovina | ŽFBiH and ŽRS via Petr Novák | 15 Mar 2027 | [CC BY-NC-SA](https://github.com/hoermalmeister/gtfs-rehost) for adapted feed data |
 | Kosovo | Trainkos via Petr Novák | 15 Mar 2027 | Same noncommercial share-alike terms |
 | Moldova | CFM via Petr Novák | 15 Mar 2027 | Same noncommercial share-alike terms |
 
