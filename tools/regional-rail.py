@@ -20,6 +20,13 @@ INDEX = json.loads((SCHEDULES / "index.json").read_bytes())
 START = dt.date.fromisoformat(INDEX["start"])
 DAYS = INDEX["days"]
 FEEDS = {
+    "bg-bdz-gtfs",
+    "dk-rejseplanen-gtfs",
+    "ee-elron-gtfs",
+    "mk-railway-gtfs",
+    "si-ijpp-gtfs",
+    "hr-hzpp-gtfs",
+    "sk-zsr-gtfs",
     "gb-eurostar-gtfs",
     "se-mdb-gtfs",
     "lv-vivi-gtfs",

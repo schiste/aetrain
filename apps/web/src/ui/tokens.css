@@ -940,9 +940,39 @@ ae-attribution { display: contents; }
   border: none;
   padding: 6px 10px;
   min-height: 36px;
-  color: #77d7dc;
+  color: var(--ae-fg-muted);
   font: inherit;
   cursor: pointer;
 }
 .rail-toggle[aria-pressed="false"] { color: var(--ae-fg); }
 @media (pointer: coarse) { .rail-toggle { min-height: 44px; } }
+
+.station-card {
+  position: absolute;
+  z-index: 810;
+  top: calc(68px + env(safe-area-inset-top, 0px));
+  right: 12px;
+  max-width: min(20rem, calc(100vw - 24px));
+  padding: 12px 46px 8px 14px;
+  box-sizing: border-box;
+  background: var(--ae-bg-2);
+  border: 1px solid var(--ae-border);
+  border-radius: var(--ae-radius-md);
+  box-shadow: 0 4px 18px #0005;
+  overflow-wrap: anywhere;
+}
+.station-card strong, .station-card span { display: block; }
+.station-card span { font-size: 13px; margin-top: 4px; color: var(--ae-fg-muted); }
+.station-card a:not([hidden]) { display: inline-flex; align-items: center; min-height: 44px; color: var(--ae-accent); }
+.station-card button {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 44px;
+  height: 44px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font-size: 23px;
+  cursor: pointer;
+}

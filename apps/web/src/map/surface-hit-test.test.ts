@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import {
   distanceFromPointToPolyline,
   findNearestInDirection,
+  hitStation,
   hitTestRouteSegments,
   pickInitialFocusCity,
   SEGMENT_HIT_THRESHOLD_PX
@@ -83,4 +84,19 @@ test("findNearestInDirection skips coincident candidates", () => {
   const current = entry("c", 10, 10);
   const twin = entry("twin", 10, 10);
   assert.equal(findNearestInDirection([current, twin], current, 1, 0), null);
+});
+
+test("station taps use the nearest drawn marker and prefer a linked stop on a tie", () => {
+  const point = { x: 10, y: 8 };
+  const linked = { ...point, name: "Central", cityId: "city", detail: "City" };
+  const mapped = { ...point, name: "Platform", detail: "Mapped" };
+  const ctx = { stationHits: [linked], atlasHits: [mapped] };
+  assert.equal(hitStation(ctx, point), linked);
+  mapped.x += 8;
+  assert.equal(hitStation(ctx, mapped), mapped);
+  const finger = { x: 34, y: 8 };
+  assert.equal(hitStation(ctx, finger), undefined);
+  assert.equal(hitStation(ctx, finger, 22), mapped);
+  ctx.atlasHits.length = 0;
+  assert.equal(hitStation(ctx, finger, 22), undefined);
 });

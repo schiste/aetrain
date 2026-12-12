@@ -1,7 +1,30 @@
 import type { MapPoint } from "./camera-model.ts";
+import type { SurfaceContext } from "./surface-context.ts";
 import type { RouteSegmentRender } from "./surface-types.ts";
 
-// Pure hit-testing helpers (screen-space polylines).
+export interface StationHit extends MapPoint {
+  name: string;
+  detail: string;
+  cityId?: string;
+  select?: () => void;
+}
+
+// Each canvas refreshes its own screen positions on draw. Never search the
+// country-wide station catalogue on pointermove.
+export function hitStation(ctx: Pick<SurfaceContext, "stationHits" | "atlasHits">, point: MapPoint, radius = 9) {
+  let nearest: StationHit | undefined;
+  let best = radius * radius;
+  for (const layer of [ctx.stationHits, ctx.atlasHits]) {
+    for (const entry of layer) {
+      const d = (point.x - entry.x) ** 2 + (point.y - entry.y) ** 2;
+      if (d < best) {
+        best = d;
+        nearest = entry;
+      }
+    }
+  }
+  return nearest;
+}
 
 /** Pixel distance threshold for "the cursor is on this segment". Wide
  *  enough to be forgiving on a dashed line, narrow enough that it

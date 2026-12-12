@@ -281,7 +281,7 @@ export interface MapViewportBounds {
 }
 
 export interface InfrastructureLayer {
-  stations?: { name: string; world: WorldPoint; selected: boolean }[];
+  stations?: { name: string; world: WorldPoint; selected: boolean; select?: () => void }[];
   path: Path2D;
   scale: number;
 }

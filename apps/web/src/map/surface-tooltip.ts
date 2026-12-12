@@ -1,10 +1,10 @@
 import type { MapPoint } from "./camera-model.ts";
 import { hitTestSpatialGrid } from "./render-model.ts";
 import type { SurfaceContext } from "./surface-context.ts";
-import { hitTestRouteSegments } from "./surface-hit-test.ts";
+import { hitStation, hitTestRouteSegments } from "./surface-hit-test.ts";
 import { buildSegmentTooltipHtml, buildTooltipHtml } from "./surface-tooltip-html.ts";
 
-export function updateHover(ctx: SurfaceContext, point: MapPoint): void {
+export function updateHover(ctx: SurfaceContext, point: MapPoint, radius = 9): void {
   ctx.lastPointerPoint = point;
   // 1.4.13 "hoverable": when the pointer is over the tooltip itself
   // we freeze state — neither hide the tooltip nor re-evaluate which
@@ -16,13 +16,14 @@ export function updateHover(ctx: SurfaceContext, point: MapPoint): void {
   }
 
   const hit = hitTestSpatialGrid(ctx.hitGrid, point);
-  const segmentHit = hit ? null : hitTestRouteSegments(ctx.currentRouteSegments, point);
+  const station = hit ? null : hitStation(ctx, point, radius);
+  const segmentHit = hit || station ? null : hitTestRouteSegments(ctx.currentRouteSegments, point);
   // Stable key for the current hit. We use this to detect "pointer
   // is on a different thing than the last frame" so the Escape-
   // dismissed state self-clears as soon as the user moves on.
   const hitKey = hit
     ? `city:${hit.city.id}`
-    : segmentHit
+    : station ? `station:${station.name}` : segmentHit
       ? `seg:${segmentHit.index}`
       : null;
   if (hitKey !== ctx.lastTooltipHitKey) {
@@ -54,6 +55,18 @@ export function updateHover(ctx: SurfaceContext, point: MapPoint): void {
     return;
   }
 
+  if (station) {
+    ctx.surfaceRoot.style.cursor = "pointer";
+    if (ctx.tooltipDismissed) return hideTooltip(ctx);
+    setTooltipHtml(ctx.tooltip, `<strong>${ctx.escapeHtml(station.name)}</strong><br>${ctx.escapeHtml(station.detail)}`);
+    ctx.tooltip.style.display = "block";
+    const half = ctx.tooltip.offsetWidth / 2;
+    ctx.tooltip.style.left = `${Math.max(half, Math.min(point.x, ctx.currentSize.x - half))}px`;
+    const above = point.y >= ctx.tooltip.offsetHeight + 12;
+    ctx.tooltip.style.top = `${point.y + (above ? -12 : 12)}px`;
+    ctx.tooltip.style.transform = above ? "translate(-50%, -100%)" : "translateX(-50%)";
+    return;
+  }
   if (segmentHit) {
     ctx.surfaceRoot.style.cursor = ctx.pointerState?.moved ? "grabbing" : "pointer";
     if (ctx.tooltipDismissed) {
