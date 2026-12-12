@@ -9,7 +9,7 @@ description = "Streaming NeTEx (EPIP / Nordic / Italian profiles) reader that co
 [dependencies]
 anyhow = "1.0"
 csv = "1.4"
-quick-xml = "0.41"
+quick-xml = "0.42"
 time = { version = "0.3", features = ["formatting", "parsing", "macros"] }
 zip = { version = "9.9", default-features = false, features = ["deflate"] }
 
