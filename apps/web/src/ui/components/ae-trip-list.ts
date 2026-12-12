@@ -310,7 +310,7 @@ defineComponent("ae-trip-list", (host) => {
       // Derived population / near-constant interest are not shown as facts.
       const popLabel = city ? populationFact(city) : null;
       const meta = city
-        ? html`${city.country}${ctx.showInterest ? ` · ★${String(city.interest)}/10` : ""}`
+        ? html`${city.country}${ctx.showInterest && city.wiki !== null ? ` · Interest ${String(city.interest)}/10` : ""}`
         : html``;
 
       const via = summarizeVia(intermediateStops);
@@ -362,6 +362,14 @@ defineComponent("ae-trip-list", (host) => {
                 : null}
             </div>
             <div class="cc">${meta}</div>
+            ${city && city.wiki !== undefined
+              ? html`<button class="stop-guide" type="button" aria-haspopup="dialog"
+                  aria-label=${"Things to do in " + city.name}
+                  onclick=${() => host.closest("ae-app")?.querySelector("ae-journey")
+                    ?.dispatchEvent(new CustomEvent("show-places", { detail: city.id }))}>
+                  ${city.wiki?.[2] ? city.wiki[2] + (city.wiki[2] === 1 ? " nearby sight" : " nearby sights") : "Things to do"} ↗
+                </button>`
+              : null}
             ${badge}
             ${intermediateStops.length > 0
               ? html`
@@ -446,7 +454,7 @@ defineComponent("ae-trip-list", (host) => {
             <span aria-hidden="true">💎</span>
             <span class="sg-n">${suggestion.city.name}</span>
             <span class="sg-c">${suggestion.city.country}</span>
-            <span class="sg-i">${ctx.showInterest ? `★${String(suggestion.city.interest)} · ${detourLabel}` : detourLabel}</span>
+            <span class="sg-i">${ctx.showInterest && suggestion.city.wiki !== null ? `★${String(suggestion.city.interest)} · ${detourLabel}` : detourLabel}</span>
           </div>
         `);
       }

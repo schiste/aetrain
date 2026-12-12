@@ -118,7 +118,7 @@ export function createPlannerStore({
 }: PlannerStoreOptions): PlannerStore {
   const state: PlannerState = {
     distFromLast: {},
-    filterInterest: 5,
+    filterInterest: cities[0]?.wiki !== undefined ? 1 : 5,
     filterPop: 100,
     popFilterManual: false,
     legDynMax: DEFAULT_MAX_LEG_MINUTES,

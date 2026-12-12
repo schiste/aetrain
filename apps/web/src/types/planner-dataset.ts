@@ -28,6 +28,7 @@ export interface PlannerCity {
    */
   popDerived?: boolean;
   interest: number;
+  wiki?: import("../journey/interest.ts").Evidence | null;
   /** True when `interest` was derived by the adapter (no dataset score). */
   interestDerived?: boolean;
 }

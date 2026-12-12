@@ -136,7 +136,7 @@ defineComponent("ae-filters", (host) => {
     intRow.append(intLabel, intInput, intSpan);
     fc.append(
       intRow,
-      makeHelp("fh-int", "Hide cities rated below this on the map (1 shows all, 10 only the top sights).")
+      makeHelp("fh-int", "Show stops at or above this interest score. 1 includes unscored stops.")
     );
 
     // Pop row
@@ -365,7 +365,7 @@ defineComponent("ae-filters", (host) => {
       // whatever the zoom-derived function returned). The Reset
       // button still appears for any other filter that's off-default.
       const isAtDefaults =
-        state.filterInterest === 5
+        state.filterInterest === (ctx.cities[0]?.wiki !== undefined ? 1 : 5)
         && !state.popFilterManual
         && state.legMin === 0
         && state.legMax === state.legDynMax;

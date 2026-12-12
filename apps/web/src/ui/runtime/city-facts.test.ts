@@ -26,8 +26,17 @@ test("a spread-out interest score is meaningful", () => {
   const spread = Array.from({ length: 100 }, (_, index) => ({ interest: (index % 10) + 1 }));
   assert.equal(interestIsMeaningful(spread), true);
   assert.equal(interestIsMeaningful([]), false);
+  assert.equal(interestIsMeaningful(spread.map((city) => ({ ...city, interestDerived: true }))), false);
+});
+
+test("unscored stops do not suppress meaningful Wikimedia scores", () => {
   assert.equal(
-    interestIsMeaningful(spread.map((city) => ({ ...city, interestDerived: true }))),
-    false
+    interestIsMeaningful([
+      { interest: 2 },
+      { interest: 4 },
+      { interest: 9 },
+      ...Array.from({ length: 10 }, () => ({ interest: 1, interestDerived: true }))
+    ]),
+    true
   );
 });

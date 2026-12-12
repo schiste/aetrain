@@ -460,7 +460,7 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
         diagnostics.info("filters reset requested");
         const snapshot = plannerStore.getState();
         plannerStore.setDirectTimes();
-        plannerStore.setFilterInterest(5);
+        plannerStore.setFilterInterest(dataset.cities[0]?.wiki !== undefined ? 1 : 5);
         // Order matters: clear the manual override first, then write
         // the zoom-derived value via the auto setter. Doing it in this
         // sequence avoids a transient render frame where filterPop is

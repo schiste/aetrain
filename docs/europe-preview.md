@@ -154,12 +154,15 @@ From the repo root, run `python3 tools/journey-data.py` with Python 3.11+ after 
 
 ### Places and detours
 
-**Places** ranks sights and stops locally, without an LLM, account or API key. Open Explore or Places to load the guide. The app first tries the snapshot advertised by the active dataset, then the bundled Wikidata snapshot. If neither loads, the 202 built-in sights remain available. No trip coordinates or user preferences are sent to Wikimedia. When no sights match the time budget with all interests selected, the planner suggests reachable rail stops by added time where possible.
+**Places** ranks sights and stops locally, without an LLM, account or API key. Tap the nearby sights button at a stop or open Explore or Places. The app tries the bundled Wikidata snapshot used for scoring, then the guide advertised by the active dataset. If neither loads, the 202 built-in sights remain available. No trip coordinates or user preferences are sent to Wikimedia. When no sights match the time budget with all interests selected, the planner suggests reachable rail stops by added time where possible.
 
-The automatic importer uses [Wikidata](https://www.wikidata.org/) structured data. It queries each exact instance-of class from `apps/web/src/journey/categories.json` for names, coordinates, link counts and optional English Wikipedia titles. Add a class QID and theme to extend coverage. The importer keeps items in the European bounding box with English labels and at least four Wikimedia sitelinks. This can miss local attractions. The guide does not establish current public access or opening hours.
+The automatic importer uses [Wikidata](https://www.wikidata.org/) structured data. It queries each exact instance-of class from `apps/web/src/journey/categories.json` for names, coordinates, link counts and optional English Wikipedia titles. Add a class QID, theme and matching label in `kinds.json` to extend coverage. The importer keeps items in the European bounding box with English labels and at least four Wikimedia sitelinks. It excludes items with a past Wikidata dissolution or demolition date (P576). Missing dates and uneven coverage can still produce outdated entries or omit local attractions. The guide does not establish current public access or opening hours.
 
 Run these commands from the repository root with Python 3.11+ and curl.
 
+City interest is a coverage indicator out of ten. A matched settlement earns one point at each of 1, 25 and 75 Wikimedia links. Distinct sights within 6 km earn one point at each of 1, 5 and 20 sights. Two and four themes add one point each. A sight with at least 20 links or Wikipedia editions and a sight within 2 km each add one point. Stops without evidence stay unscored and visible at the minimum filter. The score is independent of trip preferences and saved sights.
+
+- After refreshing the guide, rail data or settlement cache, run `cd apps/web && node scripts/city-interest.mjs` with Node 24. It reads the local release under `dist-data`, regional network and `data/cache/raw/wikidata-settlements/wikidata-settlements.json`. Commit the regenerated `public/regional/interest.json` with the guide.
 - `python3 tools/guide.py` updates stale or missing categories and writes the bundled snapshot. Review changes to `apps/web/src/journey/guide.json` alongside category edits.
 - `python3 tools/guide.py --offline` rebuilds from the category cache and checked-in snapshot. Use `--force` for a fresh online pull.
 - `python3 -B tools/test_guide.py` runs offline import and manifest checks.

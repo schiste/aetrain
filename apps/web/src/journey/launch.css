@@ -55,3 +55,14 @@
     left: 12px;
   }
 }
+.stop-guide {
+  display: block;
+  background: transparent;
+  color: var(--ae-accent);
+  font: 600 14px var(--ae-font-display);
+  min-height: 44px;
+  padding: 0 4px;
+  border: none;
+  cursor: pointer;
+}
+.stop-guide:hover { text-decoration: underline; }
