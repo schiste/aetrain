@@ -142,7 +142,7 @@ function prepareObject(layout, artifact, stagingDir) {
   if (isJson && raw.length > 1024) {
     const compressed = brotliCompressSync(raw, {
       params: {
-        [zlibConstants.BROTLI_PARAM_QUALITY]: 11,
+        [zlibConstants.BROTLI_PARAM_QUALITY]: key.startsWith("departures/") ? 5 : 11,
         [zlibConstants.BROTLI_PARAM_LGWIN]: 24,
         [zlibConstants.BROTLI_PARAM_SIZE_HINT]: raw.length
       }
@@ -167,7 +167,12 @@ async function wranglerPut(bucket, key, file, contentType, cacheControl, encodin
   if (encoding) args.push("--content-encoding", encoding);
   for (let attempt = 1; ; attempt += 1) {
     try {
-      await execFileAsync("npx", args, { maxBuffer: 16 * 1024 * 1024 });
+      // Prefer an installed CLI for bulk uploads. Avoid resolving npm for each shard.
+      if (process.env.AETRAIN_WRANGLER === "wrangler") {
+        await execFileAsync("wrangler", args.slice(1), { maxBuffer: 16 * 1024 * 1024 });
+      } else {
+        await execFileAsync("npx", args, { maxBuffer: 16 * 1024 * 1024 });
+      }
       return;
     } catch (error) {
       if (attempt >= 3) throw new Error(`upload of ${key} failed: ${error.stderr || error.message}`);
@@ -207,6 +212,9 @@ async function main() {
   const layout = loadLayout(args.input);
   const { manifest, current } = layout;
   const prefix = current.base_path;
+  if (prefix.startsWith("departures/") && args.moveCurrent) {
+    throw new Error("Departure indexes require --no-current to preserve the rail dataset pointer");
+  }
   console.log(`dataset ${current.dataset_version}: ${manifest.artifact_count} artifacts, ${mb(manifest.total_bytes)} raw`);
   verifyLocal(layout);
   console.log("local layout verified against manifest.json");

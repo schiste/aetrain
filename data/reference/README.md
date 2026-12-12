@@ -27,11 +27,14 @@ curl -sSL -o /tmp/ne_10m_admin_0_countries.geojson \
   https://raw.githubusercontent.com/nvkelso/natural-earth-vector/v5.1.2/geojson/ne_10m_admin_0_countries.geojson
 python3 -I tools/build-country-boundaries.py \
   --input /tmp/ne_10m_admin_0_countries.geojson \
-  --output data/reference/europe-countries.geojson
+  --output data/reference/europe-countries.geojson \
+  --web-output apps/web/src/data/landmass.json
 ```
 
+The web projection uses a coarser 0.045 degree tolerance and keeps each country’s largest polygon plus islands of at least 0.01 square degrees.
+
 Processing (`tools/build-country-boundaries.py`): keep the listed countries;
-clip every ring to the window lon -32..46, lat 26..72 (drops overseas
+clip every ring to the window lon -32..52, lat 26..72 (drops overseas
 territories and the Asian bulk of Russia/Turkey); simplify with
 Douglas-Peucker at 0.006 degrees (about 650 m) except rings smaller than
 0.05 degrees (Vatican, Monaco), which are kept whole; drop rings under
@@ -42,5 +45,5 @@ with `properties.cc`.
 Accuracy: borders are accurate to roughly 1 km, which is why the pipeline
 treats a point within 2 km of a polygon as that country (coasts) and keeps
 the feed's country when the feed's country lies within 3 km of a point the
-geometry puts across the border. This is a country-assignment aid, not a
+geometry puts across the border. Monaco and Liechtenstein use the containing polygon even near a border. This is a country-assignment aid, not a
 survey-grade boundary.

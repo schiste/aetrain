@@ -51,6 +51,17 @@ defineComponent("ae-sidebar", (host) => {
     }),
     effect(() => {
       const ctx = tryUseAppContext();
+      const trip = ctx?.state().trip ?? [];
+      const side = host.querySelector<HTMLElement>("#side");
+      if (side) {
+        const empty = trip.length === 0;
+        side.toggleAttribute("data-empty", empty);
+        document.getElementById("app")?.toggleAttribute("data-empty", empty);
+        const summary = side.querySelector(".sheet-summary");
+        const last = ctx?.graph.cityMap[trip.at(-1) ?? ""];
+        const text = empty ? "Plan a rail trip" : `${trip.length} ${trip.length === 1 ? "stop" : "stops"} · ${last?.name ?? ""}`;
+        if (summary && summary.textContent !== text) summary.textContent = text;
+      }
       const copyLabel = ctx ? ctx.copyButtonLabel() : "Copy summary";
       const shareLabel = ctx ? ctx.shareButtonLabel() : "Share link";
       const announcement = ctx ? ctx.announcement() : "";
@@ -105,17 +116,18 @@ defineComponent("ae-sidebar", (host) => {
             aria-controls="side"
             onclick=${onToggleSheet}
           >
+            <span class="wordmark">Aetrain</span>
+            <span class="sheet-summary">Plan a rail trip</span>
             <span class="grip" aria-hidden="true"></span>
           </button>
           <div class="side-main">
             <div class="sh">
-              <h1>Aetrain</h1>
-              <p>Plan your European rail adventure</p>
+              <h1 class="wordmark">Aetrain</h1>
               <div class="source-meta" id="source-meta">${ctx ? ctx.datasetMeta.peek() : "Loading dataset…"}</div>
             </div>
-            <ae-stats></ae-stats>
-            <ae-filters></ae-filters>
             <ae-search></ae-search>
+            <ae-filters></ae-filters>
+            <ae-stats></ae-stats>
             <ae-trip-list></ae-trip-list>
             <ae-trip-timeline></ae-trip-timeline>
           </div>

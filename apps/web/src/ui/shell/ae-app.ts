@@ -11,7 +11,7 @@
 
 import { createDiagnostics, summarizeError } from "../../app-shell/diagnostics.ts";
 import { notifyServiceWorkerDatasetVersion } from "../../app-shell/service-worker.ts";
-import { borderData as rawBorderData } from "../../data/landmass-borders.ts";
+import type { RawBorderRecord } from "../../map/landmass-model.ts";
 import type { ItineraryIndex } from "../../data/itinerary.ts";
 import {
   loadItineraryIndex,
@@ -25,8 +25,8 @@ import {
 } from "../../engine/planner-client.ts";
 import { createCanvasMapSurface } from "../../map/canvas-map-surface.ts";
 import { startGeometryStreaming } from "../../map/geometry-streaming.ts";
+import type { CanvasMapSurface } from "../../map/surface-types.ts";
 import type { LabelThresholdValue } from "../../map/render-model.ts";
-import type { RawBorderRecord } from "../../map/landmass-model.ts";
 import { derivePopThresholdForZoom } from "../../state/auto-pop-scale.ts";
 import { createPlannerStore } from "../../state/planner-store.ts";
 import type { PlannerState } from "../../state/planner-store.ts";
@@ -41,9 +41,11 @@ import type { PlannerDataset } from "../../types/planner-dataset.ts";
 import "../components/ae-sidebar.ts";
 import "../components/ae-debug-toggles.ts";
 import "../components/ae-help.ts";
+import "../components/ae-journey.ts";
 import "../components/ae-map-loader.ts";
 import "../components/ae-undo-toast.ts";
 import "../attribution/ae-attribution.ts";
+import { endSearchSession, sheetState } from "../runtime/sheet-state.ts";
 import { setAppContext, type AppContext } from "../runtime/context.ts";
 import { beginMapLoading, updateMapLoadingLabel } from "./map-loading.ts";
 import { signal, type Signal } from "../runtime/signal.ts";
@@ -56,7 +58,6 @@ import { defineComponent } from "../runtime/component.ts";
 import { html } from "../runtime/html.ts";
 
 const diagnostics = createDiagnostics("web/ui/app");
-const borderData = rawBorderData as RawBorderRecord[];
 
 interface ShellResources {
   context: AppContext;
@@ -119,10 +120,14 @@ function ensureShellMarkup(host: HTMLElement): void {
       <ae-map-loader></ae-map-loader>
       ${isDebugControlsVisible() ? html`<ae-debug-toggles></ae-debug-toggles>` : null}
       <ae-help></ae-help>
+      <ae-journey></ae-journey>
+      <button id="fit-view" type="button" aria-label="Fit map" disabled>
+        <span aria-hidden="true"></span>
+      </button>
       <div class="map-hud">
-        <div id="citycount">
+        <button type="button" id="citycount" aria-controls="map-filters">
           <span id="cc-text">Loading cities\u2026</span>
-        </div>
+        </button>
         <div id="map-legend">
           <span class="legend-swatch" aria-hidden="true"></span>
           <span>Not covered yet</span>
@@ -168,8 +173,12 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
     const prewarmedPlanner = prewarmPlannerClient();
 
     let dataset: PlannerDataset;
+    let borderData: RawBorderRecord[];
     try {
-      dataset = await loadPlannerDataset();
+      [dataset, { borderData }] = await Promise.all([
+        loadPlannerDataset(),
+        import("../../data/landmass-borders.ts")
+      ]);
     } catch (error) {
       // No POC fallback to silently degrade to. Release the pre-warmed
       // worker, render a hard error state in place of the shell, and stop.
@@ -186,11 +195,13 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
 
     const coveredCountries = coveredCountriesOf(dataset.cities);
     datasetMeta.set(
-      describeDataset({
-        countryCount: coveredCountries.length,
-        sourceCount: DATA_SOURCES.length,
-        generatedAt: dataset.meta?.generated_at ?? null
-      })
+      import.meta.env.MODE === "europe"
+        ? `Preview · ${coveredCountries.length} countries · Some tracks are missing. Check times with the operator.`
+        : describeDataset({
+            countryCount: coveredCountries.length,
+            sourceCount: DATA_SOURCES.length,
+            generatedAt: dataset.meta?.generated_at ?? null
+          })
     );
     host.dataset.datasetVersion = dataset.meta?.dataset_version || "";
 
@@ -278,8 +289,9 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
           reachable: stats.reachable
         });
         const ccText = document.getElementById("cc-text");
-        if (ccText) ccText.textContent = formatCityCount(stats.shown);
-        statusText.set(formatCityCount(stats.shown));
+        const countLabel = formatCityCount(stats.shown);
+        if (ccText && ccText.textContent !== countLabel) ccText.textContent = countLabel;
+        statusText.set(countLabel);
       }
     });
 
@@ -292,7 +304,12 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
       }, 6000);
     }
 
+    const trackMaps = import.meta.env.MODE === "europe"
+      ? (await import("./preview-infrastructure.ts")).trackMaps(host, mapSurface)
+      : null;
     const context: AppContext = {
+      fitTrip: () => fitPlannerView(mapSurface, dataset.cities, plannerStore.getState().trip, graph.cityMap),
+      showInfrastructure: trackMaps?.show,
       store: plannerStore,
       state: stateSignal,
       graph,
@@ -342,7 +359,12 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
           void plannerStore.setSearchQuery("").catch((error: unknown) => {
             diagnostics.error("setSearchQuery failed", { error: summarizeError(error) });
           });
-          mapSurface.flyToCity(cityId);
+          const trip = plannerStore.getState().trip;
+          // Let selection close the mobile search panel before measuring the map.
+          queueMicrotask(() => {
+            if (trip.length > 1) fitPlannerView(mapSurface, dataset.cities, trip, graph.cityMap);
+            else mapSurface.flyToCity(trip[0] ?? cityId);
+          });
         },
         pendingInsertAt,
         requestInsertAt(index: number) {
@@ -426,6 +448,7 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
       onResetFilters() {
         diagnostics.info("filters reset requested");
         const snapshot = plannerStore.getState();
+        plannerStore.setDirectTimes();
         plannerStore.setFilterInterest(5);
         // Order matters: clear the manual override first, then write
         // the zoom-derived value via the auto setter. Doing it in this
@@ -439,12 +462,37 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
     };
 
     setAppContext(context);
+    const filtersButton = host.querySelector<HTMLButtonElement>("#citycount")!;
+    filtersButton.onclick = () => {
+      context.search.setOpen(false);
+      endSearchSession();
+      if (window.matchMedia("(max-width: 800px)").matches) sheetState.set("expanded");
+      const filters = host.querySelector<HTMLDetailsElement>("#map-filters");
+      if (!filters) return;
+      filters.open = true;
+      filters.querySelector("summary")?.focus({ preventScroll: true });
+      filters.scrollIntoView({ block: "nearest" });
+    };
+    const fitButton = host.querySelector<HTMLButtonElement>("#fit-view")!;
+    const syncFitButton = () => {
+      const label = plannerStore.getState().trip.length > 1 ? "Fit trip on map" : "Show European rail network";
+      if (fitButton.title === label) return;
+      fitButton.title = label;
+      fitButton.setAttribute("aria-label", label);
+    };
+    fitButton.disabled = false;
+    fitButton.onclick = () => {
+      const trip = plannerStore.getState().trip;
+      fitPlannerView(mapSurface, dataset.cities, trip.length > 1 ? trip : [], graph.cityMap);
+    };
+    syncFitButton();
 
     // Re-render every time the store's effective state changes so the map
     // surface re-derives (the store also calls onRenderStatsChange via
     // mapSurface.render). The legacy app called updateRenderedVisibility()
     // directly inside onStateChange — we mirror that here.
     plannerStore.subscribe(() => {
+      syncFitButton();
       mapSurface.render(plannerStore.getState());
       // Itinerary details are only needed once a leg exists; fetch them the
       // first time the trip has two stops so the boot path stays lean.
@@ -468,7 +516,7 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
     await urlBinding.hydrate();
     diagnostics.info("url state hydrated");
     if (!urlHadMapView) {
-      fitInitialView(mapSurface, dataset.cities, plannerStore.getState().trip);
+      fitPlannerView(mapSurface, dataset.cities, plannerStore.getState().trip, graph.cityMap);
     }
     const stopUrlSync = urlBinding.start();
 
@@ -543,6 +591,9 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
         planner.close();
         // Removes the map's wheel/pointer/keyboard/resize/DPR listeners,
         // observers, rAF loops and timers, and drops view-change subscribers.
+        fitButton.onclick = null;
+        filtersButton.onclick = null;
+        trackMaps?.dispose();
         mapSurface.dispose();
       }
     };
@@ -774,13 +825,13 @@ interface FitCity {
  * squashed against the bottom edge). Instant when the user prefers reduced
  * motion; the surface decides that, we only ask for an animation.
  */
-function fitInitialView(
-  mapSurface: { fitBounds(bounds: { west: number; east: number; south: number; north: number }, options?: { animate?: boolean; maxZoom?: number }): void },
+function fitPlannerView(
+  mapSurface: Pick<CanvasMapSurface, "fitBounds">,
   cities: readonly FitCity[],
-  trip: readonly string[]
+  trip: readonly string[],
+  byId: Record<string, FitCity>
 ): void {
-  const byId = new Map(cities.map((city) => [city.id, city]));
-  const tripCities = trip.map((id) => byId.get(id)).filter((city): city is FitCity => city !== undefined);
+  const tripCities = trip.map((id) => byId[id]).filter((city): city is FitCity => city !== undefined);
   const subject = tripCities.length > 0 ? tripCities : cities;
   if (subject.length === 0) return;
   // A trip is framed exactly; for the whole network use the 0.5%-99.5%
@@ -794,9 +845,21 @@ function fitInitialView(
   const east = lons[high] ?? 0;
   const south = lats[low] ?? 0;
   const north = lats[high] ?? 0;
+  const compact = window.matchMedia("(max-width: 800px)").matches;
   mapSurface.fitBounds(
     { west, east, south, north },
-    tripCities.length > 0 ? { animate: true, maxZoom: 8 } : { animate: false, maxZoom: 7 }
+    {
+      animate: tripCities.length > 0,
+      maxZoom: tripCities.length > 0 ? 8 : 7,
+      insets: {
+        top: 66,
+        bottom: compact ? 122 : 92,
+        // The fit and zoom buttons occupy the rightmost 58 px. Leave
+        // another marker radius and a touch gap on selected journeys.
+        left: !compact && tripCities.length > 1 ? 82 : 48,
+        right: tripCities.length > 1 ? 82 : 48
+      }
+    }
   );
 }
 

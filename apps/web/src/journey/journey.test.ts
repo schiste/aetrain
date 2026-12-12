@@ -1,0 +1,135 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { collect, local, type Shard } from "./timetable.ts";
+import { guide, optimize, score, sightScore } from "./route.ts";
+import { articleUrl, decodeGuide, loadGuide } from "./catalog.ts";
+import { compare } from "./budget.ts";
+import places from "./places.json" with { type: "json" };
+
+const query = { from: "L", to: "P", base: "", date: "2026-12-12", time: "06:30", connections: false };
+function fixture(): Shard {
+  return {
+    stops: [
+      ["L", "1", "London", "Europe/London", "a"],
+      ["B", "2", "Brussels", "Europe/Brussels", "b"],
+      ["P", "3", "Paris", "Europe/Paris", "c"]
+    ],
+    lines: [["route", "Europe/Brussels", "Rail", "https://example.org", "A"]],
+    trains: [
+      [0, 0, "1", [0, -1, 26940, 2, 35340, -1]],
+      [0, 1, "2", [0, -1, 27900, 2, 36000, -1]]
+    ],
+    services: ["0010", "0010"],
+    fares: [["route", "a", "c", "20", "EUR"]]
+  };
+}
+test("checks agency calendar, London local time, pickup, zone price and duplicates", () => {
+  const results = collect(query, "2026-12-10");
+  const data = fixture();
+  data.trains.push([0, 0, "3", [0, 28000, -1, 2, 37000, -1]]);
+  results.scan(data, "a");
+  results.scan(data, "b");
+  assert.equal(results.finish().length, 1);
+  const ride = results.finish()[0]![0]!;
+  assert.equal(ride.train, "2");
+  assert.equal(local(ride.depart, ride.from[3]), "2026-12-12 06:45");
+  assert.equal(ride.fare, "20 EUR");
+});
+test("previous service day can depart after midnight", () => {
+  const results = collect({ ...query, time: "00:00" }, "2026-12-10");
+  const data = fixture();
+  data.services = ["0100", "0000"];
+  data.trains = [[0, 0, "N", [0, -1, 91800, 2, 98500, -1]]];
+  results.scan(data, "file");
+  assert.equal(results.finish().length, 1);
+});
+test("changes require the same station and at least fifteen minutes", () => {
+  const results = collect({ ...query, connections: true }, "2026-12-10");
+  const data = fixture();
+  data.stops.push(["B", "4", "Other", "Europe/Brussels", "b"]);
+  data.trains = [
+    [0, 0, "a", [0, -1, 30000, 1, 35000, -1]],
+    [0, 0, "b", [1, -1, 35899, 2, 37000, -1]],
+    [0, 0, "c", [3, -1, 35900, 2, 36500, -1]],
+    [0, 0, "d", [1, -1, 35900, 2, 38500, -1]]
+  ];
+  results.scan(data, "file");
+  assert.deepEqual(
+    results.finish().map((o) => o.map((r) => r.train)),
+    [["a", "d"]]
+  );
+});
+test("fixed endpoints and exact shortest order", () => {
+  const time = (a: string, b: string) => Math.abs(+a - +b);
+  assert.deepEqual(optimize(["1", "3", "2", "4"], time), { order: ["1", "2", "3", "4"], saving: 2 });
+  assert.equal(optimize(["1", "2", "3", "4"], time), null);
+  assert.equal(
+    optimize(["1", "2", "3", "4"], () => Infinity),
+    null
+  );
+});
+test("ticket totals preserve unknown prices, currencies, zero extras and cents", () => {
+  const a = { currency: "EUR", ticket: "14.90", extra: "0" };
+  assert.equal(compare([a], "10", "EUR").difference, 490);
+  assert.equal(compare([a, { ...a, currency: "GBP" }], "10", "EUR").difference, null);
+  assert.equal(compare([{ ...a, ticket: "" }], "10", "EUR").missing, 1);
+  assert.equal(compare([{ ...a, extra: "" }], "10", "EUR").difference, null);
+});
+test("verified catalogue, proximity and preference scoring", () => {
+  assert.equal(new Set(places.map((s) => s.qid)).size, places.length);
+  assert.ok(places.every((s) => /^Q\d+$/.test(s.qid) && s.page > 0));
+  const rows = guide(
+    [{ id: "a", name: "Paris", lat: 48.86, lon: 2.35, country: "FR", interest: 1, pop: 1 }],
+    places
+  ).get("a")!;
+  const tower = rows.find((s) => s.qid === "Q243")!;
+  assert.ok((tower.editions ?? 0) > 0);
+  assert.ok(
+    sightScore(tower, tower.theme, new Set(["Q243"])).total > sightScore(tower, "All", new Set()).total
+  );
+  assert.ok(score(rows, 5, "Art", new Set(["Q243"])).total > score(rows, 120, "Art", new Set()).total);
+});
+
+const sample = {
+  Q2977: [
+    [123, 51.01, -0.02, "Test cathedral", 27, 1],
+    [243, 48, 2, "Duplicate", 8, ""]
+  ]
+};
+test("automatic records use real Wikipedia titles and preserve hand-enriched QIDs", () => {
+  const combined = decodeGuide(sample, places);
+  assert.equal(combined.length, places.length + 1);
+  assert.equal(combined.find((s) => s.qid === "Q243")!.title, "Eiffel Tower");
+  const sight = combined.at(-1)!;
+  assert.equal(sight.theme, "Architecture");
+  assert.equal(articleUrl(sight), "https://en.wikipedia.org/wiki/Test_cathedral");
+  assert.equal(articleUrl({ ...sight, article: "" }), null);
+  assert.throws(() => decodeGuide({ Q2977: [[1, null, 0, "Bad", 1, ""]] }, []));
+});
+test("no upstream dependency at query time and degraded guide still works", async () => {
+  for (const first of [
+    () => Promise.reject(Error("offline")),
+    () => Promise.resolve(Response.json({ Q2977: [] }))
+  ]) {
+    const calls: string[] = [];
+    const result = await loadGuide(["weekly", "local"], places, async (url) => {
+      calls.push(String(url));
+      return url === "weekly" ? first() : Response.json(sample);
+    });
+    assert.deepEqual(calls, ["weekly", "local"]);
+    assert.equal(result.length, places.length + 1);
+  }
+  assert.equal(
+    await loadGuide(["local"], places, async () => new Response(null, { status: 503 })),
+    places
+  );
+});
+test("geographic index crosses grid boundaries and enforces the six kilometre cutoff", () => {
+  const city = { id: "test", name: "Test", lat: 51, lon: 0.01, pop: 1, interest: 1, country: "GB" };
+  const [s] = decodeGuide(sample, []);
+  const matches = guide([city], [s!, { ...s!, qid: "Q999", lat: 51.1 }]);
+  assert.deepEqual(
+    matches.get(city.id)?.map((s) => s.qid),
+    ["Q123"]
+  );
+});

@@ -143,6 +143,7 @@ pub struct DatasetLayoutSummary {
 /// Tunables for [`build_dataset_layout_with`].
 #[derive(Clone, Debug)]
 pub struct LayoutOptions {
+    pub preview_tracks: Option<PathBuf>,
     /// Target serialized size of a full-detail geometry tile.
     pub tile_target_bytes: usize,
     /// Omit the full `cities.json` / `edges.json` records; the boot artifact
@@ -153,6 +154,7 @@ pub struct LayoutOptions {
 impl Default for LayoutOptions {
     fn default() -> Self {
         Self {
+            preview_tracks: None,
             tile_target_bytes: TILE_TARGET_BYTES,
             boot_only: false,
         }
@@ -197,7 +199,10 @@ pub fn build_dataset_layout_with(
     write_json_compact(&dataset_dir.join("boot.json"), &boot)?;
 
     // 3. Tiled, LOD'd edge geometry.
-    let edge_geometries = read_canonical_edge_geometries(flat_dir)?;
+    let mut edge_geometries = read_canonical_edge_geometries(flat_dir)?;
+    if let Some(config) = &options.preview_tracks {
+        preview_tracks::match_tracks(config, flat_dir, &mut edge_geometries)?;
+    }
     let (tile_count, geometry_count) =
         export_tiled_edge_geometries(&dataset_dir, &edge_geometries, options.tile_target_bytes)?;
 
@@ -605,6 +610,10 @@ pub(super) fn simplify_polyline_e5(
                 max_index = index;
             }
         }
+        // Preserve the strongest real bend even in the overview tile.
+        if start == 0 && end == points.len() - 1 && max_distance > 0.0 {
+            keep[max_index] = true;
+        }
         if max_distance > tolerance_m {
             keep[max_index] = true;
             stack.push((start, max_index));
@@ -852,7 +861,7 @@ pub(super) fn export_tiled_edge_geometries(
     let geometries: Vec<TileGeometry> = edge_geometries
         .geometries
         .iter()
-        .filter(|geometry| !geometry.points.is_empty())
+        .filter(|geometry| preview_tracks::drawable(geometry))
         .map(|geometry| TileGeometry {
             from_city_id: geometry.from_city_id.as_str().to_string(),
             to_city_id: geometry.to_city_id.as_str().to_string(),
@@ -905,7 +914,14 @@ pub(super) fn export_tiled_edge_geometries(
                     from_city_id: geometry.from_city_id.clone(),
                     to_city_id: geometry.to_city_id.clone(),
                     source: geometry.source,
-                    points: simplify_polyline_e5(&geometry.points, spec.tolerance_m),
+                    points: {
+                        let simplified = simplify_polyline_e5(&geometry.points, spec.tolerance_m);
+                        if preview_tracks::has_bend(&simplified) {
+                            simplified
+                        } else {
+                            geometry.points.clone()
+                        }
+                    },
                 })
                 .collect();
             let bytes = encode_tile(&simplified)?;
@@ -1003,7 +1019,7 @@ mod tests {
             previous = count;
         }
         assert!(previous < line.len());
-        assert_eq!(previous, 2, "huge tolerance collapses to endpoints");
+        assert_eq!(previous, 3, "overview retains the strongest bend");
     }
 
     #[test]

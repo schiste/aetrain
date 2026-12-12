@@ -41,8 +41,8 @@ export const HOT_RENDER_METRIC_INTERVAL_MS = 250;
 // LOD-budget decoupling in buildRenderPlan, this is what makes the fade
 // visible across a multi-notch gesture rather than appearing only at settle.
 export const CITY_POP_FADE_RATIO = 1.6;
-export const OCEAN_FILL_COLOR = "#0f1729";
-export const LANDMASS_FILL_COLOR = "#151d2e";
+export const OCEAN_FILL_COLOR = "#0d1523";
+export const LANDMASS_FILL_COLOR = "#1c293c";
 // Countries the dataset does not cover yet: darker fill plus a faint diagonal
 // hatch, so "no data here" reads differently from "no rail network".
 export const UNCOVERED_LANDMASS_FILL_COLOR = "#0e1424";
@@ -82,13 +82,6 @@ export const STATION_DOT_RADIUS_PX = 1.7;
 export const ARRIVAL_PULSE_DURATION_MS = 600;
 export const ARRIVAL_PULSE_MIN_RADIUS_PX = 8;
 export const ARRIVAL_PULSE_MAX_RADIUS_PX = 28;
-// Continuous seed-pulse drawn around the highest-interest visible city
-// while the trip is empty. One full sin cycle per period; the loop ends
-// the moment a stop is added or the city scrolls out of view.
-export const SEED_PULSE_PERIOD_MS = 2200;
-export const SEED_PULSE_MIN_RADIUS_PX = 10;
-export const SEED_PULSE_MAX_RADIUS_PX = 22;
-
 // --- Runtime place layers (service-places + registry-places) ---
 //
 // Service-places are replacement_bus_stop dots revealed only where the

@@ -1,6 +1,8 @@
 use super::*;
 
 pub(super) struct ExportPipelineTargetRequest<'a> {
+    pub(super) preview_only: bool,
+    pub(super) reuse_rail_network: Option<&'a Path>,
     pub(super) manifest: &'a SourceManifest,
     pub(super) manifest_dir: &'a Path,
     pub(super) target: &'a TargetDefinition,
@@ -17,6 +19,8 @@ pub(super) fn export_pipeline_target(
     request: ExportPipelineTargetRequest<'_>,
 ) -> Result<PipelineArtifactManifest> {
     let ExportPipelineTargetRequest {
+        preview_only,
+        reuse_rail_network,
         manifest,
         manifest_dir,
         target,
@@ -28,7 +32,14 @@ pub(super) fn export_pipeline_target(
         generated_at,
         source_snapshots,
     } = request;
-    let target_root = output_root.join(&target.id);
+    if preview_only && (!target.web_debug_export || !target.id.ends_with("-preview")) {
+        bail!("--preview-only requires a web-debug target ending in -preview");
+    }
+    let mut target_root = output_root.join(&target.id);
+    // Keep trial files isolated from all release manifests and quality reports.
+    if preview_only {
+        target_root = target_root.join("local");
+    }
     fs::create_dir_all(&target_root)
         .with_context(|| format!("failed to create {}", target_root.display()))?;
 
@@ -61,13 +72,18 @@ pub(super) fn export_pipeline_target(
 
     let authority_registry = load_geometry_authority_registry(manifest_dir, target)?;
     let registry_overlay = load_registry_overlay_bundle(manifest_dir, target)?;
-    let rail_network_dir = export_rail_network_artifacts(
-        authority_registry.as_ref(),
-        &attribution.sources,
-        &target_root,
-    )?;
+    let rail_network_dir = if preview_only {
+        None
+    } else {
+        export_rail_network_artifacts(
+            reuse_rail_network,
+            authority_registry.as_ref(),
+            &attribution.sources,
+            &target_root,
+        )?
+    };
     let registry_source_coverage = load_registry_source_coverage_report(manifest_dir, target)?;
-    let canonical_dir = if target.canonical_export {
+    let canonical_dir = if target.canonical_export && !preview_only {
         let canonical_dir = target_root.join("canonical");
         recreate_dir(&canonical_dir)?;
         export_canonical_bundle(
@@ -82,7 +98,7 @@ pub(super) fn export_pipeline_target(
         None
     };
 
-    let web_dir = if target.web_debug_export {
+    let web_dir = if target.web_debug_export && !preview_only {
         let runtime_dir = target_root.join("runtime").join("web");
         recreate_dir(&runtime_dir)?;
         export_web_runtime_bundle(
@@ -125,6 +141,47 @@ pub(super) fn export_pipeline_target(
         None
     };
 
+    let summary = PipelineBuildSummary {
+        city_count: artifacts.canonical.cities.len(),
+        station_count: artifacts.canonical.stations.len(),
+        edge_count: artifacts.canonical.edges.len(),
+        alias_count: artifacts.canonical.aliases.len(),
+        duplicate_count: artifacts.duplicates.candidates.len(),
+        issue_count: artifacts.issues.len(),
+        counters: artifacts.counters.clone(),
+    };
+    let mut artifact_manifest = PipelineArtifactManifest {
+        dataset_id: manifest.dataset_id.clone(),
+        target_id: target.id.clone(),
+        adapter: target.adapter.clone(),
+        dataset_version: dataset_version.to_string(),
+        generated_at: generated_at.to_string(),
+        source_snapshots,
+        source_artifacts: attribution.sources.clone(),
+        outputs: PipelineOutputPaths {
+            target_root: target_root.display().to_string(),
+            canonical_dir: canonical_dir
+                .as_ref()
+                .map(|path| path.display().to_string()),
+            web_dir: web_dir.as_ref().map(|path| path.display().to_string()),
+            web_debug_dir: web_debug_dir
+                .as_ref()
+                .map(|path| path.display().to_string()),
+            rail_network_dir: rail_network_dir
+                .as_ref()
+                .map(|path| path.display().to_string()),
+        },
+        summary,
+        notes: artifacts.notes.clone(),
+    };
+
+    if preview_only {
+        artifact_manifest
+            .notes
+            .push("Local map preview only. Release quality checks were not run.".to_string());
+        return Ok(artifact_manifest);
+    }
+
     let quality_report = build_quality_report(QualityReportInputs {
         cities: &artifacts.canonical.cities,
         stations: &artifacts.canonical.stations,
@@ -153,16 +210,6 @@ pub(super) fn export_pipeline_target(
         target_root: &target_root,
     });
 
-    let summary = PipelineBuildSummary {
-        city_count: artifacts.canonical.cities.len(),
-        station_count: artifacts.canonical.stations.len(),
-        edge_count: artifacts.canonical.edges.len(),
-        alias_count: artifacts.canonical.aliases.len(),
-        duplicate_count: artifacts.duplicates.candidates.len(),
-        issue_count: artifacts.issues.len(),
-        counters: artifacts.counters.clone(),
-    };
-    let mut notes = artifacts.notes.clone();
     let failing_gates = quality_report
         .gate_results
         .iter()
@@ -170,36 +217,11 @@ pub(super) fn export_pipeline_target(
         .map(|gate| format!("{}={} violates {}", gate.metric, gate.actual, gate.target))
         .collect::<Vec<_>>();
     if !failing_gates.is_empty() {
-        notes.push(format!(
+        artifact_manifest.notes.push(format!(
             "Data quality gates currently failing: {}.",
             failing_gates.join(", ")
         ));
     }
-
-    let artifact_manifest = PipelineArtifactManifest {
-        dataset_id: manifest.dataset_id.clone(),
-        target_id: target.id.clone(),
-        adapter: target.adapter.clone(),
-        dataset_version: dataset_version.to_string(),
-        generated_at: generated_at.to_string(),
-        source_snapshots,
-        source_artifacts: attribution.sources.clone(),
-        outputs: PipelineOutputPaths {
-            target_root: target_root.display().to_string(),
-            canonical_dir: canonical_dir
-                .as_ref()
-                .map(|path| path.display().to_string()),
-            web_dir: web_dir.as_ref().map(|path| path.display().to_string()),
-            web_debug_dir: web_debug_dir
-                .as_ref()
-                .map(|path| path.display().to_string()),
-            rail_network_dir: rail_network_dir
-                .as_ref()
-                .map(|path| path.display().to_string()),
-        },
-        summary,
-        notes,
-    };
 
     write_json(
         &target_root.join("artifact-manifest.json"),

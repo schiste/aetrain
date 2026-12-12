@@ -480,6 +480,7 @@ pub(super) fn load_pipeline_authority_networks(
 }
 
 pub(super) fn export_rail_network_artifacts(
+    reuse: Option<&Path>,
     authority_registry: Option<&GeometryAuthorityRegistry>,
     source_artifacts: &[PipelineSourceArtifact],
     target_root: &Path,
@@ -502,6 +503,11 @@ pub(super) fn export_rail_network_artifacts(
     fs::create_dir_all(&source_dir)
         .with_context(|| format!("failed to create {}", source_dir.display()))?;
 
+    let cached = reuse
+        .and_then(|dir| {
+            read_json::<PipelineRailNetworkArtifactManifest>(&dir.join("manifest.json")).ok()
+        })
+        .filter(|manifest| manifest.version == 1);
     let mut sources = Vec::new();
     for (source_id, fallback_loader) in candidates {
         let Some(source_artifact) = artifacts_by_source_id.get(source_id.as_str()) else {
@@ -512,6 +518,32 @@ pub(super) fn export_rail_network_artifacts(
         else {
             continue;
         };
+        let file_name = format!("{}.json", safe_artifact_file_name(&source_id));
+        let relative_file = format!("sources/{file_name}");
+        if let (Some(dir), Some(manifest)) = (reuse, &cached) {
+            if let Some(record) = manifest.sources.iter().find(|r| {
+                r.source_id == source_id
+                    && r.source_sha256 == source_artifact.sha256
+                    && r.file == relative_file
+            }) {
+                let origin = dir.join(&relative_file);
+                if let Ok(artifact) = read_json::<RailNetworkArtifact>(&origin) {
+                    if artifact.schema_version == 1
+                        && artifact.source_id == source_id
+                        && artifact.source_sha256.as_ref() == Some(&source_artifact.sha256)
+                        && artifact.nodes.len() == record.node_count
+                        && artifact.segments.len() == record.segment_count
+                        && artifact.node_count == record.node_count
+                        && artifact.segment_count == record.segment_count
+                        && artifact.component_count == record.component_count
+                    {
+                        fs::copy(origin, source_dir.join(&file_name))?;
+                        sources.push(record.clone());
+                        continue;
+                    }
+                }
+            }
+        }
         let network =
             load_pipeline_authority_network_from_source(source_artifact, target_root, &loader)
                 .with_context(|| {
@@ -520,8 +552,6 @@ pub(super) fn export_rail_network_artifacts(
         let artifact = network
             .to_artifact(source_id.clone(), Some(source_artifact.sha256.clone()))
             .with_context(|| format!("failed to serialize rail network for {source_id}"))?;
-        let file_name = format!("{}.json", safe_artifact_file_name(&source_id));
-        let relative_file = format!("sources/{file_name}");
         write_json_compact(&source_dir.join(&file_name), &artifact)?;
         sources.push(PipelineRailNetworkArtifactRecord {
             source_id,

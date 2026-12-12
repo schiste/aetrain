@@ -5,7 +5,8 @@ import {
   coveredCountriesOf,
   explainNoResult,
   formatCountryList,
-  KNOWN_EUROPEAN_COUNTRIES
+  KNOWN_EUROPEAN_COUNTRIES,
+  transitDirections
 } from "./coverage.ts";
 
 const COVERED = ["Austria", "Belgium", "France", "Germany", "Italy", "Luxembourg", "Netherlands", "Spain", "Switzerland"];
@@ -55,5 +56,28 @@ test("covered countries come from the dataset and format as a list", () => {
 test("known countries include every covered production country", () => {
   for (const country of COVERED) {
     assert.ok(KNOWN_EUROPEAN_COUNTRIES.includes(country), country);
+  }
+});
+
+test("UK aliases and missing Northern Ireland stops share one country label", () => {
+  for (const query of ["UK", "Great Britain", "Wales", "Scotland", "Northern Ireland"]) {
+    assert.equal(explainNoResult(query, []).country, "United Kingdom");
+  }
+  assert.equal(explainNoResult("Belfast", ["United Kingdom"]).kind, "partial-country");
+});
+
+test("external transit lookup preserves punctuation and never invents an origin", () => {
+  const destination = "King’s Cross & St Pancras, UK";
+  const url = new URL(transitDirections(destination, "Paris, France"));
+  assert.equal(url.origin, "https://www.google.com");
+  assert.equal(url.searchParams.get("destination"), destination);
+  assert.equal(url.searchParams.get("origin"), "Paris, France");
+  assert.equal(url.searchParams.get("travelmode"), "transit");
+  assert.equal(new URL(transitDirections(destination)).searchParams.has("origin"), false);
+});
+
+test("places without national passenger rail suggest local transport", () => {
+  for (const query of ["Andorra la Vella", "Nicosia", "Reykjavík", "Valletta", "San Marino", "Vatican City"]) {
+    assert.match(explainNoResult(query, []).message, /local transport/);
   }
 });

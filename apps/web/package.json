@@ -6,12 +6,15 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:europe": "vite --mode europe",
     "build": "vite build",
     "build:e2e": "vite build --mode e2e",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.node.json",
+    "test:focused": "node --test --test-concurrency=2",
     "test": "node --test \"src/**/*.test.ts\" \"src/**/*.test.js\" \"scripts/**/*.test.ts\" \"eslint-rules/**/*.test.mjs\"",
     "e2e": "playwright test",
+    "e2e:europe": "E2E_EUROPE=1 E2E_PREVIEW_PORT=2403 playwright test europe-preview.spec.ts --workers=1",
     "e2e:install": "playwright install chromium --with-deps",
     "lint": "eslint .",
     "gen:attribution": "node scripts/gen-attribution.mjs"

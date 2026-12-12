@@ -56,7 +56,11 @@ test.describe("search reliability (regression)", () => {
     await expect(note).toContainText(/No station found for/i, { timeout: 8_000 });
     await expect(note).toContainText(/Portugal/);
     await expect(note).toContainText(/isn.t covered yet/i);
-    await expect(note).toContainText(/Covered today:.*France/);
+    await expect(note).toContainText(/Stops in this dataset:.*France/);
+    const link = note.getByRole("link", { name: /Google Maps/ });
+    await expect(link).toHaveAttribute("href", /destination=Lisbon%2C\+Portugal/);
+    await page.locator("#sinput").press("Tab");
+    await expect(link).toBeFocused();
   });
 });
 
@@ -90,7 +94,8 @@ test.describe("plain language and discoverability", () => {
 
   test("filter sliders carry inline help", async ({ page }) => {
     await ready(page);
-    await expandSheetIfMobile(page);
+    await page.locator("#citycount").click();
+    await expect(page.locator(".filters summary")).toBeFocused();
     await expect(page.locator("#fh-int")).toBeVisible();
     await expect(page.locator("#fh-pop")).toBeVisible();
   });
@@ -171,4 +176,37 @@ test.describe("initial view", () => {
     // at ~6.4-6.8 (full Europe fits near 4), so "below the cap" proves a fit.
     expect(zoom).toBeLessThan(7);
   });
+});
+
+test("start from a suggested city, then add a stop by keyboard", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await ready(page);
+  await expect(page.locator("#shareBtn")).toBeHidden();
+  await expect(page.getByRole("button", { name: "Zoom in" })).toBeVisible();
+  await expandSheetIfMobile(page);
+  await expect(page.locator(".filters")).not.toHaveAttribute("open", "");
+  await page.getByRole("button", { name: "Start in Paris, France" }).click();
+  await expect(page.locator("#sv-s")).toHaveText("1");
+  await expect(page.locator("#shareBtn")).toBeVisible();
+  const search = page.locator("#sinput");
+  await search.fill("Lyon");
+  await expect(page.locator("#sr .sri").first()).toBeVisible();
+  await search.press("ArrowDown");
+  await search.press("Enter");
+  await expect(search).toHaveValue("");
+  await expect(page.locator("#sv-s")).toHaveText("2");
+  await expect(page.locator("#fit-view")).toHaveAttribute("aria-label", "Fit trip on map");
+  await expect(page.locator("#tl .tt:not(.pending):not(.err)")).toBeVisible();
+});
+
+test("narrow phones keep trip actions and search reachable", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  await ready(page, "/#v2;t=paris-fr-q90,lyon-fr-q456");
+  await expect(page.locator(".sheet-summary")).toContainText("2 stops");
+  for (const selector of ["#sinput", "#shareBtn", "#copyBtn", ".sheet-handle"]) {
+    await expect(page.locator(selector)).toBeInViewport({ ratio: 1 });
+  }
+  await expect(page.locator("ae-trip-timeline")).toBeHidden();
+  await expandSheetIfMobile(page);
+  await expect(page.locator(".tl-days-input").first()).toBeVisible();
 });

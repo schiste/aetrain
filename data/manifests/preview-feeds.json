@@ -1,0 +1,22 @@
+{
+  "gb-eurostar": ["Eurostar via data.gouv.fr", "https://www.data.gouv.fr/api/1/datasets/r/bfd97acd-63f3-4ea4-bfe8-70e4c7fd8d13"],
+  "am-railway": ["Armenian railway via jbb", "https://jbb.ghsq.de/gtfs/am-railway.gtfs.zip"],
+  "ba-zfbih": ["ŽFBiH via gtfs-rehost", "https://hoermalmeister.github.io/gtfs-rehost/zfbih/zfbih.zip"],
+  "bg-bdz": ["BDZ via LiveTransport", "https://gtfs.livetransport.eu/gtfs/bdz.zip"],
+  "cz-czptt": ["CZPTT via obehy.cz", "https://motis.obehy.cz/get-feeds/cz-czptt-gtfs.zip"],
+  "ge-railway": ["Georgian Railway via georailway.com", "https://georailway.com/gtfs/georgian-railway.zip"],
+  "gr-hellenic": ["Hellenic Train via jbb", "https://jbb.ghsq.de/gtfs/gr-hellenic-train.gtfs.zip"],
+  "hu-mav": ["MÁV via jbb", "https://jbb.ghsq.de/gtfs/hu-m%C3%A1v_szem%C3%A9lysz%C3%A1ll%C3%ADt%C3%A1si_zrt..gtfs.zip"],
+  "it-trenitalia": ["Trenitalia via BusOne", "https://proxy.busone.app/trenitalia/gtfs.zip"],
+  "lt-ltg": ["LTG Link via jbb", "https://jbb.ghsq.de/gtfs/lt-ltglink.gtfs.zip"],
+  "md-cfm": ["CFM via gtfs-rehost", "https://hoermalmeister.github.io/gtfs-rehost/cfm/cfm.zip"],
+  "me-zpcg": ["ŽPCG via jbb", "https://jbb.ghsq.de/gtfs/me-zpcg.gtfs.zip"],
+  "mk-railway": ["North Macedonia Railways via deryclem", "https://github.com/deryclem/gtfs-north-macedonia/raw/main/gtfs-north-macedonia.zip"],
+  "rs-srbijavoz": ["Srbijavoz via vekejsn", "https://gitlab.com/api/v4/projects/vekejsn%2Fgtfs-generators/packages/generic/srbijavoz-merged-gtfs/latest/srbijavoz_merged.zip"],
+  "se-mdb": ["Trafiklab GTFS Sweden 3 via Mobility Database mdb-2939", "https://files.mobilitydatabase.org/mdb-2939/latest.zip"],
+  "sk-zsr": ["ŽSR via data.slovensko.sk", "https://data.slovensko.sk/download?id=9f1751af-dd3d-4720-b558-12f15248ca3d"],
+  "si-ijpp": ["IJPP via derp-si", "https://gitlab.com/api/v4/projects/derp-si%2Fgtfs-generators/packages/generic/IJPP/latest/ijpp_intl_gtfs.zip"],
+  "tr-tcdd": ["TCDD via yasinkaraaslan", "https://github.com/yasinkaraaslan/tcdd-gtfs/raw/main/output/tcdd.zip"],
+  "ua-uz": ["Ukrzaliznytsia via jbb", "https://jbb.ghsq.de/gtfs/ua-ukrzaliznytsya.gtfs.zip"],
+  "xk-trainkos": ["Trainkos via gtfs-rehost", "https://hoermalmeister.github.io/gtfs-rehost/trainkos/trainkos.zip"]
+}

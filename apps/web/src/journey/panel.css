@@ -1,0 +1,214 @@
+dialog.journey {
+  display: none;
+  width: 640px;
+  height: min(800px, 92dvh);
+  max-height: 96dvh;
+  padding: 0;
+  overflow: hidden;
+  font: 15px/1.45 var(--ae-font-display);
+  box-shadow: 0 12px 64px #01061388;
+}
+dialog.journey[open] {
+  display: flex;
+  flex-direction: column;
+}
+.journey header,
+.journey nav,
+.jr-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.journey header {
+  justify-content: space-between;
+  padding: 18px 24px 12px;
+}
+.journey h2 {
+  font-size: 24px;
+  font-weight: 650;
+  letter-spacing: -0.6px;
+}
+.journey nav {
+  padding: 0 16px;
+  gap: 0;
+  border-bottom: 1px solid #354059;
+}
+.journey section {
+  padding: 20px 24px;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  outline: none;
+}
+.journey h3 {
+  font-size: 21px;
+  font-weight: 550;
+  letter-spacing: -0.4px;
+  margin: 6px 0 12px;
+}
+.journey h3:not(:first-child) {
+  margin-top: 22px;
+}
+.journey p,
+.journey small {
+  color: #b0bfd5;
+  font-size: 14px;
+  line-height: 1.55;
+}
+.journey p {
+  margin: 8px 0 14px;
+}
+.journey .warning,
+.journey output {
+  color: #ffcb83;
+}
+.journey output:not(:empty) {
+  padding: 8px 24px;
+}
+.journey button,
+.journey select,
+.journey input {
+  font: 500 14px var(--ae-font-display);
+  color: var(--ae-fg);
+  background: #1f2b41;
+  border: 1px solid #3a4963;
+  border-radius: 9px;
+  padding: 8px 13px;
+  min-height: 40px;
+  min-width: 0;
+  max-width: 100%;
+  color-scheme: dark;
+}
+.journey button,
+.journey select,
+.journey summary {
+  cursor: pointer;
+}
+.journey button:hover,
+.journey button[aria-pressed="true"] {
+  border-color: var(--ae-accent);
+  color: #ffc15a;
+}
+.journey header button {
+  font-size: 24px;
+  border-radius: 50%;
+  line-height: 1;
+  padding: 0;
+  width: 40px;
+}
+.journey nav button {
+  border: 0;
+  border-bottom: 3px solid transparent;
+  flex: 1;
+  background: none;
+  color: #b9c9e2;
+  border-radius: 0;
+  padding: 12px 2px;
+}
+.journey .primary {
+  background: var(--ae-accent);
+  color: #161206;
+  border-color: transparent;
+  font-weight: 650;
+}
+.journey .primary:hover {
+  background: #ffc561;
+  color: #161206;
+}
+.journey label {
+  display: grid;
+  gap: 4px;
+  color: #c4cfe2;
+  font-size: 13px;
+  min-width: 0;
+  flex: 1;
+}
+.journey label.jr-row {
+  display: flex;
+  cursor: pointer;
+  gap: 8px;
+  font-size: 15px;
+}
+.journey input[type="checkbox"] {
+  width: 18px;
+  accent-color: var(--ae-accent);
+}
+.jr-row {
+  flex-wrap: wrap;
+  margin: 8px 0;
+}
+.jr-row label {
+  flex: 1 1 100px;
+}
+.jr-row strong {
+  flex: 1;
+  min-width: 110px;
+}
+.journey strong {
+  font-size: 17px;
+  font-weight: 550;
+  display: block;
+}
+.journey b {
+  font-weight: 550;
+  color: var(--ae-success);
+}
+.journey article,
+.journey section > details {
+  background: #161f31;
+  border: 1px solid #303d56;
+  border-radius: 12px;
+  margin: 12px 0;
+  padding: 10px 16px;
+  overflow-wrap: anywhere;
+}
+.journey summary {
+  color: #ffc878;
+  padding: 8px 0;
+}
+.journey details {
+  font-size: 14px;
+  color: #c2cce0;
+}
+.jr-sight {
+  border-top: 1px solid #32405a;
+  margin: 8px 0;
+  padding-top: 8px;
+}
+.journey a {
+  font-size: 14px;
+  color: #b4c6ff;
+  text-underline-offset: 3px;
+}
+.journey a:hover {
+  color: white;
+}
+@media (max-width: 540px) {
+  dialog.journey {
+    width: 100%;
+    max-width: 100%;
+    height: 100dvh;
+    max-height: 100dvh;
+    border: 0;
+    border-radius: 0;
+  }
+  .journey header,
+  .journey section {
+    padding: 14px 16px;
+  }
+  .journey nav {
+    padding: 0 6px;
+  }
+  .journey nav button {
+    font-size: 13px;
+  }
+  .journey article {
+    padding: 8px 12px;
+  }
+  .journey button {
+    padding: 8px 10px;
+  }
+  .jr-row {
+    gap: 7px;
+  }
+}

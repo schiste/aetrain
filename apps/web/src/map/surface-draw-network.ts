@@ -1,5 +1,6 @@
 import type { PlannerSegment } from "../types/planner-engine.ts";
-import { mercatorProject, scaleForZoom, type MapPoint, type WorldPoint } from "./camera-model.ts";
+import { makeRouteKey } from "../data/route-keys.ts";
+import { scaleForZoom } from "./camera-model.ts";
 import {
   INTERACTION_NETWORK_EDGE_BUDGET,
   LANDMASS_FILL_COLOR,
@@ -92,6 +93,19 @@ function drawUncoveredLandmass(ctx: SurfaceContext, frame: MapFrame): void {
 
 export function drawBackgroundNetwork(ctx: SurfaceContext, frame: MapFrame): void {
   clearCanvas(ctx.networkContext, ctx.networkCanvas);
+  // A separate reference layer. It never contributes routes or station hits.
+  if (ctx.infrastructure) {
+    const context = ctx.networkContext;
+    const origin = frame.projectWorld({ x: 0, y: 0 });
+    const ratio = scaleForZoom(frame.zoom) / ctx.infrastructure.scale;
+    context.save();
+    context.translate(origin.x, origin.y);
+    context.scale(ratio, ratio);
+    context.strokeStyle = "#56bfc8";
+    context.lineWidth = 1.2 / ratio;
+    context.stroke(ctx.infrastructure.path);
+    context.restore();
+  }
 
   // Hide the rail web until its real (chunk-loaded) geometry has merged. On
   // a cold load the dataset paints fast with synthesized straight-line
@@ -201,22 +215,12 @@ export function drawBackgroundNetwork(ctx: SurfaceContext, frame: MapFrame): voi
       continue;
     }
 
-    // Hide synthesized 2-point endpoint stubs — these are routes whose
-    // chunk-backed polyline hasn't loaded (or never will, for cities
-    // outside any chunk). Drawing them as long grey straight strokes
-    // overstates the data's authority. Real-but-collinear geometries
-    // (long flat HSR corridors) fall through to the low-confidence
-    // dotted style below via isStraightLineSuspect.
+    // Missing and degenerate shapes are routing-only.
     if (edge.isStubGeometry) {
       culledStubEdges += 1;
       continue;
     }
 
-    // Type-narrow: every prepared edge derives a non-null geometryWorld at
-    // prep time (from synthesized or real upstream geometry), and the
-    // networkGeometryLoaded gate above already withholds the whole layer
-    // until real geometry has merged. This is a cheap safety net, not the
-    // load-window path.
     if (!edge.geometryWorld) {
       continue;
     }
@@ -228,10 +232,7 @@ export function drawBackgroundNetwork(ctx: SurfaceContext, frame: MapFrame): voi
       continue;
     }
 
-    // Downgrade collinear-but-real geometries to the low-confidence
-    // dotted style rather than hiding them. isLowConfidence already
-    // covers ≤3-point polylines; isStraightLineSuspect catches longer
-    // edges whose chord ratio + length make their authority dubious.
+    // Sparse curves and long near-straight tracks get a lighter stroke.
     const isLowConfidence = edge.isLowConfidence || edge.isStraightLineSuspect;
     applyConfidenceStyle(isLowConfidence);
     ctx.networkContext.beginPath();
@@ -263,34 +264,39 @@ export function drawRoutes(ctx: SurfaceContext,
   let drawnSegments = 0;
   const segmentList = segments || [];
 
-  // First pass: project + draw polylines (glow + dashed line). Badges
-  // are deferred to a second pass so they sit on top of every segment.
-  for (let index = 0; index < segmentList.length; index += 1) {
-    const segment = segmentList[index];
-    if (!segment) continue;
-    if ((!segment.path || segment.path.length < 2) && (!segment.geometry || segment.geometry.length < 2)) {
-      continue;
+  const badges: RouteSegmentRender[] = [];
+  for (const [index, segment] of segmentList.entries()) {
+    if (!segment || segment.path.length < 2) continue;
+    const visible: RouteSegmentRender[] = [];
+    const from = segment.path[0]!;
+    const to = segment.path[segment.path.length - 1]!;
+    // Each hop gets its own canvas subpath and hit area. Concatenating
+    // coordinates would draw a chord across gaps or between terminals.
+    for (let i = 1; i < segment.path.length; i++) {
+      const a = segment.path[i - 1]!;
+      const b = segment.path[i]!;
+      const direct = ctx.edgesByRoute.get(makeRouteKey(a, b));
+      const edge = direct && !direct.isStubGeometry
+        ? direct
+        : ctx.edgesByRoute.get(makeRouteKey(b, a));
+      if (!edge || edge.isStubGeometry || !edge.geometryWorld || edge.geometryWorld.length < 3) continue;
+      const points = edge.geometryWorld.map(point => frame.projectWorld(point));
+      if (!polylineIntersectsViewport(points, frame.size, frame.lod.networkPadding)) continue;
+      visible.push({
+        index,
+        from: ctx.graph.cityMap[from]?.name ?? from,
+        to: ctx.graph.cityMap[to]?.name ?? to,
+        minutes: segment.time,
+        points,
+        midpoint: arcLengthMidpoint(points)
+      });
     }
-
-    const points: MapPoint[] = Array.isArray(segment.geometry) && segment.geometry.length >= 2
-      ? segment.geometry
-          .map((point) => mercatorProject(point.lon, point.lat))
-          .map((worldPoint) => frame.projectWorld(worldPoint))
-      : segment.path
-          .map((cityId) => ctx.cityWorldById.get(cityId))
-          .filter((worldPoint): worldPoint is WorldPoint => Boolean(worldPoint))
-          .map((worldPoint) => frame.projectWorld(worldPoint));
-    if (points.length < 2) {
-      continue;
-    }
-
-    if (!polylineIntersectsViewport(points, frame.size, frame.lod.networkPadding)) {
-      continue;
-    }
-
+    if (!visible.length) continue;
+    nextSegments.push(...visible);
+    badges.push(visible[Math.floor(visible.length / 2)]!);
     ctx.routeContext.save();
     ctx.routeContext.beginPath();
-    tracePoints(ctx.routeContext, points);
+    for (const hop of visible) tracePoints(ctx.routeContext, hop.points);
     ctx.routeContext.strokeStyle = "rgba(245,158,11,0.12)";
     ctx.routeContext.lineWidth = 7;
     ctx.routeContext.lineCap = "round";
@@ -298,8 +304,6 @@ export function drawRoutes(ctx: SurfaceContext,
     ctx.routeContext.restore();
 
     ctx.routeContext.save();
-    ctx.routeContext.beginPath();
-    tracePoints(ctx.routeContext, points);
     ctx.routeContext.strokeStyle = "rgba(245,158,11,0.82)";
     ctx.routeContext.lineWidth = 3;
     ctx.routeContext.setLineDash([8, 4]);
@@ -307,24 +311,11 @@ export function drawRoutes(ctx: SurfaceContext,
     ctx.routeContext.stroke();
     ctx.routeContext.restore();
 
-    const pathFirst = segment.path[0];
-    const pathLast = segment.path[segment.path.length - 1];
-    if (pathFirst && pathLast) {
-      nextSegments.push({
-        index,
-        // Display names (route-segment tooltips are UI-only).
-        from: ctx.graph.cityMap[pathFirst]?.name ?? pathFirst,
-        to: ctx.graph.cityMap[pathLast]?.name ?? pathLast,
-        minutes: segment.time,
-        points,
-        midpoint: arcLengthMidpoint(points)
-      });
-    }
     drawnSegments += 1;
   }
 
   // Second pass: duration badges on top, in screen-space pixels.
-  for (const segmentRender of nextSegments) {
+  for (const segmentRender of badges) {
     drawSegmentDurationBadge(
       ctx.routeContext,
       segmentRender.midpoint,

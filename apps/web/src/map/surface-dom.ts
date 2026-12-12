@@ -17,6 +17,7 @@ export function createCanvas(className: string, parent: HTMLElement): HTMLCanvas
 
 export function createZoomControls(parent: HTMLElement, listeners: ListenerRegistry): ZoomControls {
   const root = document.createElement("div");
+  root.className = "zoom-controls";
   root.style.position = "absolute";
   root.style.right = "12px";
   root.style.bottom = "12px";
@@ -50,8 +51,7 @@ export function createZoomControls(parent: HTMLElement, listeners: ListenerRegis
 }
 
 function styleZoomButton(button: HTMLButtonElement, isTop: boolean, listeners: ListenerRegistry): void {
-  button.style.width = "30px";
-  button.style.height = "30px";
+  button.setAttribute("aria-label", isTop ? "Zoom in" : "Zoom out");
   button.style.border = "none";
   button.style.background = "#121827";
   button.style.color = "#f1f5f9";

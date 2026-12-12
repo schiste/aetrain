@@ -70,7 +70,23 @@ pub(super) fn apply_geometric_country_authority(
     for position in order {
         let city = &mut cities[position];
         stats.checked_count += 1;
-        let decision = index.decide(&city.country_code, city.location.lat(), city.location.lon());
+        let mut decision =
+            index.decide(&city.country_code, city.location.lat(), city.location.lon());
+        // The border tolerance exceeds the width of parts of these countries.
+        // Require both a matching station and polygon: Natural Earth also
+        // places nearby Cap d'Ail inside Monaco at this resolution.
+        if let CountryOutcome::KeptFeedAtBorder { geometric } = &decision.outcome {
+            let name = normalize_name(&city.display_name);
+            if matches!(
+                (geometric.as_str(), name.split_whitespace().next()),
+                ("MC", Some("monaco")) | ("LI", Some("schaan" | "nendeln" | "schaanwald"))
+            ) {
+                decision.country_code = geometric.clone();
+                decision.outcome = CountryOutcome::Corrected {
+                    from: city.country_code.clone(),
+                };
+            }
+        }
         let old_country = city.country_code.clone();
         match decision.outcome {
             CountryOutcome::Confirmed => {
@@ -241,6 +257,73 @@ mod tests {
             interest_score: None,
             station_ids: Vec::new(),
             aliases: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn foreign_operated_stations_keep_their_country_after_cleanup() {
+        let mut cities = vec![
+            city(
+                "monaco-fr-1",
+                "monaco",
+                "Monaco Monte Carlo",
+                "FR",
+                43.738414,
+                7.419747,
+            ),
+            city(
+                "nendeln-at-2",
+                "nendeln",
+                "Nendeln",
+                "AT",
+                47.200333,
+                9.541649,
+            ),
+            city("schaan-at-3", "schaan", "Schaan", "AT", 47.171528, 9.511326),
+            city(
+                "cap-d-ail-fr-4",
+                "cap-d-ail",
+                "Cap D Ail",
+                "FR",
+                43.7206,
+                7.394384,
+            ),
+        ];
+        for (i, c) in cities.iter_mut().enumerate() {
+            c.station_ids.push(
+                aetrain_domain::StationId::new(format!(
+                    "station-uic-{}00000{i}",
+                    if c.country_code == "FR" { 87 } else { 81 }
+                ))
+                .unwrap(),
+            );
+        }
+        let mut remap = BTreeMap::new();
+        let mut issues = Vec::new();
+        apply_geometric_country_authority(
+            CountryIndex::embedded(),
+            &mut cities,
+            &mut remap,
+            "test",
+            &mut issues,
+        );
+        cleanup_station_like_and_zz_residual_cities(
+            &mut cities,
+            &mut remap,
+            &StationMappingReport { records: vec![] },
+            "test",
+            &mut issues,
+        );
+        for (name, code) in [
+            ("monaco", "MC"),
+            ("nendeln", "LI"),
+            ("schaan", "LI"),
+            ("cap-d-ail", "FR"),
+        ] {
+            assert_eq!(
+                cities.iter().find(|c| c.slug == name).unwrap().country_code,
+                code
+            );
         }
     }
 

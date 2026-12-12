@@ -6,18 +6,25 @@
 // `country` labels). The city -> country table below is intentionally small
 // and static: major European cities only, with a few local-language spellings.
 
-/** English country labels, matching Intl.DisplayNames and landmass-borders `n`. */
-export const KNOWN_EUROPEAN_COUNTRIES: readonly string[] = [
-  "Albania", "Austria", "Belarus", "Belgium", "Bosnia and Herzegovina", "Bulgaria",
-  "Croatia", "Cyprus", "Czechia", "Denmark", "Estonia", "Finland", "France", "Germany",
-  "Greece", "Hungary", "Iceland", "Ireland", "Italy", "Latvia", "Liechtenstein",
-  "Lithuania", "Luxembourg", "Malta", "Moldova", "Montenegro", "Netherlands",
-  "North Macedonia", "Norway", "Poland", "Portugal", "Romania", "Serbia", "Slovakia",
-  "Slovenia", "Spain", "Sweden", "Switzerland", "Turkey", "Ukraine", "United Kingdom"
-];
+import { countryLabel } from "../../data/country-label.ts";
+
+export const KNOWN_EUROPEAN_COUNTRIES =
+  "AD AL AM AT AX AZ BA BE BG BY CH CY CZ DE DK EE ES FI FO FR GB GE GG GI GR HR HU IE IM IS IT JE LI LT LU LV MC MD ME MK MT NL NO PL PT RO RS RU SE SI SK SM TR UA VA XK".split(" ").map(countryLabel);
+// Countries classified no_active_national_rail in europe-rail-onboarding.toml.
+const NO_NATIONAL_RAIL = new Set(["Andorra", "Cyprus", "Iceland", "Malta", "San Marino", "Vatican City"]);
+const COUNTRY_ALIASES = new Map([
+  ...["uk", "u.k.", "gb", "great britain", "britain", "england", "wales", "scotland", "northern ireland"]
+    .map((alias): [string, string] => [alias, "United Kingdom"]),
+  ["turkiye", "Turkey"],
+  ["bosnia & herzegovina", "Bosnia and Herzegovina"]
+]);
 
 /** [normalized city name or alias, country label] */
 const CITY_TO_COUNTRY: readonly (readonly [string, string])[] = [
+  ["andorra la vella", "Andorra"], ["yerevan", "Armenia"], ["baku", "Azerbaijan"],
+  ["tbilisi", "Georgia"], ["pristina", "Kosovo"], ["prishtina", "Kosovo"],
+  ["moscow", "Russia"], ["saint petersburg", "Russia"],
+  ["belfast", "United Kingdom"], ["swansea", "United Kingdom"], ["aberdeen", "United Kingdom"],
   ["lisbon", "Portugal"], ["lisboa", "Portugal"], ["porto", "Portugal"], ["faro", "Portugal"], ["coimbra", "Portugal"],
   ["london", "United Kingdom"], ["manchester", "United Kingdom"], ["edinburgh", "United Kingdom"],
   ["birmingham", "United Kingdom"], ["glasgow", "United Kingdom"], ["liverpool", "United Kingdom"],
@@ -102,9 +109,17 @@ export function explainNoResult(
     return { kind: "plain", message: "No station found.", country: null };
   }
 
-  const countryMatch = KNOWN_EUROPEAN_COUNTRIES.find(
-    (country) => normalizeForCoverage(country) === normalized
-  );
+  const countryMatch = COUNTRY_ALIASES.get(normalized) ??
+    KNOWN_EUROPEAN_COUNTRIES.find((country) => normalizeForCoverage(country) === normalized);
+  const cityMatch = CITY_TO_COUNTRY.find(([city]) => city === normalized);
+  const placeCountry = countryMatch ?? cityMatch?.[1];
+  if (placeCountry && NO_NATIONAL_RAIL.has(placeCountry) && !covered.has(normalizeForCoverage(placeCountry))) {
+    return {
+      kind: countryMatch ? "uncovered-country" : "uncovered-place",
+      country: placeCountry,
+      message: `${base} There is no regular national passenger rail network in ${placeCountry}. Check local transport for this part of your trip.`
+    };
+  }
   if (countryMatch && !covered.has(normalizeForCoverage(countryMatch))) {
     return {
       kind: "uncovered-country",
@@ -113,7 +128,6 @@ export function explainNoResult(
     };
   }
 
-  const cityMatch = CITY_TO_COUNTRY.find(([city]) => city === normalized);
   if (cityMatch) {
     const country = cityMatch[1];
     if (covered.has(normalizeForCoverage(country))) {
@@ -143,4 +157,14 @@ export function formatCountryList(countries: readonly string[]): string {
   if (countries.length === 0) return "";
   if (countries.length === 1) return countries[0] ?? "";
   return `${countries.slice(0, -1).join(", ")} and ${countries[countries.length - 1] ?? ""}`;
+}
+
+/** Only following this link shares the requested places with Google Maps. */
+export function transitDirections(destination: string, origin?: string): string {
+  const url = new URL("https://www.google.com/maps/dir/");
+  url.searchParams.set("api", "1");
+  if (origin) url.searchParams.set("origin", origin);
+  url.searchParams.set("destination", destination);
+  url.searchParams.set("travelmode", "transit");
+  return url.href;
 }

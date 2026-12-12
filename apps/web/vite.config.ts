@@ -1,4 +1,4 @@
-import { rmSync } from "node:fs";
+import { cpSync } from "node:fs";
 import { resolve } from "node:path";
 import { defineConfig, type Plugin } from "vite";
 
@@ -10,27 +10,35 @@ import { defineConfig, type Plugin } from "vite";
 const DEV_PORT = 2403;
 const PREVIEW_PORT = 2413;
 
-// Datasets live in public/data/ for dev servers and tests, which makes Vite
-// copy them into dist/. A deployable build must not carry any dataset: the
-// production data root is R2 (see docs/data-storage.md). Local pipeline output
-// (public/data/production) never ships; the small test fixture ships only in
-// the hermetic e2e build (`vite build --mode e2e`).
-function pruneBundledDatasets(mode: string): Plugin {
+// Avoid copying the entire local production dataset only to delete it
+// after every build. The fixture belongs only in hermetic browser tests.
+function copyWebAssets(mode: string): Plugin {
   return {
-    name: "aetrain:prune-bundled-datasets",
+    name: "aetrain:copy-web-assets",
     apply: "build",
-    closeBundle() {
-      const dist = resolve(import.meta.dirname, "dist/data");
-      rmSync(resolve(dist, "production"), { recursive: true, force: true });
-      if (mode !== "e2e") {
-        rmSync(resolve(dist, "fixture"), { recursive: true, force: true });
+    writeBundle({ dir }) {
+      if (!dir) return;
+      const root = resolve(import.meta.dirname, "public");
+      const data = resolve(root, "data");
+      cpSync(root, dir, {
+        recursive: true,
+        filter: file => file !== data
+      });
+      if (mode === "e2e") {
+        cpSync(resolve(data, "fixture"), resolve(dir, "data/fixture"), { recursive: true });
       }
     }
   };
 }
 
-export default defineConfig(({ mode }) => ({
-  plugins: [pruneBundledDatasets(mode)],
+export default defineConfig(({ mode, command }) => ({
+  // Only serve the exported preview. The neighbouring raw feed cache and
+  // source state must never enter a browser build.
+  ...(command === "serve" && mode === "europe" ? {
+    publicDir: resolve(import.meta.dirname, "../../data/build/europe-preview/public")
+  } : {}),
+  build: { copyPublicDir: false },
+  plugins: [copyWebAssets(mode)],
   server: {
     port: DEV_PORT
   },

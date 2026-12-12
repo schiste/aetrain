@@ -63,3 +63,6 @@ apps/web/public/data/production/
 # Local data-refresh outputs (versioned layout + gate reports); published to R2, never committed
 /dist-data/
 /refresh-reports/
+
+# Local browser review captures
+/apps/web/output/playwright/

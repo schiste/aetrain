@@ -201,6 +201,11 @@ pub(super) fn infer_country_code_from_station_mappings(
     city: &aetrain_domain::City,
     station_mappings: &StationMappingReport,
 ) -> Option<String> {
+    // UIC prefixes identify the operating network in these microstates.
+    // They must not undo the geographic assignment during residual cleanup.
+    if matches!(city.country_code.as_str(), "MC" | "LI") {
+        return None;
+    }
     let direct = infer_country_code_from_station_ids(&city.station_ids);
     if direct.is_some() {
         return direct;
@@ -318,6 +323,16 @@ pub(super) fn normalize_alias(value: &str) -> String {
 
 pub(super) fn city_identity_key(value: &str) -> String {
     let normalized = normalize_name(value);
+    // Eurostar names terminals where the domestic feeds name their cities.
+    // These are exact terminal names. Never strip directional suffixes from
+    // arbitrary towns. Aggregate merges still require geographic proximity.
+    match normalized.as_str() {
+        "st pancras international" | "london st pancras international" => return "london".into(),
+        "paris nord" | "paris gare du nord" => return "paris".into(),
+        "bruxelles midi" | "brussel zuid" => return "bruxelles".into(),
+        "lille europe" => return "lille".into(),
+        _ => {}
+    }
     let mut tokens = normalized
         .split_whitespace()
         .map(str::to_string)
@@ -499,6 +514,20 @@ mod tests {
     use super::*;
     use crate::{StationMappingRecord, StationMappingStrategy};
     use aetrain_domain::{City, CityId, StationId};
+
+    #[test]
+    fn eurostar_terminals_match_domestic_city_keys() {
+        for (station, city) in [
+            ("St-Pancras-International", "London"),
+            ("London St Pancras International", "London"),
+            ("Paris Nord", "Paris"),
+            ("Bruxelles Midi", "Bruxelles"),
+            ("Lille Europe", "Lille"),
+        ] {
+            assert_eq!(city_identity_key(station), city_identity_key(city));
+        }
+        assert_ne!(city_identity_key("St Pancras"), city_identity_key("London"));
+    }
 
     #[test]
     fn infer_country_code_from_station_mappings_prefers_non_bus_station_evidence() {

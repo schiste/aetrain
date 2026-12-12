@@ -445,8 +445,9 @@ export function bindPlannerUrlState({
         filterInterest: parsed.filterInterest,
         filterPop: parsed.filterPop,
         popFilterManual: parsed.popFilterManual,
-        legMin: parsed.legMin,
-        legMax: parsed.legMax,
+        // A trip-only link has no duration filter. Preserve explicit
+        // limits (including 24 hours) only when supplied in the hash.
+        ...(currentHash.includes(";ll=") ? { legMin: parsed.legMin, legMax: parsed.legMax } : {}),
         searchQuery: parsed.searchQuery,
         mapView: parsed.mapView
       };

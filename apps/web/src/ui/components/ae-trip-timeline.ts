@@ -3,6 +3,7 @@
 // store and the URL (`d=`); this component only reads state and calls
 // store.setDaysInCity.
 
+import type { PlannerState } from "../../state/planner-store.ts";
 import { defineComponent } from "../runtime/component.ts";
 import { html } from "../runtime/html.ts";
 import { tryUseAppContext } from "../runtime/context.ts";
@@ -16,6 +17,8 @@ defineComponent("ae-trip-timeline", (host) => {
   // A commit re-renders the whole component, which would drop focus from the
   // input the user just tabbed into. Remember which stop should keep focus.
   let refocusCityIndex: number | null = null;
+  let lastSegments: PlannerState["segments"] | undefined;
+  let lastDays: number[] = [];
 
   host.addEventListener("change", (event) => {
     const target = event.target;
@@ -45,16 +48,19 @@ defineComponent("ae-trip-timeline", (host) => {
       const ctx = tryUseAppContext();
       if (!ctx) return html``;
       const state = ctx.state();
-      if (state.trip.length < 2) {
+      if (state.trip.length < 2 || state.segments.length < state.trip.length - 1) {
         return html``;
       }
 
+      const days = state.trip.map((id) => state.daysInCity?.[id] ?? 0);
+      if (lastSegments === state.segments && days.every((d, index) => d === lastDays[index])) return null;
+      lastSegments = state.segments;
+      lastDays = days;
       const legs = ctx.segmentsOf(state).map((segment) =>
         segment
           ? { minutes: segment.time, night: segment.hops?.some((hop) => hop.night) === true }
           : null
       );
-      const days = state.trip.map((id) => state.daysInCity?.[id] ?? 0);
       const summary = summarizeTimeline(legs, days);
 
       const stats: [string, string][] = [
@@ -83,7 +89,7 @@ defineComponent("ae-trip-timeline", (host) => {
           ${summary.unroutedLegs > 0
             ? html`<p class="tl-warn" role="status">${`${summary.unroutedLegs} ${
                 summary.unroutedLegs === 1 ? "leg has" : "legs have"
-              } no rail route; its time is not counted.`}</p>`
+              } no rail route. Travel time excludes missing legs.`}</p>`
             : null}
           <ol class="tl-days" aria-label="Days in each city">
             ${state.trip.map((id, index) => {

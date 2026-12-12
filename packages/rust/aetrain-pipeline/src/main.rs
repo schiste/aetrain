@@ -53,6 +53,9 @@ struct Args {
     target_ids: Vec<String>,
     sync_web_debug: Option<PathBuf>,
     previous_runtime: Option<PathBuf>,
+    reuse_rail_network: Option<PathBuf>,
+    preview_only: bool,
+    preview_tracks: Option<PathBuf>,
     /// Write the versioned `datasets/<version>/` layout (tiles, LODs, boot
     /// artifact, manifest, current.json) into this directory after a build.
     dataset_out: Option<PathBuf>,
@@ -86,6 +89,9 @@ impl Args {
             target_ids: Vec::new(),
             sync_web_debug: None,
             previous_runtime: None,
+            reuse_rail_network: None,
+            preview_only: false,
+            preview_tracks: None,
             dataset_out: None,
             layout_input: None,
             tile_target_bytes: None,
@@ -112,6 +118,15 @@ impl Args {
                             .parse()
                             .context("--tile-target-bytes must be an integer")?,
                     )
+                }
+                "--preview-only" => parsed.preview_only = true,
+                "--reuse-rail-network" => {
+                    parsed.reuse_rail_network =
+                        Some(PathBuf::from(Self::value(&args, &mut index, flag)?))
+                }
+                "--preview-tracks" => {
+                    parsed.preview_tracks =
+                        Some(PathBuf::from(Self::value(&args, &mut index, flag)?))
                 }
                 "--boot-only" => parsed.boot_only = true,
                 "--input" => {
@@ -170,6 +185,7 @@ fn run(args: Args) -> Result<()> {
         if let Some(bytes) = args.tile_target_bytes {
             options.tile_target_bytes = bytes;
         }
+        options.preview_tracks = args.preview_tracks.clone();
         options.boot_only = args.boot_only;
         let summary = build_dataset_layout_with(input, output, &options)?;
         println!("{}", serde_json::to_string_pretty(&summary)?);
@@ -241,6 +257,7 @@ fn run(args: Args) -> Result<()> {
 /// Options for fetching; `--locked` makes the fetch verify pins and the lock file.
 fn fetch_options(args: &Args, env: &PipelineEnv) -> FetchOptions {
     FetchOptions {
+        lock_path: Some(lock_path(args)),
         force: args.force,
         locked: args.locked,
         env: env.clone(),
@@ -285,6 +302,8 @@ fn build_targets(
 
     let build_options = PipelineBuildOptions {
         previous_runtime_dir: args.previous_runtime.clone(),
+        reuse_rail_network: args.reuse_rail_network.clone(),
+        preview_only: args.preview_only,
     };
     let mut artifacts = Vec::new();
     for target in targets {
@@ -472,6 +491,9 @@ fn help_text() -> String {
         "  --sync-web-debug DIR    Copy runtime/web-debug artifacts into DIR after build",
         "  --previous-runtime DIR  Previous production runtime dir (its cities.json); aggregate",
         "                          targets publish city-id-redirects.json against it",
+        "  --preview-only          Export only local map input for a -preview target, without release reports",
+        "  --reuse-rail-network DIR Reuse rail graphs matching the input source digests",
+        "  --preview-tracks FILE   Local track layers for layout matching",
         "  --dataset-out DIR       Also write the versioned datasets/<version>/ layout into DIR",
         "  layout --input FLAT --dataset-out DIR [--tile-target-bytes N] [--boot-only]",
         "                          Convert a flat web-debug dir to the versioned layout",
@@ -597,6 +619,11 @@ mod tests {
     fn lock_path_follows_manifest_directory() {
         let args = parse_args(&["build", "--manifest", "x/y/m.toml"]);
         assert_eq!(lock_path(&args), PathBuf::from("x/y/sources.lock.toml"));
+        for command in ["fetch", "run"] {
+            let args = parse_args(&[command, "--manifest", "x/y/m.toml"]);
+            let options = fetch_options(&args, &PipelineEnv::default());
+            assert_eq!(options.lock_path, Some(lock_path(&args)));
+        }
         let args = parse_args(&["build", "--manifest", "m.toml"]);
         assert_eq!(lock_path(&args), PathBuf::from(DEFAULT_LOCK_FILE));
     }

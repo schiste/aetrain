@@ -300,6 +300,22 @@ async function attachPlannerClient(
     engine_kind: metadata?.engineKind || "unknown"
   });
 
+  // Keep the edge objects already shared with the renderer. A tile changes
+  // a small fraction of them, so index once and return only that subset.
+  const byKey = new Map(metadata.edges.map(edge => [edge.key, edge]));
+  function mergeEdges(incoming: PlannerEdge[] = [], released = false): PlannerEdge[] {
+    const changed: PlannerEdge[] = [];
+    for (const fresh of incoming) {
+      const edge = byKey.get(fresh.key);
+      if (!edge || !fresh.geometry) continue;
+      edge.geometry = fresh.geometry;
+      edge.isStubGeometry = fresh.isStubGeometry ?? released;
+      edge.geometryLod = fresh.geometryLod;
+      changed.push(edge);
+    }
+    return changed;
+  }
+
   return {
     metadata,
     close(): void {
@@ -312,23 +328,12 @@ async function attachPlannerClient(
     searchCities({ query, limit }: { query: string; limit: number }): Promise<PlannerCity[]> {
       return request<PlannerCity[]>(PLANNER_WORKER_MESSAGE_TYPES.SEARCH_CITIES, { query, limit });
     },
-    async releaseGeometry(pairs: Array<[string, string]>): Promise<void> {
+    async releaseGeometry(pairs: Array<[string, string]>): Promise<PlannerEdge[]> {
       const result = await request<{ edges?: PlannerEdge[] }>(
         PLANNER_WORKER_MESSAGE_TYPES.RELEASE_GEOMETRY,
         { pairs }
       );
-      if (result?.edges) {
-        const byKey = new Map<string, PlannerEdge>(
-          result.edges.map((edge) => [edge.key, edge])
-        );
-        for (const edge of metadata.edges) {
-          const fresh = byKey.get(edge.key);
-          if (fresh && fresh.geometry) {
-            edge.geometry = fresh.geometry;
-            edge.isStubGeometry = fresh.isStubGeometry ?? true;
-          }
-        }
-      }
+      return mergeEdges(result?.edges, true);
     },
     async setTransferPenalty({ minutes }: { minutes: number }): Promise<void> {
       await request<{ minutes: number }>(
@@ -336,30 +341,12 @@ async function attachPlannerClient(
         { minutes }
       );
     },
-    async augmentGeometry(rawEdgeGeometries: RawEdgeGeometries): Promise<void> {
+    async augmentGeometry(rawEdgeGeometries: RawEdgeGeometries): Promise<PlannerEdge[]> {
       const result = await request<{ edges?: PlannerEdge[] }>(
         PLANNER_WORKER_MESSAGE_TYPES.AUGMENT_GEOMETRY,
         { rawEdgeGeometries }
       );
-      // Mutate the metadata edges array we returned from initialize so
-      // map / sidebar consumers that retained the original reference see
-      // the new geometry on their next render pass.
-      if (result?.edges) {
-        const incoming = result.edges;
-        const byKey = new Map<string, PlannerEdge>(
-          incoming.map((edge) => [edge.key, edge])
-        );
-        for (const edge of metadata.edges) {
-          const fresh = byKey.get(edge.key);
-          if (fresh && fresh.geometry) {
-            edge.geometry = fresh.geometry;
-            // The worker flipped isStubGeometry to false on its side; mirror
-            // that on the main-thread edge so the map surface culls correctly.
-            edge.isStubGeometry = fresh.isStubGeometry ?? false;
-            edge.geometryLod = fresh.geometryLod;
-          }
-        }
-      }
+      return mergeEdges(result?.edges);
     }
   };
 }
@@ -405,14 +392,14 @@ function createInlinePlannerClient(
     async setTransferPenalty({ minutes }: { minutes: number }): Promise<void> {
       model.setTransferPenalty(minutes);
     },
-    async augmentGeometry(rawEdgeGeometries: RawEdgeGeometries): Promise<void> {
+    async augmentGeometry(rawEdgeGeometries: RawEdgeGeometries): Promise<PlannerEdge[]> {
       diagnostics.info("inline planner augmenting geometry", {
         geometry_count: rawEdgeGeometries.geometries.length
       });
-      model.augmentGeometry(rawEdgeGeometries);
+      return model.augmentGeometry(rawEdgeGeometries);
     },
-    async releaseGeometry(pairs: Array<[string, string]>): Promise<void> {
-      model.releaseGeometry(pairs);
+    async releaseGeometry(pairs: Array<[string, string]>): Promise<PlannerEdge[]> {
+      return model.releaseGeometry(pairs);
     }
   };
 }

@@ -10,6 +10,8 @@ export default defineConfig({
     toHaveScreenshot: { animations: "disabled", caret: "hide", scale: "css", maxDiffPixels: 200 }
   },
   fullyParallel: true,
+  // Avoid starting a browser per CPU pair alongside local feed builds.
+  workers: process.env.CI ? undefined : 2,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 1 : 0,
   // Baselines are per platform ({name}-{project}-{platform}.png). On CI a
@@ -35,7 +37,7 @@ export default defineConfig({
     }
   ],
   webServer: {
-    command: `npm run preview -- --port ${PREVIEW_PORT} --strictPort --host 127.0.0.1`,
+    command: `npm run ${process.env.E2E_EUROPE === "1" ? "dev:europe" : "preview"} -- --port ${PREVIEW_PORT} --strictPort --host 127.0.0.1`,
     url: `http://127.0.0.1:${PREVIEW_PORT}`,
     reuseExistingServer: !process.env.CI,
     timeout: 60_000,

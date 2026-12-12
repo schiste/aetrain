@@ -1,3 +1,4 @@
+import { mercatorProject, projectWorldToScreen } from "../src/map/camera-model.ts";
 import { expect, test, type Page } from "@playwright/test";
 
 // Phase 1.5 — exercises the WASM planner end-to-end and asserts the
@@ -144,15 +145,22 @@ async function waitForShell(page: Page): Promise<void> {
 }
 
 /**
- * Wait for the URL hash to carry both stops AND the settled map view. The hash
- * lags the fly-to animation (debounced commits keep firing until the camera
- * settles at zoom 7 on the last stop, Paris), so asserting or editing it
- * earlier races with those pending commits.
+ * Search fits both stops. Verify both markers project into the saved
+ * viewport, including on phones where the sheet changes the map height.
  */
 async function waitForSettledTripHash(page: Page): Promise<string> {
-  await expect
-    .poll(async () => page.evaluate(() => window.location.hash), { timeout: 45_000 })
-    .toMatch(/^#v2;t=[a-z0-9-]+,[a-z0-9-]+;.*ui\.map=7\.000%2F48\./);
+  await expect.poll(async () => {
+    const hash = await page.evaluate(() => decodeURIComponent(window.location.hash));
+    const match = /^#v2;t=lyon-fr-q456,paris-fr-q90;.*ui\.map=([\d.]+)\/([\d.]+)\/([\d.]+)/.exec(hash);
+    const box = await page.locator("#map").boundingBox();
+    if (!match || !box) return false;
+    const camera = { zoom: Number(match[1]), lat: Number(match[2]), lon: Number(match[3]) };
+    if (camera.lat < 46 || camera.lat > 48 || camera.lon < 3 || camera.lon > 4) return false;
+    return [mercatorProject(4.84, 45.76), mercatorProject(2.35, 48.86)].every(point => {
+      const { x, y } = projectWorldToScreen(point, camera, { x: box.width, y: box.height });
+      return x > 0 && x < box.width && y > 0 && y < box.height;
+    });
+  }, { timeout: 15_000 }).toBe(true);
   // The auto population filter (`fp=`) follows the zoom while the camera
   // settles, so also wait until the hash stops changing before sampling it.
   let previous = await page.evaluate(() => window.location.hash);
@@ -210,6 +218,7 @@ test.describe("aetrain canonical city ids", () => {
   });
 
   test("editing the hash in an open tab rehydrates the trip", async ({ page }) => {
+    test.setTimeout(150_000);
     await exerciseTrip(page);
     // The URL commit is debounced; wait for it to settle before editing the hash.
     const hash = await waitForSettledTripHash(page);

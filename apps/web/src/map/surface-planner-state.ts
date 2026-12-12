@@ -24,7 +24,7 @@ export function normalizePlannerState(state: PlannerStateInput): MapPlannerState
 
 export function summarizePlannerRenderState(state: MapPlannerState): PlannerStateSignature {
   return {
-    distRef: state.distFromLast,
+    distRef: state.directTimes ?? state.distFromLast,
     // popFilterManual is part of the key so toggling auto↔manual invalidates
     // the render plan even when filterInterest/filterPop are unchanged — in
     // auto mode the effective pop threshold comes from the live frame.zoom

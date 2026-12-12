@@ -33,6 +33,18 @@ function controllablePlanner() {
   return { planner, calls };
 }
 
+test("pending legs stay distinct from resolved missing routes across edits", async () => {
+  const { planner } = controllablePlanner();
+  planner.deriveTripPlan = async () => ({ distFromLast: {}, segments: [null], suggestions: [] });
+  const store = createPlannerStore({ cities, planner });
+  await store.restoreState({ trip: ["lyon", "lyss"] });
+  assert.deepEqual(store.getState().segments, [null]);
+  const edit = store.restoreState({ trip: ["lyss", "lyon"] });
+  assert.deepEqual(store.getState().segments, []);
+  await edit;
+  assert.deepEqual(store.getState().segments, [null]);
+});
+
 test("a late answer for an older query never overwrites the newer one", async () => {
   const { planner, calls } = controllablePlanner();
   const store = createPlannerStore({ cities, planner });
@@ -111,4 +123,27 @@ test("clearing the query resets pending and results immediately", async () => {
   assert.equal(state.searchPending, false);
   assert.deepEqual(state.searchResults, []);
   assert.equal(state.searchSettledQuery, "");
+});
+
+test("duration follows the network maximum until a user chooses a narrower range", async () => {
+  const { planner } = controllablePlanner();
+  let longest = 90;
+  planner.deriveTripPlan = async () => ({
+    distFromLast: { lyon: longest }, segments: [], suggestions: []
+  });
+  const store = createPlannerStore({ cities, planner });
+  await store.toggleCity("lyss");
+  assert.equal(store.getState().legMax, 120);
+  longest = 2000;
+  await store.toggleCity("lyon");
+  assert.equal(store.getState().legMax, 2040);
+  store.setLegRange({ min: 0, max: 1500 });
+  longest = 90;
+  await store.toggleCity("lyon");
+  assert.equal(store.getState().legMax, 120);
+  longest = 2000;
+  await store.toggleCity("lyon");
+  assert.equal(store.getState().legMax, 1500);
+  await store.restoreState({ trip: ["lyss"] });
+  assert.equal(store.getState().legMax, 2040);
 });

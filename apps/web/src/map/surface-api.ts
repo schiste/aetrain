@@ -1,7 +1,7 @@
 import type { PlannerPlace } from "../data/runtime-place-artifacts.ts";
-import type { PlannerEdge } from "../types/planner-engine.ts";
 import { cameraForBounds, mercatorProject, type MapView } from "./camera-model.ts";
-import { animateCameraTo, startSeedPulse, stopFlyAnimation, stopSeedPulse } from "./surface-animation.ts";
+import { readSize } from "./surface-dom.ts";
+import { animateCameraTo, stopFlyAnimation } from "./surface-animation.ts";
 import { clampCamera, getViewState, getViewportBounds } from "./surface-camera.ts";
 import type { SurfaceContext } from "./surface-context.ts";
 import { diagnostics } from "./surface-diagnostics.ts";
@@ -15,6 +15,10 @@ import type { CanvasMapSurface, FitBoundsOptions, MapViewportBounds, PlannerStat
 
 export function createSurfaceApi(ctx: SurfaceContext): CanvasMapSurface {
   return {
+    setInfrastructure(layer) {
+      ctx.infrastructure = layer;
+      scheduleRender(ctx, "infrastructure", createDirtyFlags({ network: true }));
+    },
     flyToCity(cityId: string): void {
       const city = ctx.graph.cityMap[cityId];
       if (!city) {
@@ -44,7 +48,7 @@ export function createSurfaceApi(ctx: SurfaceContext): CanvasMapSurface {
         bottom: inset.bottom ?? 48,
         left: inset.left ?? 48
       };
-      const target = cameraForBounds(bounds, ctx.currentSize, insets, options.maxZoom);
+      const target = cameraForBounds(bounds, readSize(ctx.mapRoot), insets, options.maxZoom);
       const reducedMotion =
         typeof window.matchMedia === "function" &&
         window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -76,47 +80,29 @@ export function createSurfaceApi(ctx: SurfaceContext): CanvasMapSurface {
         return ctx.lastRenderStats;
       }
 
-      // Drive the empty-state seed pulse off the trip length. The pulse
-      // is purely a visual cue, so we start/stop the rAF loop here but
-      // don't mark the cities layer dirty unless the trip flag actually
-      // flipped — re-rendering on every keystroke would defeat the LOD
-      // budget.
-      if (normalizedState.trip.length === 0) {
-        startSeedPulse(ctx);
-      } else {
-        stopSeedPulse(ctx);
-      }
-
       scheduleRender(ctx, "planner-state", dirty);
       return ctx.lastRenderStats;
     },
-    refreshGeometry(): void {
-      // Re-project the geometry of every prepared edge from the upstream
-      // planner edge metadata (which augmentGeometry just mutated). We
-      // index by edge.key — guaranteed stable + unique by the planner
-      // engine — so we tolerate any edge ordering. The camera is
-      // intentionally untouched: the spec calls for an in-place upgrade
-      // with no reset.
-      const edgeByKey = new Map<string, PlannerEdge>();
-      for (const edge of ctx.graph.edges) {
-        edgeByKey.set(edge.key, edge);
-      }
+    refreshGeometry(changed = ctx.graph.edges): void {
+      if (!changed.length) return;
       let updated = 0;
       // Track whether this augment merged any genuinely-curved geometry. A
       // synthesized fallback is a 2-point chord; an interior vertex means the
       // real polyline arrived, which is what un-hides the network layer.
       let sawRealGeometry = false;
-      for (const prepared of ctx.edgeRefs) {
-        const edge = edgeByKey.get(prepared.key);
-        if (!edge || !Array.isArray(edge.geometry) || edge.geometry.length < 2) {
+      for (const edge of changed) {
+        const prepared = ctx.edgesByRoute.get(edge.key);
+        if (!prepared || prepared.projectedSource === edge.geometry) continue;
+        prepared.projectedSource = edge.geometry;
+        if (!edge.geometry || edge.geometry.length < 3 || edge.isStubGeometry) {
+          prepared.isStubGeometry = true;
+          prepared.geometryWorld = null;
           continue;
         }
         prepared.geometryWorld = edge.geometry.map((point) =>
           mercatorProject(point.lon, point.lat)
         );
-        if (prepared.geometryWorld.length > 2) {
-          sawRealGeometry = true;
-        }
+        sawRealGeometry = true;
         prepared.worldBbox = computeEdgeWorldBbox(
           prepared.fromWorld,
           prepared.toWorld,
@@ -127,7 +113,7 @@ export function createSurfaceApi(ctx: SurfaceContext): CanvasMapSurface {
         // so re-read the provenance flag from the upstream planner edge
         // (augmentGeometry flipped it to false where it merged a chunk)
         // and recompute the render-side confidence/suspect flags.
-        prepared.isStubGeometry = edge.isStubGeometry === true;
+        prepared.isStubGeometry = false;
         // A polyline simplified to a coarser LOD (geometryLod > 0) is short by
         // construction, so its vertex count / chord ratio says nothing about
         // data quality; only full-detail geometry is judged on shape.

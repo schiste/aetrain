@@ -7,10 +7,13 @@ import { html } from "../runtime/html.ts";
 import { tryUseAppContext } from "../runtime/context.ts";
 import { populationFact } from "../runtime/city-facts.ts";
 import { formatMinutes } from "../runtime/format.ts";
+import { transitDirections } from "../runtime/coverage.ts";
 import { summarizeVia } from "../runtime/trip-copy.ts";
 import { buildLegViewModel } from "../../data/itinerary.ts";
 import { renderLegCard } from "./leg-card.ts";
-import type { PlannerSuggestion } from "../../types/planner-engine.ts";
+import type { ItineraryIndex } from "../../data/itinerary.ts";
+import type { PlannerCity } from "../../types/planner-dataset.ts";
+import type { PlannerSegment, PlannerSuggestion } from "../../types/planner-engine.ts";
 
 const diagnostics = createDiagnostics("web/ui/trip-list");
 
@@ -30,6 +33,9 @@ defineComponent("ae-trip-list", (host) => {
   // dragover → drop sequence survives any reactive re-render that
   // might fire mid-gesture.
   let dragFromIndex: number | null = null;
+  let starters: PlannerCity[] | undefined;
+  let previousSegments: (PlannerSegment | null)[] | undefined;
+  let previousItinerary: ItineraryIndex | null = null;
 
   // Legs whose full intermediate-stop list the user expanded. Kept across
   // re-renders (the list is rebuilt on every state change) and keyed by the
@@ -182,15 +188,43 @@ defineComponent("ae-trip-list", (host) => {
   render() {
     const ctx = tryUseAppContext();
     if (!ctx) {
-      return html`<div id="tl" role="list" aria-label="Trip stops">${renderEmpty()}</div>`;
+      return null;
     }
 
     const state = ctx.state();
     if (state.trip.length === 0) {
-      return html`<div id="tl" role="list" aria-label="Trip stops">${renderEmpty()}</div>`;
+      previousSegments = undefined;
+      if (host.querySelector("#empty")) return null;
+      // Resolve once against the loaded dataset, never ship hardcoded stop IDs.
+      if (!starters) {
+        const names = ["London", "Paris", "Berlin", "Barcelona", "Roma", "Amsterdam", "Lyon"];
+        const choices = new Map<string, PlannerCity>();
+        for (const city of ctx.cities) {
+          if (names.includes(city.name) && city.pop > (choices.get(city.name)?.pop ?? -1)) {
+            choices.set(city.name, city);
+          }
+        }
+        starters = names.flatMap(name => choices.get(name) ?? []).slice(0, 5);
+      }
+      return html`<div id="tl"><div id="empty">
+        <h2>Where will you start?</h2>
+        <p>Search for a city or select one on the map. Add a second stop to see the route and travel time.</p>
+        ${starters.length ? html`<h3>Starting cities</h3>` : null}
+        ${starters.map(city => html`
+          <button type="button" class="starter" aria-label=${"Start in " + city.name + ", " + city.country}
+            onclick=${() => ctx.search.onSelectResult(city.id)}>
+            <strong>${city.name}</strong><span>${city.country}</span><b aria-hidden="true">+</b>
+          </button>`)}
+      </div></div>`;
     }
 
     const segments = ctx.segmentsOf(state);
+    // Every trip edit replaces the segment array. Searches, zoom filters
+    // and days-in-city edits leave it alone. Preserve focus and drag state.
+    const itinerary = ctx.itinerary();
+    if (segments === previousSegments && itinerary === previousItinerary) return null;
+    previousSegments = segments;
+    previousItinerary = itinerary;
     const suggestions = ctx.suggestionsOf(state);
 
     const onRemove = (index: number) => () => {
@@ -257,13 +291,20 @@ defineComponent("ae-trip-list", (host) => {
                     minutes: segment.time,
                     hops: segment.hops
                   },
-                  ctx.itinerary()
+                  itinerary
                 )
               )
             : null;
         badge = html`<div class="tt">${`🚂 ${formatMinutes(segment.time)} from ${previousStop}`}</div>${legCard}`;
+      } else if (segment === undefined) {
+        badge = html`<div class="tt pending" role="status">Finding a route…</div>`;
       } else if (index > 0) {
-        badge = html`<div class="tt err">⚠ No route found</div>`;
+        const previous = ctx.graph.cityMap[state.trip[index - 1] ?? ""];
+        const link = previous && city
+          ? transitDirections([city.name, city.country].join(", "), [previous.name, previous.country].join(", "))
+          : null;
+        badge = html`<div class="tt err">No route in this dataset</div>
+          ${link ? html`<a class="transit-link" href=${link} target="_blank" rel="noopener noreferrer">Check public transport on Google Maps ↗</a>` : null}`;
       }
 
       // Derived population / near-constant interest are not shown as facts.
@@ -415,26 +456,6 @@ defineComponent("ae-trip-list", (host) => {
   }
   };
 });
-
-function renderEmpty(): DocumentFragment {
-  // role="status" announces this empty state to screen readers without
-  // stealing focus (matches aria-live="polite" on the host). The pulse
-  // hint draws the eye toward the map — see the matching pulse on the
-  // highest-interest visible city in canvas-map-surface.ts.
-  return html`
-    <div id="empty" role="status">
-      <div class="icon" aria-hidden="true">🚂</div>
-      Click any city on the map<br />
-      or search to build your trip.<br /><br />
-      Interesting stops along your<br />
-      route will be suggested automatically.
-      <div class="hint" aria-hidden="true">
-        <span class="dot"></span>
-        Tap a glowing city to start
-      </div>
-    </div>
-  `;
-}
 
 function onSuggestionKeydown(
   trigger: () => void

@@ -1,0 +1,575 @@
+import { html } from "../ui/runtime/html.ts";
+import type { AppContext } from "../ui/runtime/context.ts";
+import { formatMinutes as duration, haversine } from "../engine/planner-core.ts";
+import { guide, network, optimize, score, sightScore, type Nearby, type Sight } from "./route.ts";
+import seed from "./places.json";
+import fallbackUrl from "./guide.json?url";
+import { articleUrl, loadGuide } from "./catalog.ts";
+import { resolveDataset } from "../data/runtime-data.ts";
+import { type Ride, local, iso } from "./timetable.ts";
+import { tabs, link, legPicker, select, type Tab, type Plan, type Saved } from "./controls.ts";
+import { schedule, tickets } from "./travel.ts";
+import "./panel.css";
+
+let fullGuide: Promise<Sight[]> | undefined;
+const indexes = new WeakMap<AppContext["cities"], Map<string, Nearby[]>>();
+async function catalogue() {
+  const dataset = await resolveDataset().catch(() => null);
+  const sources = [fallbackUrl];
+  if (dataset?.pointer?.journey_guide === true)
+    sources.unshift(new URL("journey-guide.json", dataset.basePath).href);
+  return loadGuide(sources, seed);
+}
+
+const key = "aetrain.journey.v1";
+let memory: Saved = { saved: [], rides: {}, quotes: {}, pass: "", currency: "EUR" };
+function read() {
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw) memory = JSON.parse(raw);
+  } catch {
+    /* Still usable for this visit. */
+  }
+  return memory;
+}
+export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: string) {
+  const data = read(),
+    saved = new Set(data.saved);
+  const city = (id: string) => ctx.graph.cityMap[id]!;
+  const name = (id: string) => city(id).name;
+  const trip = [...ctx.store.getState().trip];
+  let sights: Sight[] = seed;
+  let nearby = guide(ctx.cities, sights);
+  let loaded = false;
+  let requested = false,
+    disposed = false;
+  const expandedLists = new Set<string>();
+  function enrich() {
+    if (requested || !trip.length || (tab !== "Places" && tab !== "Explore")) return;
+    requested = true;
+    fullGuide ??= catalogue();
+    void fullGuide.then((items) => {
+      if (items === seed) fullGuide = undefined;
+      if (disposed || !dialog.open) return;
+      loaded = true;
+      sights = items;
+      nearby = indexes.get(ctx.cities) ?? guide(ctx.cities, sights);
+      if (items !== seed) indexes.set(ctx.cities, nearby);
+      if (tab === "Places" || tab === "Explore") draw();
+    });
+  }
+  const closeToTrip = (id: string) => trip.some((stop) => haversine(city(stop), city(id)) < 10);
+  let distances: ReturnType<typeof network> | undefined;
+  const travel = (a: string, b: string) => (distances ??= network(ctx.graph))(a, b);
+  let tab: Tab = trip.length > 1 ? "Route" : "Explore",
+    hours = 4,
+    direct = !!ctx.store.getState().directTimes,
+    theme = "All",
+    maxExtra = 60;
+  let undo: string[] | undefined,
+    limit = 10;
+  const p: Plan = {
+    ctx,
+    version,
+    data,
+    trip,
+    name,
+    go,
+    save,
+    at: 0,
+    connections: false,
+    date: iso(Date.now() - new Date().getTimezoneOffset() * 60000),
+    time: "08:00",
+    leg: (i) =>
+      [
+        version,
+        ...trip
+          .slice(0, i + 2)
+          .map((id, j) => (j <= i ? id + ":" + (ctx.store.getState().daysInCity?.[id] ?? 0) : id))
+      ].join("|")
+  };
+  function save() {
+    data.saved = [...saved];
+    try {
+      localStorage.setItem(key, JSON.stringify(data));
+    } catch {
+      dialog.querySelector("output")!.textContent = "Saved for this visit only.";
+    }
+  }
+  dialog.replaceChildren(
+    html`<header>
+        <h2>Plan journey</h2>
+        <button aria-label="Close journey planner" onclick=${() => dialog.close()}>×</button>
+      </header>
+      <nav aria-label="Journey tools">
+        ${tabs.map((t) => html`<button onclick=${() => go(t)}>${t}</button>`)}
+      </nav>
+      <output role="status"></output>
+      <section tabindex="-1"></section>`
+  );
+  const body = dialog.querySelector("section")!;
+  function go(next: Tab, index = p.at) {
+    p.worker?.terminate();
+    tab = next;
+    enrich();
+    limit = 10;
+    p.at = Math.max(0, Math.min(index, trip.length - 2));
+    dialog
+      .querySelectorAll("nav button")
+      .forEach((el, i) => el.setAttribute("aria-pressed", String(tabs[i] === tab)));
+    draw();
+    body.scrollTop = 0;
+    body.focus({ preventScroll: true });
+  }
+  function draw() {
+    const expanded = new Set(
+      Array.from(body.querySelectorAll("details[open] > summary"), (el) => el.textContent)
+    );
+    const focus = document.activeElement;
+    const elements = "button,select,input,summary";
+    const index = Array.from(body.querySelectorAll(elements)).findIndex((el) => el === focus);
+    const scroll = body.scrollTop;
+    const view =
+      tab === "Explore"
+        ? explore()
+        : tab === "Places"
+          ? places()
+          : trip.length < 2
+            ? needTrip()
+            : tab === "Route"
+              ? route()
+              : tab === "Trains"
+                ? schedule(p, body)
+                : tickets(p);
+    body.replaceChildren(view);
+    body.querySelectorAll("details").forEach((el) => {
+      if (expanded.has(el.querySelector("summary")?.textContent ?? "")) el.open = true;
+    });
+    body.scrollTop = scroll;
+    if (index >= 0) body.querySelectorAll<HTMLElement>(elements)[index]?.focus({ preventScroll: true });
+  }
+  function search() {
+    dialog.close();
+    ctx.search.requestInsertAt(trip.length);
+  }
+  async function insert(id: string, at = trip.length) {
+    if (await ctx.store.insertStop(at, id)) {
+      dialog.close();
+      ctx.fitTrip?.();
+    }
+  }
+  function needTrip() {
+    return html`<h3>${trip.length ? "Choose a destination" : "Where will you start?"}</h3>
+      <p>
+        ${trip.length
+          ? "Explore train journeys from " + name(trip[0]!) + ", or search the map for your next stop."
+          : "Pick a city to see how far you can travel by rail."}
+      </p>
+      <div class="jr-row">
+        <button class="primary" onclick=${search}>Search cities</button> ${trip.length
+          ? html`<button onclick=${() => go("Explore")}>Explore nearby</button>`
+          : ["London", "Paris", "Bruxelles", "Amsterdam", "Berlin", "Wien"].map((n) => {
+              const c = ctx.cities.find((c) => c.name === n);
+              return c ? html`<button onclick=${() => insert(c.id)}>${n}</button>` : null;
+            })}
+      </div>`;
+  }
+  function explore() {
+    if (!trip.length) return needTrip();
+    const origin = trip.at(-1)!;
+    const times = ctx.store.getState().distFromLast;
+    const nonStop = new Map<string, number>();
+    for (const e of ctx.graph.edges)
+      if (e.from === origin && e.direct)
+        nonStop.set(e.to, Math.min(nonStop.get(e.to) ?? Infinity, e.minutes));
+    const rows = Object.entries(times)
+      .map(([id, t]) => ({ id, t: direct ? (nonStop.get(id) ?? Infinity) : t }))
+      .filter((x) => x.t > 0 && x.t <= hours * 60 && !trip.includes(x.id))
+      .sort((a, b) => (nearby.get(b.id)?.length ?? 0) - (nearby.get(a.id)?.length ?? 0) || a.t - b.t);
+    const unique = new Set(trip.flatMap((id) => nearby.get(id)?.map((s) => s.qid) ?? []));
+    const curated = rows.filter(({ id }) => {
+      const list = nearby.get(id) ?? [];
+      if (!list.length) return true;
+      if (list.every((s) => unique.has(s.qid))) return false;
+      for (const s of list) unique.add(s.qid);
+      return true;
+    });
+    return html`<h3>From ${name(origin)}</h3>
+      <div class="jr-row">
+        ${[2, 4, 6, 8].map(
+          (n) =>
+            html`<button
+              aria-pressed=${String(n === hours)}
+              onclick=${() => {
+                hours = n;
+                limit = 10;
+                draw();
+              }}
+            >
+              ${n}h
+            </button>`
+        )}
+        <button
+          aria-pressed=${String(direct)}
+          onclick=${() => {
+            direct = !direct;
+            draw();
+          }}
+        >
+          Direct only
+        </button>
+      </div>
+      <p>
+        ${rows.length.toLocaleString()} destinations within ${hours}h · estimated rail time.
+        ${direct
+          ? "Only routes marked direct in the map data."
+          : "Check the timetable for transfers and waiting time."}
+      </p>
+      <div class="jr-row">
+        <button
+          class="primary"
+          onclick=${() => {
+            ctx.store.setDirectTimes(direct ? Object.fromEntries(nonStop) : undefined);
+            ctx.store.setLegRange({ min: 0, max: hours * 60 });
+            dialog.close();
+          }}
+        >
+          Show on map</button
+        ><button onclick=${search}>Search cities</button>
+      </div>
+      ${curated.slice(0, limit).map(
+        ({ id, t }) =>
+          html`<article>
+            <div class="jr-row">
+              <strong>${name(id)}</strong><small>${city(id).country}</small><b>${duration(t)}</b
+              ><button onclick=${() => insert(id)}>+ Add</button>
+            </div>
+            ${(nearby.get(id) ?? [])
+              .slice(0, 2)
+              .map((s) => s.title)
+              .join(" · ")}
+          </article>`
+      )}
+      ${more(curated.length)}`;
+  }
+  function more(count: number) {
+    return count > limit
+      ? html`<button
+          onclick=${() => {
+            limit += 15;
+            draw();
+          }}
+        >
+          Show more
+        </button>`
+      : null;
+  }
+  let pendingOrder: string[] | undefined;
+  async function apply(order: string[], previous?: string[]) {
+    pendingOrder = order;
+    const applied = await ctx.store.applyOrder(order);
+    pendingOrder = undefined;
+    if (applied && dialog.open) {
+      trip.splice(0, trip.length, ...order);
+      undo = previous;
+      ctx.fitTrip?.();
+      go("Route", 0);
+    }
+  }
+  function route() {
+    const best = optimize(trip, travel);
+    const state = ctx.store.getState();
+    const planned = trip.slice(1).map((_, i) => data.rides[p.leg(i)]);
+    const count = planned.filter(Boolean).length;
+    return html`<h3>${trip.length} stops</h3>
+      <p>
+        ${count} of ${planned.length} legs
+        scheduled${count === planned.length
+          ? " · " +
+            duration(Math.round((planned.at(-1)!.at(-1)!.arrive - planned[0]![0]!.depart) / 60000)) +
+            " including stays"
+          : ""}
+      </p>
+      ${count < planned.length
+        ? html`<button
+            class="primary"
+            onclick=${() =>
+              go(
+                "Trains",
+                planned.findIndex((r) => !r)
+              )}
+          >
+            Plan next leg
+          </button>`
+        : null}
+      ${best
+        ? html`<article>
+            <b>Save about ${duration(best.saving)} by rail</b>
+            <p>${best.order.map(name).join(" → ")}</p>
+            <button class="primary" onclick=${() => apply(best.order, [...trip])}>
+              Apply faster order
+            </button>
+          </article>`
+        : null}
+      ${undo ? html`<button onclick=${() => apply(undo!)}>Undo reordering</button>` : null}
+      <p>
+        ${trip.length < 4
+          ? "Add two intermediate stops to compare stop orders."
+          : trip.length > 12
+            ? "Automatic ordering supports up to 12 stops."
+            : best
+              ? "First and last stops stay fixed."
+              : "No shorter order found with these endpoints."}
+        Times exclude waiting. Changing stops can change your train choices.
+      </p>
+      ${trip.slice(1).map((id, i) => {
+        const segment = state.segments[i],
+          rides = data.rides[p.leg(i)];
+        return html`<article>
+          <div class="jr-row">
+            <strong>${name(trip[i]!)} → ${name(id)}</strong
+            ><b
+              >${rides
+                ? duration(Math.round((rides.at(-1)!.arrive - rides[0]!.depart) / 60000))
+                : segment
+                  ? "≈ " + duration(segment.time)
+                  : "No route"}</b
+            >
+          </div>
+          ${rides ? summary(rides) : null}
+          <div class="jr-row">
+            <button onclick=${() => go("Trains", i)}>${rides ? "Change train" : "Find trains"}</button>
+            <button onclick=${() => go("Places", i)}>Find detours</button>
+            <button
+              onclick=${() => {
+                dialog.close();
+                ctx.search.requestInsertAt(i + 1);
+              }}
+            >
+              Insert stop
+            </button>
+          </div>
+        </article>`;
+      })}<button onclick=${search}>+ Add destination</button>`;
+  }
+  function summary(rides: Ride[]) {
+    const a = rides[0]!,
+      b = rides.at(-1)!;
+    return html`<p>
+      ${local(a.depart, a.from[3])} → ${local(b.arrive, b.to[3])} ·
+      ${rides.map((r) => r.operator + " " + r.train).join(" / ")}
+    </p>`;
+  }
+  function ranked(list: Nearby[], id: string) {
+    const ordered = [...list].sort(
+      (a, b) => sightScore(b, theme, saved).total - sightScore(a, theme, saved).total || a.km - b.km
+    );
+    const expanded = expandedLists.has(id);
+    return html`${ordered.slice(0, expanded ? ordered.length : 3).map(sight)}
+    ${ordered.length > 3
+      ? html`<button
+          onclick=${() => {
+            if (expanded) expandedLists.delete(id);
+            else expandedLists.add(id);
+            draw();
+          }}
+        >
+          ${expanded ? "Show fewer" : "Show " + (ordered.length - 3) + " more sights"}
+        </button>`
+      : null}`;
+  }
+  function sight(s: Nearby) {
+    const fit = sightScore(s, theme, saved);
+    return html`<div class="jr-sight">
+      <div class="jr-row">
+        <strong>${s.title}</strong>
+        <button
+          aria-pressed=${String(saved.has(s.qid))}
+          onclick=${() => {
+            if (saved.has(s.qid)) saved.delete(s.qid);
+            else saved.add(s.qid);
+            save();
+            draw();
+          }}
+        >
+          ${saved.has(s.qid) ? "Saved" : "Save"}
+        </button>
+      </div>
+      <small>${s.theme} · ${s.km.toFixed(1)} km from city marker</small>
+      <details>
+        <summary>
+          Sight fit · ${fit.total}/100 ·
+          ${s.sitelinks !== undefined
+            ? s.sitelinks + " Wikimedia links"
+            : s.editions + " Wikipedia editions"}
+        </summary>
+        Wikimedia coverage ${fit.coverage}/30 · Proximity ${fit.distance}/30 · Selected interest
+        ${fit.interest}/20 · Saved ${fit.bookmark}/20
+      </details>
+      <div class="jr-row">
+        ${articleUrl(s) ? link(articleUrl(s)!, "Wikipedia") : null}${link(
+          "https://www.wikidata.org/wiki/" + s.qid,
+          s.qid
+        )}
+        ${s.commons
+          ? link("https://commons.wikimedia.org/wiki/" + encodeURIComponent(s.commons), "Commons")
+          : s.image
+            ? link("https://commons.wikimedia.org/wiki/File:" + encodeURIComponent(s.image), "Commons")
+            : link(
+                "https://commons.wikimedia.org/wiki/Special:MediaSearch?type=image&search=depicts%3A" +
+                  s.qid,
+                "Search Commons"
+              )}
+      </div>
+    </div>`;
+  }
+  function places() {
+    if (!trip.length) return needTrip();
+    const a = trip[p.at]!,
+      b = trip[p.at + 1];
+    const base = b ? travel(a, b) : 0;
+    const seen = new Set<string>();
+    const current = trip.map((id) => {
+      const list = (nearby.get(id) ?? []).filter(
+        (s) => !seen.has(s.qid) && (theme === "All" || s.theme === theme)
+      );
+      list.forEach((s) => seen.add(s.qid));
+      return list.length
+        ? html`<details>
+            <summary>${name(id)} · ${list.length} nearby</summary>
+            ${ranked(list, id)}
+          </details>`
+        : null;
+    });
+    const candidates = [...nearby]
+      .flatMap(([id, list]) => {
+        if (closeToTrip(id)) return [];
+        const relevant = list.filter((s) => !seen.has(s.qid) && (theme === "All" || s.theme === theme));
+        if (!relevant.length) return [];
+        const extra = Math.max(0, travel(a, id) + (b ? travel(b, id) : 0) - base);
+        if (!Number.isFinite(extra) || extra > maxExtra) return [];
+        const points = score(relevant, extra, theme === "All" ? "" : theme, saved);
+        return [{ id, relevant, extra, points }];
+      })
+      .sort((x, y) => y.points.total - x.points.total || x.extra - y.extra);
+    const unique = candidates
+      .filter((c) => {
+        c.relevant = c.relevant.filter((s) => !seen.has(s.qid));
+        c.points = score(c.relevant, c.extra, theme === "All" ? "" : theme, saved);
+        c.relevant.forEach((s) => seen.add(s.qid));
+        return !!c.relevant.length;
+      })
+      .sort((x, y) => y.points.total - x.points.total || x.extra - y.extra);
+    const alternatives =
+      unique.length || theme !== "All"
+        ? []
+        : ctx.cities
+            .flatMap((c) => {
+              if (closeToTrip(c.id)) return [];
+              const extra = travel(a, c.id) + (b ? travel(b, c.id) : 0) - base;
+              return Number.isFinite(extra) && extra <= maxExtra
+                ? [{ city: c, extra: Math.max(0, extra) }]
+                : [];
+            })
+            .sort(
+              (x, y) =>
+                x.extra - y.extra || y.city.pop - x.city.pop || x.city.id.localeCompare(y.city.id)
+            )
+            .slice(0, 5);
+    return html`<h3>Along the way</h3>
+      ${saved.size
+        ? html`<details>
+            <summary>Saved sights · ${saved.size}</summary>
+            ${sights
+              .filter((s) => saved.has(s.qid))
+              .map(
+                (s) =>
+                  html`<p>
+                    ${link(articleUrl(s) ?? "https://www.wikidata.org/wiki/" + s.qid, s.title)}
+                    <button
+                      onclick=${() => {
+                        saved.delete(s.qid);
+                        save();
+                        draw();
+                      }}
+                    >
+                      Remove
+                    </button>
+                  </p>`
+              )}
+          </details>`
+        : null}
+      <div class="jr-row">
+        ${select("Interest", theme, ["All", ...new Set(sights.map((s) => s.theme))], (v) => {
+          theme = v;
+          draw();
+        })}
+        ${select(
+          b ? "Extra rail time" : "Travel time",
+          duration(maxExtra),
+          [30, 60, 120, 240, 480].map(duration),
+          (v) => {
+            maxExtra = [30, 60, 120, 240, 480].find((n) => duration(n) === v)!;
+            draw();
+          }
+        )}
+      </div>
+      ${current.some(Boolean) ? current : html`<p>No matching sights at your stops in this guide.</p>`}
+      <h3>${b ? "Detours" : "Next stops"}</h3>
+      ${legPicker(p)}
+      <p>
+        ${sights === seed
+          ? loaded
+            ? "Extended guide unavailable. Showing built-in sights."
+            : "Loading more sights…"
+          : "Ranked from " + sights.length.toLocaleString() + " places in the guide."}
+        Stops within 10 km of your cities are excluded. Includes estimated rail time only. Allow extra
+        time for the visit and connections.
+      </p>
+      ${unique.length
+        ? unique.slice(0, limit).map(
+            ({ id, relevant, extra, points: r }) =>
+              html`<article>
+                <div class="jr-row">
+                  <strong>${name(id)}</strong><b>${b ? "+" : ""}${duration(extra)}</b
+                  ><button onclick=${() => insert(id, p.at + 1)}>+ Add stop</button>
+                </div>
+                <details>
+                  <summary>Trip fit · ${r.total}/100</summary>
+                  Choice ${r.choice}/25 · Variety ${r.variety}/20 ·
+                  ${theme === "All" ? "Wikimedia coverage" : "Interest"} ${r.match}/20 · Proximity
+                  ${r.proximity}/10 · Rail time ${r.time}/15 · Saved ${r.favourite}/10
+                </details>
+                ${ranked(relevant, id)}
+              </article>`
+          )
+        : alternatives.length
+          ? html`<p>No listed sights within this budget. These rail stops add the least travel time.</p>
+              ${alternatives.map(
+                ({ city, extra }) =>
+                  html`<article class="jr-row">
+                    <strong>${city.name}</strong><b>${b ? "+" : ""}${duration(extra)}</b
+                    ><button onclick=${() => insert(city.id, p.at + 1)}>+ Add stop</button>
+                  </article>`
+              )}`
+          : html`<p>Try a longer time limit or a different interest.</p>`}${more(unique.length)}
+      <p>
+        Coordinates and identifiers from Wikipedia and Wikidata. Check access and opening times before
+        visiting. Distances are approximate. Saved sights influence the next ranking on this device.
+      </p>`;
+  }
+  go(tab);
+  // A shared URL or browser history can replace the trip while this modal is open.
+  const unsubscribe = ctx.store.subscribe((state) => {
+    const expected = pendingOrder ?? trip;
+    if (expected.length !== state.trip.length || expected.some((id, i) => state.trip[i] !== id)) {
+      dialog.close();
+    }
+  });
+  return () => {
+    disposed = true;
+    unsubscribe();
+    p.worker?.terminate();
+    dialog.replaceChildren();
+  };
+}

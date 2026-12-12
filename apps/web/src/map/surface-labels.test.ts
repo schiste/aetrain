@@ -55,6 +55,13 @@ test("buildLabelCandidate styles and numbers trip stops", () => {
   assert.equal(label.y, 93);
 });
 
+test("stop labels near phone map controls fit to the left of the marker", () => {
+  const state = plannerState({ trip: ["a", "b"] });
+  const city = visible({ id: "b", name: "Paris", inTrip: true, x: 308, radius: 11 });
+  const label = buildLabelCandidate(city, state, fmt, 390);
+  assert.ok(label.x > 0 && label.x + label.text.length * 8 < city.x - city.radius);
+});
+
 test("buildLabelCandidate marks intermediate route cities and top cities", () => {
   const state = plannerState();
   assert.equal(

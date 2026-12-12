@@ -1,12 +1,13 @@
 import type { PlannerPlace } from "../data/runtime-place-artifacts.ts";
 import type { PlannerCity, PlannerStation } from "../types/planner-dataset.ts";
-import type { PlannerModelMetadata, PlannerSegment } from "../types/planner-engine.ts";
+import type { PlannerEdge, PlannerModelMetadata, PlannerSegment } from "../types/planner-engine.ts";
 import type { MapPoint, MapSize, MapView, ViewportInsets, WorldPoint } from "./camera-model.ts";
 import type { RawBorderRecord } from "./landmass-model.ts";
 import type { LabelCandidate, LabelThresholdFn, LodProfile, SpatialGrid } from "./render-model.ts";
 
 export interface MapPlannerState {
   distFromLast: Record<string, number>;
+  directTimes?: Record<string, number>;
   filterInterest: number;
   filterPop: number;
   legDynMax: number;
@@ -178,6 +179,8 @@ export interface WorldBoundingBox {
 }
 
 export interface PreparedEdge {
+  /** Immutable planner array last projected, replaced on each tile upgrade. */
+  projectedSource?: PlannerEdge["geometry"];
   from: string;
   to: string;
   fromIndex: number;
@@ -196,14 +199,7 @@ export interface PreparedEdge {
    *  polyline test. Recomputed when geometry is augmented. */
   worldBbox: WorldBoundingBox;
   renderPriority: number;
-  /** True when the edge has no real shape data (null geometry, or a
-   *  geometry stub of ≤ 3 points — usually fromCity/midpoint/toCity).
-   *  The background network draw uses this to render the edge with a
-   *  dotted, thinner, lower-opacity stroke that signals "inferred
-   *  straight-line, not authoritative geometry". Cached once at prep
-   *  time so the hot draw loop avoids the array-length check per
-   *  frame. Recomputed when geometry is augmented (see refresh-
-   *  geometry path in setupDeferredGeometry). */
+  /** Sparse but non-collinear full-detail tracks get a lighter stroke. */
   isLowConfidence: boolean;
   /** True when the planner edge was tagged at the dataset boundary as a
    *  synthesized 2-point endpoint stub (no chunk-backed polyline yet).
@@ -282,7 +278,13 @@ export interface MapViewportBounds {
   north: number;
 }
 
+export interface InfrastructureLayer {
+  path: Path2D;
+  scale: number;
+}
+
 export interface CanvasMapSurface {
+  setInfrastructure(layer: InfrastructureLayer | null): void;
   /** `cityId` is the canonical city id. */
   flyToCity(cityId: string): void;
   getViewState(): MapView;
@@ -300,7 +302,7 @@ export interface CanvasMapSurface {
    * background network and prepared route polylines pick up curves without
    * a full surface rebuild — and crucially without resetting the camera.
    */
-  refreshGeometry(): void;
+  refreshGeometry(changed?: PlannerEdge[]): void;
   /**
    * Append a streamed chunk of service-places (replacement-bus stops) and
    * recompute which of them sit on a loaded rail route. Called once per chunk

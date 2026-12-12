@@ -97,6 +97,12 @@ defineComponent("ae-attribution", (host) => {
             <div class="ae-attr-body">
               <p class="ae-attr-intro">Aetrain combines open data from the providers below. Each remains subject to its own licence; follow the links for the full terms.</p>
               <ul class="ae-attr-list">${DATA_SOURCES.map(sourceItem)}</ul>
+              ${import.meta.env.MODE === "europe" ? html`
+                <h3>Local preview</h3>
+                <p>Additional timetables are under review. Coverage and dates vary by operator.
+                  <a href="/preview-sources.json" target="_blank" rel="noopener noreferrer">Preview providers and licence notes</a>
+                </p>
+              ` : null}
               <h3>Aetrain</h3>
               <p>
                 Aetrain itself is free software licensed under the
