@@ -1,3 +1,4 @@
+import { addRegionalNetwork, regionalFile, type RegionalNetwork } from "./regional.ts";
 // Cold-path dataset assembly shared by the runtime-data worker and the inline
 // fallback in runtime-data.ts. Prefers the compact `boot.json`; falls back to
 // the legacy `cities.json` + `edges.json` pair for datasets exported before the
@@ -30,13 +31,15 @@ export interface BootLoadResult {
 }
 
 export async function loadPlannerDatasetFromArtifacts(deps: BootLoaderDeps): Promise<BootLoadResult> {
-  const [meta, bootResult, stationsResult, redirectsResult] = await Promise.all([
+  const [meta, bootResult, stationsResult, redirectsResult, extra] = await Promise.all([
     deps.fetchJson("meta.json"),
     deps.fetchOptionalJson("boot.json", assertBootArtifact),
     deps.fetchOptionalJson("stations.json", assertRuntimeStationArtifact),
     // Optional; published by aggregate builds, listed in the dataset manifest
     // when present and fetched through the same versioned/R2 base path.
-    deps.fetchOptionalJson("city-id-redirects.json", assertCityIdRedirectsArtifact)
+    deps.fetchOptionalJson("city-id-redirects.json", assertCityIdRedirectsArtifact),
+    import.meta.env?.MODE === "production"
+      ? regionalFile<RegionalNetwork>("network").catch(() => null) : null
   ]);
   assertRuntimeArtifactMeta(meta, "meta.json");
 
@@ -58,6 +61,8 @@ export async function loadPlannerDatasetFromArtifacts(deps: BootLoaderDeps): Pro
     rawEdges = edges;
     source = "legacy";
   }
+
+  if (extra) addRegionalNetwork(rawCities, rawEdges, extra);
 
   // Geometry is intentionally omitted on the cold path: the adapter
   // synthesises straight-line stubs and real polylines stream in per tile.

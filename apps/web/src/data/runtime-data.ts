@@ -1,3 +1,4 @@
+import { regionalTiles } from "./regional.ts";
 import {
   createDiagnostics,
   ingestRelayedEvent,
@@ -950,6 +951,10 @@ export async function loadGeometryTileManifest(): Promise<TileManifest> {
       tile_count: tileManifest.chunks.length,
       lod_count: tileManifest.lods.length
     });
+    if (import.meta.env?.MODE === "production") {
+      const extra = await regionalTiles().catch(() => []);
+      return { ...tileManifest, chunks: [...tileManifest.chunks, ...extra] };
+    }
     return tileManifest;
   });
 }

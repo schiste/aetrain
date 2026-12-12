@@ -1,6 +1,6 @@
 import type { PlannerSegment } from "../types/planner-engine.ts";
 import { makeRouteKey } from "../data/route-keys.ts";
-import { scaleForZoom } from "./camera-model.ts";
+import { scaleForZoom, type WorldPoint } from "./camera-model.ts";
 import {
   INTERACTION_NETWORK_EDGE_BUDGET,
   LANDMASS_FILL_COLOR,
@@ -11,10 +11,23 @@ import {
 } from "./surface-constants.ts";
 import type { SurfaceContext } from "./surface-context.ts";
 import { clearCanvas, drawSegmentDurationBadge, tracePoints, traceWorldRing } from "./surface-draw-utils.ts";
-import { arcLengthMidpoint, decimateWorldByGap, polylineIntersectsViewport, worldBboxIntersectsViewport } from "./surface-geometry.ts";
+import { computeEdgeWorldBbox, arcLengthMidpoint, decimateWorldByGap, polylineIntersectsViewport, worldBboxIntersectsViewport } from "./surface-geometry.ts";
 import { isInteractingWithCamera } from "./surface-interaction.ts";
 import { recordFrameMetric } from "./surface-scheduler.ts";
 import type { MapFrame, RouteSegmentRender } from "./surface-types.ts";
+
+const polygonBounds = new WeakMap<WorldPoint[], ReturnType<typeof computeEdgeWorldBbox>>();
+
+function visibleLand(polygon: WorldPoint[][], frame: MapFrame): boolean {
+  const ring = polygon[0];
+  if (!ring?.length) return false;
+  let bounds = polygonBounds.get(ring);
+  if (!bounds) {
+    bounds = computeEdgeWorldBbox(ring[0]!, ring[ring.length - 1]!, ring);
+    polygonBounds.set(ring, bounds);
+  }
+  return worldBboxIntersectsViewport(bounds, frame.viewportWorldBbox);
+}
 
 export function drawLandmass(ctx: SurfaceContext, frame: MapFrame): void {
   clearCanvas(ctx.backgroundContext, ctx.backgroundCanvas);
@@ -24,6 +37,7 @@ export function drawLandmass(ctx: SurfaceContext, frame: MapFrame): void {
   ctx.backgroundContext.fillStyle = LANDMASS_FILL_COLOR;
 
   for (const polygon of ctx.landmassPolygons) {
+    if (!visibleLand(polygon, frame)) continue;
     ctx.backgroundContext.beginPath();
     for (const ring of polygon) {
       traceWorldRing(ctx.backgroundContext, ring, frame);
@@ -78,6 +92,7 @@ function drawUncoveredLandmass(ctx: SurfaceContext, frame: MapFrame): void {
   const context = ctx.backgroundContext;
   const pattern = hatchPatternFor(context);
   for (const polygon of ctx.uncoveredLandmassPolygons) {
+    if (!visibleLand(polygon, frame)) continue;
     context.beginPath();
     for (const ring of polygon) {
       traceWorldRing(context, ring, frame);
@@ -104,6 +119,24 @@ export function drawBackgroundNetwork(ctx: SurfaceContext, frame: MapFrame): voi
     context.strokeStyle = "#56bfc8";
     context.lineWidth = 1.2 / ratio;
     context.stroke(ctx.infrastructure.path);
+    context.restore();
+    context.save();
+    context.font = "600 12px sans-serif";
+    context.strokeStyle = OCEAN_FILL_COLOR;
+    context.lineWidth = 3;
+    context.fillStyle = "#83e3e7";
+    for (const station of ctx.infrastructure.stations ?? []) {
+      const {x,y} = frame.projectWorld(station.world);
+      context.beginPath();
+      context.arc(x,y,station.selected ? 6 : 3,0,Math.PI*2);
+      context.stroke();
+      context.fill();
+      if (station.selected || frame.zoom >= 13) {
+        const left = Math.max(4, Math.min(x+9,frame.size.x-context.measureText(station.name).width-8));
+        context.strokeText(station.name, left, y-10);
+        context.fillText(station.name, left, y-10);
+      }
+    }
     context.restore();
   }
 

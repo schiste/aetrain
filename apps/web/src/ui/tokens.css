@@ -528,7 +528,7 @@ ae-map-loader .map-loader-spinner {
 /* Sidebar collapses to a bottom sheet and the map goes full-width, so the
    loader spans the whole viewport. */
 @media (max-width: 800px) {
-  ae-map-loader { left: 0; }
+  ae-map-loader { left: 0; top: calc(64px + env(safe-area-inset-top, 0px)); }
 }
 @media (prefers-reduced-motion: reduce) {
   ae-map-loader .map-loader { animation: none; }
@@ -922,3 +922,27 @@ ae-attribution { display: contents; }
   #app[data-sheet-state="peek"] .actions { display: none; }
   #app[data-sheet-state="peek"] { --ae-sheet-h: calc(7.5rem + env(safe-area-inset-bottom, 0px)); }
 }
+
+@media (max-width: 800px) {
+  .journey-open, .jr-direct, .ae-help-open, #citycount, .track-map-link, .transit-link {
+    min-height: 44px;
+    touch-action: manipulation;
+  }
+  .ae-help-open { width: 44px; }
+  .transit-link { display: flex; align-items: center; }
+  .side-main { overscroll-behavior-y: contain; }
+  #map { -webkit-touch-callout: none; }
+  #app[data-sheet-state="expanded"] #map-legend { display: none; }
+}
+#map-legend:has(.rail-toggle) { padding: 0; pointer-events: auto; }
+.rail-toggle {
+  background: transparent;
+  border: none;
+  padding: 6px 10px;
+  min-height: 36px;
+  color: #77d7dc;
+  font: inherit;
+  cursor: pointer;
+}
+.rail-toggle[aria-pressed="false"] { color: var(--ae-fg); }
+@media (pointer: coarse) { .rail-toggle { min-height: 44px; } }

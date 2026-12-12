@@ -56,10 +56,21 @@ export function schedule(p: Plan, body: HTMLElement) {
       type: "module"
     });
     p.worker = worker;
+    function unavailable(message: string) {
+      results.textContent = message;
+      const seen = new Set<string>();
+      for (const id of [from, to]) {
+        const country = id.startsWith("fr-cfc-") ? "Corsica" : p.ctx.graph.cityMap[id]?.country;
+        const url = country && p.ctx.operatorTimetable?.(country);
+        if (!url || seen.has(url)) continue;
+        seen.add(url);
+        const operator = link(url, "Check " + country + " timetable");
+        if (operator) results.append(document.createElement("br"), operator);
+      }
+    }
     function fail() {
       worker.terminate();
-      results.textContent =
-        "Timetable unavailable for this dataset. Try again or check operator links under Tickets.";
+      unavailable("Timetable unavailable for this dataset. Try again or check operator links under Tickets.");
     }
     worker.onerror = fail;
     worker.onmessage = (
@@ -77,7 +88,7 @@ export function schedule(p: Plan, body: HTMLElement) {
         return;
       }
       if (!covered) {
-        results.textContent = "Timetable coverage is missing for at least one stop.";
+        unavailable("Timetable coverage is missing for at least one stop.");
         return;
       }
       const possible = options.filter(
@@ -87,8 +98,7 @@ export function schedule(p: Plan, body: HTMLElement) {
             local(o[0]!.depart, o[0]!.from[3]).slice(0, 10) >= after)
       );
       if (!possible.length) {
-        results.textContent =
-          "No matching departure in the available schedules. Try an earlier time, a different day or a journey with a change.";
+        unavailable("No matching departure in the available schedules. Try an earlier time, a different day or a journey with a change.");
         return;
       }
       let order = "Arrival",

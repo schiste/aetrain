@@ -18,6 +18,13 @@ import type {
 import type { PlannerCity } from "../../types/planner-dataset.ts";
 import type { ItineraryIndex } from "../../data/itinerary.ts";
 
+export interface MappedStation {
+  name: string;
+  country: string;
+  lon: number;
+  lat: number;
+}
+
 export interface VisibilityStats {
   shown: number;
   total: number;
@@ -42,6 +49,10 @@ export interface AppContext {
   // Human-readable description of the loaded dataset (label + version etc.)
   // The legacy POC ↔ Production toggle is gone; this is now read-only.
   datasetMeta: Signal<string>;
+  mappedStations?: (query: string, country?: string) => MappedStation[];
+  locateStation?: (station: MappedStation) => void;
+  hasInfrastructure?: (country: string) => boolean;
+  operatorTimetable?: (country: string) => string | undefined;
   showInfrastructure?: (country: string) => void;
   search: {
     isOpen: Signal<boolean>;

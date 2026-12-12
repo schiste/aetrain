@@ -21,6 +21,7 @@ const COUNTRY_ALIASES = new Map([
 
 /** [normalized city name or alias, country label] */
 const CITY_TO_COUNTRY: readonly (readonly [string, string])[] = [
+  ["corsica", "Corsica"], ["corse", "Corsica"], ["ajaccio", "Corsica"], ["bastia", "Corsica"], ["calvi", "Corsica"],
   ["andorra la vella", "Andorra"], ["yerevan", "Armenia"], ["baku", "Azerbaijan"],
   ["tbilisi", "Georgia"], ["pristina", "Kosovo"], ["prishtina", "Kosovo"],
   ["moscow", "Russia"], ["saint petersburg", "Russia"],
@@ -119,6 +120,9 @@ export function explainNoResult(
       country: placeCountry,
       message: `${base} There is no regular national passenger rail network in ${placeCountry}. Check local transport for this part of your trip.`
     };
+  }
+  if (countryMatch && covered.has(normalizeForCoverage(countryMatch))) {
+    return { kind: "plain", message: "Search for a town or station in " + countryMatch + ".", country: countryMatch };
   }
   if (countryMatch && !covered.has(normalizeForCoverage(countryMatch))) {
     return {
