@@ -43,12 +43,14 @@ test("mobile rail map and dated regional timetable", async ({ page }, testInfo) 
   await page.keyboard.press("Escape");
   await page.locator("#sinput").fill("Edinburgh");
   await expect(page.locator('#sr [data-city-id="edinburgh-gb-5327dd7b"]')).toBeVisible({ timeout: 30000 });
-  // Edinburgh is now a planner result. Independently centre the map on Waverley.
+  await page.locator('#sr [data-city-id="edinburgh-gb-5327dd7b"]').click();
+  await expect(page).toHaveURL(/edinburgh-gb-5327dd7b/, { timeout: 15000 });
+  // Bo'ness is a heritage station outside the regular national timetable.
   await page.goto("about:blank");
   const stations = page.waitForResponse((response) => response.url().endsWith("/rail-atlas/stations.json"), {
     timeout: 150000
   });
-  await page.goto("/#v2;ui.map=12.000%2F55.9519%2F-3.19042");
+  await page.goto("/#v2;ui.map=14.000%2F56.01796%2F-3.60050");
   expect((await stations).ok()).toBe(true);
   const card = page.getByRole("region", { name: "Mapped station" });
   const map = await page.locator("#map").boundingBox();
@@ -57,7 +59,7 @@ test("mobile rail map and dated regional timetable", async ({ page }, testInfo) 
     await page.touchscreen.tap(map.x + map.width / 2, map.y + map.height / 2);
     await expect(card).toBeVisible({ timeout: 1000 });
   }).toPass({ timeout: 30000 });
-  await expect(card).toContainText("Edinburgh Waverley");
+  await expect(card).toContainText("Bo'ness");
   await expect(card.getByRole("link")).toHaveAttribute("href", /nationalrail/);
   await expect(page).not.toHaveURL(/;t=[^;]+/);
   await card.getByRole("button", { name: "Close station" }).click();

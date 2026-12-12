@@ -13,7 +13,7 @@ const read = <T>(file: string): T =>
 test("additional rail edges keep city indices stable and have real railway curves", () => {
   const extra = read<RegionalNetwork>("network.json");
   const london = extra.cities.find((c) => c.city_id === "london-st-pancras-int-gb-8641c358")!;
-  const base = { ...london, display_name: "London St Pancras Int", aliases: [] };
+  const base: RawCity = { ...london, display_name: "London St Pancras Int", aliases: [] };
   const cities: RawCity[] = [base];
   const edges: RawEdge[] = [];
   addRegionalNetwork(cities, edges, extra);
