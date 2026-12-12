@@ -10,7 +10,7 @@ import { diagnostics } from "./surface-diagnostics.ts";
 import { createCanvas, createTooltipElement, createZoomControls, readSize } from "./surface-dom.ts";
 import { cityRenderPriority, computeEdgeWorldBbox, edgeRenderPriority, isStraightLineSuspect } from "./surface-geometry.ts";
 import { createDirtyFlags, createEmptyPlannerState, summarizePlannerRenderState } from "./surface-planner-state.ts";
-import type { CreateCanvasMapSurfaceOptions, DirtyFlags, MapFrame, MapPlannerState, PlannerStateSignature, PointerState, PreparedCity, PreparedEdge, PreparedStation, RenderPlanCache, RenderStats, RouteSegmentRender, ViewChangeListener, VisibleCity, ZoomControls } from "./surface-types.ts";
+import type { InfrastructureLayer, CreateCanvasMapSurfaceOptions, DirtyFlags, MapFrame, MapPlannerState, PlannerStateSignature, PointerState, PreparedCity, PreparedEdge, PreparedStation, RenderPlanCache, RenderStats, RouteSegmentRender, ViewChangeListener, VisibleCity, ZoomControls } from "./surface-types.ts";
 
 /**
  * The explicit shared state of one map surface. Every extracted module takes
@@ -57,6 +57,8 @@ export interface SurfaceContext {
   readonly landmassPolygons: WorldPoint[][][];
   /** Landmass of countries the dataset does not cover (hatched + dimmed). */
   readonly uncoveredLandmassPolygons: WorldPoint[][][];
+  readonly edgesByRoute: ReadonlyMap<string, PreparedEdge>;
+  infrastructure?: InfrastructureLayer | null;
   readonly edgeRefs: PreparedEdge[];
   readonly viewChangeListeners: Set<ViewChangeListener>;
   readonly labelPool: HTMLDivElement[];
@@ -108,8 +110,6 @@ export interface SurfaceContext {
   pendingArrivalPulseFor: string | null;
   arrivalPulse: { city: string; startedAt: number } | null;
   arrivalPulseRafId: number;
-  seedPulseStartedAt: number | null;
-  seedPulseRafId: number;
   lastRoutesFadeTripKey: string;
   pointerOverTooltip: boolean;
   tooltipDismissed: boolean;
@@ -235,7 +235,7 @@ export function createSurfaceContext(options: CreateCanvasMapSurfaceOptions): Su
         return null;
       }
 
-      const geometryWorld: WorldPoint[] | null = Array.isArray(edge.geometry)
+      const geometryWorld: WorldPoint[] | null = !edge.isStubGeometry && edge.geometry && edge.geometry.length >= 3
         ? edge.geometry.map((point) => mercatorProject(point.lon, point.lat))
         : null;
       return {
@@ -248,9 +248,10 @@ export function createSurfaceContext(options: CreateCanvasMapSurfaceOptions): Su
         fromCity,
         fromWorld,
         geometryWorld,
+        projectedSource: edge.geometry,
         worldBbox: computeEdgeWorldBbox(fromWorld, toWorld, geometryWorld),
         renderPriority: edgeRenderPriority(fromCity, toCity),
-        isStubGeometry: edge.isStubGeometry === true,
+        isStubGeometry: edge.isStubGeometry === true || !geometryWorld || geometryWorld.length < 3,
         isLowConfidence: !geometryWorld || geometryWorld.length <= 3,
         isStraightLineSuspect: isStraightLineSuspect(fromWorld, toWorld, geometryWorld),
         toCity,
@@ -317,6 +318,7 @@ export function createSurfaceContext(options: CreateCanvasMapSurfaceOptions): Su
     registryPlaceWorld: [],
     landmassPolygons,
     uncoveredLandmassPolygons,
+    edgesByRoute: new Map(edgeRefs.map(edge => [edge.key, edge])),
     edgeRefs,
     viewChangeListeners: new Set<ViewChangeListener>(),
     labelPool: [],
@@ -379,8 +381,6 @@ export function createSurfaceContext(options: CreateCanvasMapSurfaceOptions): Su
     pendingArrivalPulseFor: null,
     arrivalPulse: null,
     arrivalPulseRafId: 0,
-    seedPulseStartedAt: null,
-    seedPulseRafId: 0,
     lastRoutesFadeTripKey: "",
     pointerOverTooltip: false,
     tooltipDismissed: false,

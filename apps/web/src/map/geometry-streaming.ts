@@ -11,6 +11,7 @@ import {
 } from "../data/geometry-streamer.ts";
 import { expandBBox, type BoundingBox } from "../data/geometry-tiles.ts";
 import { fetchGeometryTile, loadGeometryTileManifest } from "../data/runtime-data.ts";
+import type { PlannerEdge } from "../types/planner-engine.ts";
 import type { PlannerState } from "../state/planner-store.ts";
 import type { PlannerCity, RawEdgeGeometries } from "../types/planner-dataset.ts";
 import type { MapView } from "./camera-model.ts";
@@ -73,17 +74,16 @@ export function computePinnedBoxes(
 
 export interface GeometryStreamingArgs {
   planner: {
-    augmentGeometry(raw: RawEdgeGeometries): Promise<void>;
-    releaseGeometry?(pairs: Array<[string, string]>): Promise<void>;
+    augmentGeometry(raw: RawEdgeGeometries): Promise<PlannerEdge[]>;
+    releaseGeometry?(pairs: Array<[string, string]>): Promise<PlannerEdge[]>;
     metadata: { cityMap: Record<string, PlannerCity> };
   };
   plannerStore: {
     getState(): PlannerState;
     subscribe(listener: () => void): () => void;
-    refreshDerivedState(): Promise<boolean>;
   };
   mapSurface: {
-    refreshGeometry(): void;
+    refreshGeometry(changed: PlannerEdge[]): void;
     getViewState(): MapView;
     getViewportBounds(): BoundingBox;
     subscribeViewChange(listener: () => void): () => void;
@@ -107,13 +107,12 @@ export function startGeometryStreaming(args: GeometryStreamingArgs): () => void 
     loadManifest: loadGeometryTileManifest,
     fetchTile: fetchGeometryTile,
     apply: async (geometries) => {
-      await planner.augmentGeometry({ geometries });
-      mapSurface.refreshGeometry();
+      mapSurface.refreshGeometry(await planner.augmentGeometry({ geometries }));
     },
     release: planner.releaseGeometry
       ? async (pairs) => {
-          await planner.releaseGeometry?.(pairs);
-          mapSurface.refreshGeometry();
+          const changed = await planner.releaseGeometry?.(pairs);
+          if (changed) mapSurface.refreshGeometry(changed);
         }
       : undefined,
     getView: () => {
@@ -126,12 +125,9 @@ export function startGeometryStreaming(args: GeometryStreamingArgs): () => void 
     },
     getPinned: () => computePinnedBoxes(plannerStore.getState(), planner.metadata.cityMap),
     maxPoints: tileBudgetForDevice(deviceMemory),
-    onApplied: async ({ tiles, residentTiles }) => {
-      // Trip legs/summaries read geometry, so re-derive once per applied batch
-      // (cheap: trips are short) rather than per tile.
-      if (plannerStore.getState().trip.length >= 2) {
-        await plannerStore.refreshDerivedState();
-      }
+    // The canvas reads each hop from the live edge index. Tile arrivals
+    // change no journey times or paths and must not restart route planning.
+    onApplied: ({ tiles, residentTiles }) => {
       diagnostics.info("geometry tiles applied", {
         tiles,
         resident_tiles: residentTiles,
@@ -157,7 +153,13 @@ export function startGeometryStreaming(args: GeometryStreamingArgs): () => void 
   };
 
   const stopView = mapSurface.subscribeViewChange(() => streamer.update());
-  const stopStore = plannerStore.subscribe(() => streamer.update());
+  let pinnedSegments = plannerStore.getState().segments;
+  const stopStore = plannerStore.subscribe(() => {
+    const { segments } = plannerStore.getState();
+    if (pinnedSegments === segments) return;
+    pinnedSegments = segments;
+    streamer.update();
+  });
   streamer.update();
   // "geometry augmented" marks the boot burst (viewport + trip tiles) settling.
   // e2e and visual-regression specs wait on this event before asserting on or

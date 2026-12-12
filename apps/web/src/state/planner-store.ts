@@ -13,6 +13,7 @@ const diagnostics = createDiagnostics("web/state/planner-store");
 
 export interface PlannerState {
   distFromLast: PlannerReachableDistances;
+  directTimes?: PlannerReachableDistances;
   filterInterest: number;
   filterPop: number;
   /**
@@ -90,6 +91,7 @@ export interface PlannerStore {
    */
   insertStop(index: number, id: string): Promise<boolean>;
   reorderTrip(fromIndex: number, toIndex: number): Promise<boolean>;
+  applyOrder(order: string[]): Promise<boolean>;
   clearTrip(): Promise<boolean>;
   /** Sets days in a trip city (0 clears it). Ignored for cities not in the trip. */
   setDaysInCity(id: string, days: number | string): void;
@@ -104,14 +106,8 @@ export interface PlannerStore {
   setAutoFilterPop(value: number | string): void;
   /** Restore "auto" mode for the pop filter and re-emit state. */
   clearManualFilterPop(): void;
+  setDirectTimes(times?: PlannerReachableDistances): void;
   setLegRange(args: { min: number | string; max: number | string }): void;
-  /**
-   * Re-run the derive pipeline for the current trip without otherwise
-   * mutating state. Used by the deferred-geometry hot upgrade so the
-   * current trip picks up curved geometry without the user touching
-   * anything. Bumps deriveVersion so any in-flight derive is discarded.
-   */
-  refreshDerivedState(): Promise<boolean>;
 }
 
 export function createPlannerStore({
@@ -141,6 +137,7 @@ export function createPlannerStore({
   const knownCityIds = new Set<string>(cities.map((city) => city.id));
 
   let deriveVersion = 0;
+  let requestedStops: string[] = [];
   let searchVersion = 0;
   const listeners = new Set<PlannerStateListener>();
   diagnostics.info("created planner store", {
@@ -159,10 +156,19 @@ export function createPlannerStore({
     onStatusChange?.(text);
   }
 
+  // A slider at its right edge means unrestricted. Keep a narrower
+  // manual ceiling through shorter networks without losing its value.
+  let manualMax: number | null = null;
+  function clampLegRange(): void {
+    state.legMin = Math.min(state.legMin, state.legDynMax);
+    state.legMax = Math.min(manualMax ?? state.legDynMax, state.legDynMax);
+    state.legMin = Math.min(state.legMin, state.legMax);
+  }
+
   function recomputeLegBounds(): void {
     if (state.trip.length < 1) {
       state.legDynMax = DEFAULT_MAX_LEG_MINUTES;
-      clampLegRange(state);
+      clampLegRange();
       diagnostics.debug("reset leg bounds to defaults", {
         leg_dyn_max: state.legDynMax
       });
@@ -178,7 +184,7 @@ export function createPlannerStore({
     }
 
     state.legDynMax = Math.max(60, Math.ceil(maxTime / 60) * 60);
-    clampLegRange(state);
+    clampLegRange();
     diagnostics.debug("recomputed leg bounds", {
       leg_dyn_max: state.legDynMax,
       max_time: maxTime
@@ -223,8 +229,16 @@ export function createPlannerStore({
   }
 
   async function syncTripState(): Promise<boolean> {
+    state.directTimes = undefined;
     const version = deriveVersion + 1;
     deriveVersion = version;
+    // Search or tile updates can render before the worker replies. Only
+    // the unchanged prefix still has valid routes. An absent segment is
+    // pending, while a resolved null means there is no route.
+    let shared = 0;
+    while (shared < state.trip.length && state.trip[shared] === requestedStops[shared]) shared++;
+    state.segments = state.segments.slice(0, Math.max(0, shared - 1));
+    requestedStops = [...state.trip];
 
     const applied = await refreshDerivedTripState(version);
     if (!applied) {
@@ -366,16 +380,19 @@ export function createPlannerStore({
       state.popFilterManual = snapshot?.popFilterManual === true;
       state.searchQuery = String(snapshot?.searchQuery || "");
 
+      manualMax = null;
+      state.legMin = 0;
       await syncTripState();
 
       if (snapshot?.legMin !== undefined || snapshot?.legMax !== undefined) {
         state.legMin = clampInteger(snapshot?.legMin, 0, state.legDynMax);
-        state.legMax = clampInteger(snapshot?.legMax, 0, state.legDynMax);
+        state.legMax = clampInteger(snapshot?.legMax ?? state.legDynMax, 0, state.legDynMax);
         if (state.legMin > state.legMax) {
           [state.legMin, state.legMax] = [state.legMax, state.legMin];
         }
       }
 
+      manualMax = state.legMax === state.legDynMax ? null : state.legMax;
       if (state.searchQuery.trim().length > 0) {
         await syncSearchState();
         return;
@@ -441,6 +458,13 @@ export function createPlannerStore({
         const target = toIndex > fromIndex ? toIndex - 1 : toIndex;
         trip.splice(target, 0, moved);
       });
+    },
+    applyOrder(order: string[]): Promise<boolean> {
+      const expected = [...state.trip].sort();
+      if (order.length !== expected.length || [...order].sort().some((id, i) => id !== expected[i])) {
+        return Promise.resolve(false);
+      }
+      return mutateTrip((trip) => trip.splice(0, trip.length, ...order));
     },
     clearTrip(): Promise<boolean> {
       return mutateTrip((trip) => {
@@ -515,11 +539,9 @@ export function createPlannerStore({
       diagnostics.debug("restored auto-mode population filter");
       emitStateChange();
     },
-    async refreshDerivedState(): Promise<boolean> {
-      diagnostics.info("refreshing derived state", {
-        trip_length: state.trip.length
-      });
-      return syncTripState();
+    setDirectTimes(times) {
+      state.directTimes = times;
+      emitStateChange();
     },
     setLegRange({ min, max }: { min: number | string; max: number | string }): void {
       state.legMin = clampInteger(min, 0, state.legDynMax);
@@ -527,6 +549,7 @@ export function createPlannerStore({
       if (state.legMin > state.legMax) {
         [state.legMin, state.legMax] = [state.legMax, state.legMin];
       }
+      manualMax = state.legMax === state.legDynMax ? null : state.legMax;
       diagnostics.debug("updated leg range", {
         leg_min: state.legMin,
         leg_max: state.legMax,
@@ -535,16 +558,6 @@ export function createPlannerStore({
       emitStateChange();
     }
   };
-}
-
-function clampLegRange(state: PlannerState): void {
-  state.legMin = Math.min(state.legMin, state.legDynMax);
-  if (state.legMax >= state.legDynMax || state.legMax >= DEFAULT_MAX_LEG_MINUTES) {
-    state.legMax = state.legDynMax;
-  }
-  if (state.legMax < state.legMin) {
-    state.legMax = state.legMin;
-  }
 }
 
 function clampInteger(

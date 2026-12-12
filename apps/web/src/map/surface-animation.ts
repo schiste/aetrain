@@ -12,6 +12,14 @@ export function animateCameraTo(ctx: SurfaceContext, target: MapView): void {
   const startCamera: MapView = { ...ctx.camera };
   const startWorld = mercatorProject(startCamera.lon, startCamera.lat);
   const endCamera = clampCamera(target, ctx.currentSize);
+  if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+    ctx.camera = endCamera;
+    ctx.semanticZoom = endCamera.zoom;
+    ctx.pendingArrivalPulseFor = null;
+    invalidateView(ctx, "reduced-motion");
+    scheduleViewChangeNotification(ctx);
+    return;
+  }
   const endWorld = mercatorProject(endCamera.lon, endCamera.lat);
   const startedAt = now();
   // Adaptive duration: longer travels get more time so the camera
@@ -84,33 +92,6 @@ export function schedulePulseFrame(ctx: SurfaceContext): void {
   // need to redraw the network / landmass / routes layers every frame.
   invalidateAnimationFrame(ctx, "arrival-pulse");
   ctx.arrivalPulseRafId = window.requestAnimationFrame(() => schedulePulseFrame(ctx));
-}
-
-export function startSeedPulse(ctx: SurfaceContext): void {
-  if (ctx.seedPulseStartedAt !== null) return;
-  ctx.seedPulseStartedAt = now();
-  diagnostics.debug("starting seed pulse");
-  schedulePulseFrameSeed(ctx);
-}
-
-export function stopSeedPulse(ctx: SurfaceContext): void {
-  if (ctx.seedPulseStartedAt === null) return;
-  ctx.seedPulseStartedAt = null;
-  if (ctx.seedPulseRafId) {
-    window.cancelAnimationFrame(ctx.seedPulseRafId);
-    ctx.seedPulseRafId = 0;
-  }
-  // One final clean repaint to drop the pulse ring.
-  invalidateAnimationFrame(ctx, "seed-pulse-end");
-}
-
-export function schedulePulseFrameSeed(ctx: SurfaceContext): void {
-  if (ctx.seedPulseStartedAt === null) return;
-  // Same shape as schedulePulseFrame() for the arrival pulse — only the
-  // cities layer is dirtied so we don't redraw the network/landmass at
-  // 60fps for a single ring.
-  invalidateAnimationFrame(ctx, "seed-pulse");
-  ctx.seedPulseRafId = window.requestAnimationFrame(() => schedulePulseFrameSeed(ctx));
 }
 
 export function stopFlyAnimation(ctx: SurfaceContext): void {

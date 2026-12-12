@@ -792,7 +792,7 @@ function dijkstraIndexed(
   };
 }
 
-function dijkstraAllIndexed(
+export function dijkstraAllIndexed(
   adjacency: PlannerAdjacencyEntry[][],
   startIndex: number,
   transferPenaltyMin: number

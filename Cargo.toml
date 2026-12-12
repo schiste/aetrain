@@ -30,3 +30,12 @@ version = "0.1.0"
 opt-level = "z"
 lto = true
 codegen-units = 1
+
+# Native preview builds should not pay the wasm release profile's single-unit
+# link-time optimization cost. Use with --jobs 2 on memory-constrained hosts.
+[profile.pipeline]
+inherits = "release"
+opt-level = 1
+lto = "off"
+codegen-units = 8
+incremental = true

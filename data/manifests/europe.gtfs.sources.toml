@@ -3209,3 +3209,27 @@ active = true
 include_service_classes = ["intercity", "regional"]
 converter = { kind = "cif_gtfs", stations_url = "https://naptan.api.dft.gov.uk/v1/access-nodes?dataFormat=csv&atcoAreaCodes=910" }
 notes = "RDG 'Timetable - Full Refresh - Weekly' CIF zip (MCA + MSN) from the Rail Data Marketplace. RDM file products have no stable pull API: download the zip from the product Data files tab (or let RDM push it to your own bucket/SFTP) and point RDM_TIMETABLE_URL at it (file:///abs/path.zip, or an HTTPS/presigned URL). The url field is a placeholder. Station coordinates come from NaPTAN rail access areas (OGL v3.0)."
+
+[[target]]
+id = "gb-transit"
+adapter = "gtfs_basic"
+source_ids = ["gb-transit-gtfs"]
+active = false
+canonical_export = true
+web_debug_export = false
+notes = "Local trial of National Rail only. Do not combine with the overlapping gb-national CIF target."
+
+[[source]]
+id = "gb-transit-gtfs"
+kind = "gtfs"
+country_code = "GB"
+adapter = "gtfs_basic"
+url = "https://github.com/planarnetwork/gb-transit/releases/latest/download/gtfs-national-rail-only.zip"
+file_name = "gb-transit-gtfs.zip"
+active = false
+role = "schedule"
+include_service_classes = ["intercity", "regional"]
+provider = "Rail Delivery Group via Planar Network gb-transit, Department for Transport, National Rail Enquiries"
+licence = "Rail Settlement Plan data licence, Open Government Licence v3.0, National Rail Enquiries Knowledgebase licence"
+access_note = "https://planarnetwork.github.io/gb-transit/"
+notes = "Great Britain only. Check redistribution terms and route geometry before release. Irish Rail supplies separate Northern Ireland stops."

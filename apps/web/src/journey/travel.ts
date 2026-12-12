@@ -1,0 +1,384 @@
+import { html } from "../ui/runtime/html.ts";
+import { formatMinutes as duration } from "../engine/planner-core.ts";
+import { configuredDataRoot } from "../data/dataset-location.ts";
+import { renderBookingUrl } from "../data/itinerary.ts";
+import { compare } from "./budget.ts";
+import { DAY, iso, local, type Result, type Ride } from "./timetable.ts";
+import { legPicker, link, select, value, type Plan } from "./controls.ts";
+
+const elapsed = (rides: Ride[]) => Math.round((rides.at(-1)!.arrive - rides[0]!.depart) / 60000);
+const overnight = (rides: Ride[]) =>
+  local(rides[0]!.depart, rides[0]!.from[3]).slice(0, 10) !==
+  local(rides.at(-1)!.arrive, rides.at(-1)!.to[3]).slice(0, 10);
+const agencies = (rides: Ride[]) => [...new Set(rides.map((r) => r.operator))].join(" + ");
+
+function trainDetails(rides: Ride[]) {
+  return rides.map(
+    (r, i) =>
+      html`<div class="jr-sight">
+        ${i
+          ? html`<small
+              >Change here · ${duration(Math.round((r.depart - rides[i - 1]!.arrive) / 60000))} between
+              trains</small
+            >`
+          : null}
+        <strong>${r.operator} ${r.train}</strong>
+        <p>${local(r.depart, r.from[3])} · ${r.from[2]}<br />${local(r.arrive, r.to[3])} · ${r.to[2]}</p>
+        ${r.fare ? html`<b>Published fare · ${r.fare}</b>` : null} ${link(r.url, "Operator")}
+      </div>`
+  );
+}
+
+export function schedule(p: Plan, body: HTMLElement) {
+  const { trip, at, data } = p;
+  const from = trip[at]!,
+    to = trip[at + 1]!;
+  const previous = data.rides[p.leg(at - 1)]?.at(-1);
+  const days = p.ctx.store.getState().daysInCity?.[from] ?? 0;
+  const earliest = previous ? local(previous.arrive + (days ? 0 : 15 * 60000), previous.to[3]) : "";
+  const after = earliest ? iso(Date.parse(earliest.slice(0, 10)) + days * DAY) : "";
+  const chosen = data.rides[p.leg(at)]?.[0];
+  if (chosen) {
+    const when = local(chosen.depart, chosen.from[3]);
+    p.date = when.slice(0, 10);
+    p.time = when.slice(-5);
+  }
+  if (after && (p.date < after || (p.date === after && !days && p.time < earliest.slice(-5)))) {
+    p.date = after;
+    p.time = days ? "08:00" : earliest.slice(-5);
+  }
+  function find(e: Event) {
+    e.preventDefault();
+    p.worker?.terminate();
+    const results = body.querySelector<HTMLElement>(".jr-results")!;
+    results.textContent = "Checking calendars…";
+    const worker = new Worker(new URL("../workers/journey.worker.ts", import.meta.url), {
+      type: "module"
+    });
+    p.worker = worker;
+    function fail() {
+      worker.terminate();
+      results.textContent =
+        "Timetable unavailable for this dataset. Try again or check operator links under Tickets.";
+    }
+    worker.onerror = fail;
+    worker.onmessage = (
+      event: MessageEvent<{ error?: boolean; result?: Result; progress?: number; total?: number }>
+    ) => {
+      if (event.data.error) return fail();
+      if (event.data.progress) {
+        results.textContent = "Checking timetables · " + event.data.progress + " / " + event.data.total;
+        return;
+      }
+      worker.terminate();
+      const { options, covered, start, end } = event.data.result!;
+      if (p.date < start || p.date > end) {
+        results.textContent = "Choose a date between " + start + " and " + end + ".";
+        return;
+      }
+      if (!covered) {
+        results.textContent = "Timetable coverage is missing for at least one stop.";
+        return;
+      }
+      const possible = options.filter(
+        (o) =>
+          !previous ||
+          (o[0]!.depart >= previous.arrive + 15 * 60000 &&
+            local(o[0]!.depart, o[0]!.from[3]).slice(0, 10) >= after)
+      );
+      if (!possible.length) {
+        results.textContent =
+          "No matching departure in the available schedules. Try an earlier time, a different day or a journey with a change.";
+        return;
+      }
+      let order = "Arrival",
+        operator = "Any",
+        limit = 8;
+      const list = document.createElement("div");
+      function show() {
+        const rows = possible.filter(
+          (o) =>
+            (operator === "Any" || agencies(o) === operator) && (order !== "Overnight" || overnight(o))
+        );
+        if (order === "Fastest") rows.sort((a, b) => elapsed(a) - elapsed(b));
+        if (order === "Departure") rows.sort((a, b) => a[0]!.depart - b[0]!.depart);
+        if (order === "Fewest changes") rows.sort((a, b) => a.length - b.length);
+        list.replaceChildren(
+          html`<p>${rows.length} options · station local times</p>
+            ${rows.slice(0, limit).map((o) => {
+              const first = o[0]!,
+                last = o.at(-1)!;
+              const cross = previous && previous.to[1] !== first.from[1];
+              return html`<article>
+                <div class="jr-row">
+                  <strong
+                    >${local(first.depart, first.from[3]).slice(-5)} →
+                    ${local(last.arrive, last.to[3]).slice(-5)}${overnight(o)
+                      ? " · overnight"
+                      : ""}</strong
+                  >
+                  <b>${duration(elapsed(o))}</b> ${o.length === 1 ? "Direct" : "1 change"}
+                </div>
+                ${cross
+                  ? html`<p class="warning">
+                      Station change from ${previous.to[2]}. Check transfer time.
+                    </p>`
+                  : null}
+                ${trainDetails(o)}
+                <button
+                  class="primary"
+                  onclick=${() => {
+                    data.rides[p.leg(at)] = o;
+                    for (let i = at; i < trip.length - 1; i++) {
+                      if (i > at) delete data.rides[p.leg(i)];
+                      delete data.quotes[p.leg(i)];
+                    }
+                    p.save();
+                    p.go("Route");
+                  }}
+                >
+                  Choose train
+                </button>
+              </article>`;
+            })}
+            ${rows.length > limit
+              ? html`<button
+                  onclick=${() => {
+                    limit += 8;
+                    show();
+                  }}
+                >
+                  More departures
+                </button>`
+              : null}`
+        );
+      }
+      results.replaceChildren(
+        html`<div class="jr-row">
+          ${select(
+            "Show",
+            order,
+            ["Arrival", "Departure", "Fastest", "Fewest changes", "Overnight"],
+            (v) => {
+              order = v;
+              show();
+            }
+          )}
+          ${select("Operator", operator, ["Any", ...new Set(possible.map(agencies))], (v) => {
+            operator = v;
+            show();
+          })}
+        </div>`,
+        list
+      );
+      show();
+    };
+    worker.postMessage({
+      base: new URL(
+        "departures/" + encodeURIComponent(p.version) + "/",
+        configuredDataRoot({ VITE_DATA_BASE_URL: import.meta.env.VITE_DATA_BASE_URL }, location.origin)
+      ).href,
+      from,
+      to,
+      date: p.date,
+      time: p.time,
+      connections: p.connections
+    });
+  }
+  function reset() {
+    p.worker?.terminate();
+    body.querySelector(".jr-results")?.replaceChildren();
+  }
+  return html`<h3>Find a train</h3>
+    ${legPicker(p, "Trains")}
+    ${previous
+      ? html`<p>
+          Arriving ${local(previous.arrive, previous.to[3])} at ${previous.to[2]} · ${days} planned days
+          here.
+        </p>`
+      : null}
+    <form onsubmit=${find}>
+      <div class="jr-row">
+        <label
+          >Departure date<input
+            type="date"
+            required
+            min=${after || null}
+            .value=${p.date}
+            oninput=${(e: Event) => {
+              reset();
+              p.date = value(e);
+            }}
+        /></label>
+        <label
+          >From<input
+            type="time"
+            required
+            .value=${p.time}
+            oninput=${(e: Event) => {
+              reset();
+              p.time = value(e);
+            }}
+        /></label>
+      </div>
+      <label class="jr-row"
+        ><input
+          type="checkbox"
+          .checked=${p.connections}
+          onchange=${() => {
+            reset();
+            p.connections = !p.connections;
+          }}
+        />Include one change at the same station</label
+      >
+      <button class="primary">Search trains</button>
+    </form>
+    <p>
+      Scheduled services only. Check availability and disruption with the operator. Connections allow
+      15–180 minutes. Check station access and check-in times.
+    </p>
+    ${at < trip.length - 2
+      ? html`<p>Choosing a train resets later selections and affected quotes.</p>`
+      : null}
+    <div class="jr-results" aria-live="polite"></div>`;
+}
+
+const currencies = [
+  "EUR",
+  "GBP",
+  "CHF",
+  "CZK",
+  "DKK",
+  "HUF",
+  "NOK",
+  "PLN",
+  "RON",
+  "SEK",
+  "UAH",
+  "RSD",
+  "BAM",
+  "MDL",
+  "MKD",
+  "TRY",
+  "GEL",
+  "AMD"
+];
+function amount(label: string, initial: string, change: (v: string) => void) {
+  return html`<label
+    >${label}<input
+      type="number"
+      min="0"
+      max="99999999"
+      step="0.01"
+      placeholder="Unknown"
+      .value=${initial}
+      oninput=${(e: Event) => change((e.target as HTMLInputElement).validity.valid ? value(e) : "")}
+  /></label>`;
+}
+const money = (n: number, currency: string) =>
+  new Intl.NumberFormat("en-GB", { style: "currency", currency }).format(n / 100);
+export function tickets(p: Plan) {
+  const { data, trip } = p;
+  const quotes = trip
+    .slice(1)
+    .map((_, i) => (data.quotes[p.leg(i)] ??= { ticket: "", extra: "", currency: data.currency }));
+  const totals = document.createElement("article");
+  function sum() {
+    const { sums, missing, difference, passTotal } = compare(quotes, data.pass, data.currency);
+    totals.replaceChildren(
+      html`<h3>${[...sums].map(([c, n]) => money(n, c)).join(" + ") || "No ticket quotes yet"}</h3>
+        <p>
+          ${missing
+            ? missing + (missing === 1 ? " leg" : " legs") + " without a ticket quote"
+            : "All legs priced"}
+          · your quotes
+        </p>
+        ${difference === null
+          ? "Enter the pass price and all leg amounts in one currency to compare. Enter 0 for no extras."
+          : html`<b>Pass with extras · ${money(passTotal, data.currency)}</b>
+              <p>
+                ${difference === 0
+                  ? "Same cost"
+                  : (difference > 0 ? "Pass" : "Tickets") +
+                    " cheaper by " +
+                    money(Math.abs(difference), data.currency)}
+              </p>`}`
+    );
+  }
+  function update() {
+    p.save();
+    sum();
+  }
+  sum();
+  return html`<h3>Tickets or rail pass?</h3>
+    <p>
+      Use operator quotes for your whole party. Include reservations and any uncovered trains in pass
+      extras. Check pass eligibility first.
+    </p>
+    <div class="jr-row">
+      ${amount("Pass price", data.pass, (v) => {
+        data.pass = v;
+        update();
+      })}
+      ${select("Currency", data.currency, currencies, (v) => {
+        data.currency = v;
+        update();
+      })}
+      ${link("https://www.interrail.com/en/plan-your-trip/reservations", "Interrail reservations")}
+    </div>
+    ${totals}
+    ${quotes.map((q, i) => {
+      const from = trip[i]!,
+        to = trip[i + 1]!;
+      const rides = data.rides[p.leg(i)];
+      const links = new Map<string, string>();
+      const index = p.ctx.itinerary();
+      const hops = p.ctx.store.getState().segments[i]?.hops ?? [];
+      for (const hop of hops)
+        for (const op of index?.detailFor(hop.from, hop.to)?.operators ?? []) {
+          const provider = op.booking_provider && index?.provider(op.booking_provider);
+          if (provider)
+            links.set(
+              provider.name,
+              renderBookingUrl(provider, { from: p.name(hop.from), to: p.name(hop.to) })
+            );
+        }
+      const eurostar =
+        rides?.some((r) => /eurostar/i.test(r.operator)) ||
+        [...links.keys()].some((n) => /eurostar/i.test(n));
+      return html`<article>
+        <div class="jr-row">
+          <strong>${p.name(from)} → ${p.name(to)}</strong
+          ><button onclick=${() => p.go("Trains", i)}>Trains</button>
+        </div>
+        ${rides
+          ? trainDetails(rides)
+          : html`<p>Select a train for operator details and published fares where available.</p>`}
+        ${eurostar
+          ? link(
+              "https://www.interrail.com/en/plan-your-trip/tips-and-tricks/trains-europe/high-speed-trains/eurostar",
+              "Eurostar · pass reservation required"
+            )
+          : null}
+        <div class="jr-row">${[...links].map(([name, url]) => link(url, name))}</div>
+        <div class="jr-row">
+          ${amount("Tickets", q.ticket, (v) => {
+            q.ticket = v;
+            update();
+          })}
+          ${amount("Pass extras", q.extra, (v) => {
+            q.extra = v;
+            update();
+          })}
+          ${select("Currency", q.currency, currencies, (v) => {
+            q.currency = v;
+            update();
+          })}
+        </div>
+      </article>`;
+    })}
+    <p>
+      Selections and quotes are stored on this device. Shared map links only include the trip and map
+      settings.
+    </p>`;
+}

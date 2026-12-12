@@ -35,7 +35,7 @@ NE_URL = (
     f"{NE_VERSION}/geojson/ne_10m_admin_0_countries.geojson"
 )
 # lon_min, lat_min, lon_max, lat_max
-BBOX = (-32.0, 26.0, 46.0, 72.0)
+BBOX = (-32.0, 26.0, 52.0, 72.0)
 TOLERANCE_DEG = 0.006  # ~650 m
 MIN_RING_AREA_DEG2 = 1e-4  # ~1 km2
 PRECISION = 3  # ~110 m
@@ -137,7 +137,7 @@ def ring_area(points):
     return abs(s) / 2.0
 
 
-def process_polygon(rings):
+def process_polygon(rings, tolerance=TOLERANCE_DEG):
     out = []
     for idx, ring in enumerate(rings):
         clipped = clip_ring(ring, BBOX)
@@ -148,7 +148,7 @@ def process_polygon(rings):
         xs = [p[0] for p in clipped]
         ys = [p[1] for p in clipped]
         small = max(max(xs) - min(xs), max(ys) - min(ys)) < SMALL_RING_EXTENT_DEG
-        simple = clipped if small else douglas_peucker(clipped, TOLERANCE_DEG)
+        simple = clipped if small else douglas_peucker(clipped, tolerance)
         digits = 5 if small else PRECISION
         rounded = []
         for x, y in simple:
@@ -172,6 +172,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--input")
     parser.add_argument("--output", default="data/reference/europe-countries.geojson")
+    parser.add_argument("--web-output", help="Optional compact canvas map by country code")
     args = parser.parse_args()
 
     if args.input:
@@ -206,6 +207,20 @@ def main():
                 "properties": {"cc": cc},
                 "geometry": {"type": "MultiPolygon", "coordinates": kept},
             }
+        )
+    if args.web_output:
+        # Keep small countries even when their entire area falls below the
+        # island cutoff. The detailed geometry stays in the Rust pipeline.
+        web = {}
+        for feature in features:
+            polygons = feature["geometry"]["coordinates"]
+            largest = max(polygons, key=outer_area)
+            web[feature["properties"]["cc"]] = [
+                process_polygon(poly, 0.045) or poly
+                for poly in polygons if poly is largest or outer_area(poly) >= 0.01
+            ]
+        Path(args.web_output).write_text(
+            json.dumps(web, separators=(",", ":")) + "\n", encoding="utf-8"
         )
     missing = COUNTRIES - set(by_country)
     if missing:

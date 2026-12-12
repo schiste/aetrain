@@ -74,14 +74,15 @@ defineComponent("ae-filters", (host) => {
 
     const details = document.createElement("details");
     details.className = "filters";
-    details.open = host.dataset.filtersOpen !== "closed";
+    details.id = "map-filters";
+    details.open = host.dataset.filtersOpen === "open";
     details.addEventListener("toggle", () => {
       host.dataset.filtersOpen = details.open ? "open" : "closed";
     });
 
     const summary = document.createElement("summary");
     const summaryLabel = document.createElement("span");
-    summaryLabel.textContent = "Map Filters";
+    summaryLabel.textContent = "Map filters";
     const resetBtn = document.createElement("button");
     resetBtn.type = "button";
     resetBtn.className = "filters-reset";

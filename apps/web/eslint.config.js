@@ -7,7 +7,7 @@ const aetrain = { rules: { "no-html-injection": noHtmlInjection } };
 
 export default tseslint.config(
   {
-    ignores: ["dist/**", "node_modules/**", "playwright-report/**", "test-results/**", "src/ui/attribution/sources.ts"]
+    ignores: ["dist/**", "output/playwright/**", "node_modules/**", "playwright-report/**", "test-results/**", "src/ui/attribution/sources.ts"]
   },
   js.configs.recommended,
   ...tseslint.configs.recommended,

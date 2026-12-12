@@ -292,6 +292,10 @@ impl RailGeometryNetwork {
     }
 
     pub fn merge(networks: &[&RailGeometryNetwork]) -> Self {
+        Self::merge_tracks(networks, true)
+    }
+
+    pub(crate) fn merge_tracks(networks: &[&RailGeometryNetwork], stitch: bool) -> Self {
         let mut nodes = Vec::<GeoPoint>::new();
         let mut adjacency = Vec::<Vec<GraphEdge>>::new();
         let mut node_index_by_key = HashMap::<(i32, i32), usize>::new();
@@ -328,14 +332,19 @@ impl RailGeometryNetwork {
             }
         }
 
-        add_endpoint_stitch_edges(&nodes, &mut adjacency, &endpoint_node_indexes);
-        add_endpoint_to_segment_stitch_edges(&mut nodes, &mut adjacency);
-        add_component_stitch_edges(&nodes, &mut adjacency, &endpoint_node_indexes);
-
+        if stitch {
+            add_endpoint_stitch_edges(&nodes, &mut adjacency, &endpoint_node_indexes);
+            add_endpoint_to_segment_stitch_edges(&mut nodes, &mut adjacency);
+            add_component_stitch_edges(&nodes, &mut adjacency, &endpoint_node_indexes);
+        }
         build_rail_geometry_network(nodes, adjacency, endpoint_node_indexes)
     }
 
     pub fn load_sncf_rfn_geojson(path: &Path) -> Result<Self> {
+        Self::load_track_geojson(path, true)
+    }
+
+    pub(crate) fn load_track_geojson(path: &Path, stitch: bool) -> Result<Self> {
         let raw = fs::read_to_string(path)
             .with_context(|| format!("failed to read {}", path.display()))?;
         let payload: Value = serde_json::from_str(&raw)
@@ -380,7 +389,7 @@ impl RailGeometryNetwork {
             }
         }
 
-        Ok(build_network_from_polylines(&polylines))
+        Ok(build_track_network(&polylines, stitch))
     }
 
     pub fn load_geofabrik_railways_gpkg(path: &Path) -> Result<Self> {
@@ -453,6 +462,36 @@ impl RailGeometryNetwork {
         }
 
         self.best_route_polyline_between_points(from, to)
+    }
+
+    /// One scratch allocation per network. Return only actual graph vertices,
+    /// without joining city centres to the nearest track.
+    pub(crate) fn track_router(
+        &self,
+    ) -> impl FnMut(GeoPoint, GeoPoint) -> Option<Vec<GeoPoint>> + '_ {
+        let mut scratch = ShortestPathScratch::with_node_count(self.nodes.len());
+        move |from, to| {
+            let starts = self.nearest_nodes_with_distance(from, 500, 6);
+            let ends = self.nearest_nodes_with_distance(to, 500, 6);
+            let limit = estimate_distance_meters(from, to)
+                .saturating_mul(2)
+                .saturating_add(1000);
+            for (start, _) in &starts {
+                for (end, _) in &ends {
+                    if start == end
+                        || self.component_by_node[*start] != self.component_by_node[*end]
+                    {
+                        continue;
+                    }
+                    if let Some(path) = self.shortest_path(*start, *end, &mut scratch, Some(limit))
+                        && path.len() > 2
+                    {
+                        return Some(path.into_iter().map(|i| self.nodes[i]).collect());
+                    }
+                }
+            }
+            None
+        }
     }
 
     pub fn nearest_nodes_with_distance(
@@ -1299,6 +1338,10 @@ fn parse_linestring_coordinates(value: &Value) -> Option<Vec<GeoPoint>> {
 }
 
 fn build_network_from_polylines(polylines: &[Vec<GeoPoint>]) -> RailGeometryNetwork {
+    build_track_network(polylines, true)
+}
+
+fn build_track_network(polylines: &[Vec<GeoPoint>], stitch: bool) -> RailGeometryNetwork {
     let mut nodes = Vec::<GeoPoint>::new();
     let mut adjacency = Vec::<Vec<GraphEdge>>::new();
     let mut node_index_by_key = HashMap::<(i32, i32), usize>::new();
@@ -1344,10 +1387,11 @@ fn build_network_from_polylines(polylines: &[Vec<GeoPoint>]) -> RailGeometryNetw
         }
     }
 
-    add_endpoint_stitch_edges(&nodes, &mut adjacency, &endpoint_node_indexes);
-    add_endpoint_to_segment_stitch_edges(&mut nodes, &mut adjacency);
-    add_component_stitch_edges(&nodes, &mut adjacency, &endpoint_node_indexes);
-
+    if stitch {
+        add_endpoint_stitch_edges(&nodes, &mut adjacency, &endpoint_node_indexes);
+        add_endpoint_to_segment_stitch_edges(&mut nodes, &mut adjacency);
+        add_component_stitch_edges(&nodes, &mut adjacency, &endpoint_node_indexes);
+    }
     build_rail_geometry_network(nodes, adjacency, endpoint_node_indexes)
 }
 

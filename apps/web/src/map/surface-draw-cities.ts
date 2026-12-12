@@ -1,5 +1,5 @@
 import { pointInViewport } from "./render-model.ts";
-import { ARRIVAL_PULSE_DURATION_MS, ARRIVAL_PULSE_MAX_RADIUS_PX, ARRIVAL_PULSE_MIN_RADIUS_PX, SEED_PULSE_MAX_RADIUS_PX, SEED_PULSE_MIN_RADIUS_PX, SEED_PULSE_PERIOD_MS, STATION_DOT_RADIUS_PX, STATION_LAYER_FULL_ZOOM, STATION_LAYER_MIN_ZOOM } from "./surface-constants.ts";
+import { ARRIVAL_PULSE_DURATION_MS, ARRIVAL_PULSE_MAX_RADIUS_PX, ARRIVAL_PULSE_MIN_RADIUS_PX, STATION_DOT_RADIUS_PX, STATION_LAYER_FULL_ZOOM, STATION_LAYER_MIN_ZOOM } from "./surface-constants.ts";
 import type { SurfaceContext } from "./surface-context.ts";
 import { clearCanvas, toCanvasColor } from "./surface-draw-utils.ts";
 import { drawRegistryPlaces, drawServicePlaces } from "./surface-places.ts";
@@ -22,7 +22,6 @@ export function drawCities(ctx: SurfaceContext, frame: MapFrame, visibleCities: 
   }
 
   drawArrivalPulse(ctx, visibleCities);
-  drawSeedPulse(ctx, visibleCities);
   drawKeyboardFocusRing(ctx, visibleCities);
 }
 
@@ -70,44 +69,6 @@ export function drawKeyboardFocusRing(ctx: SurfaceContext, visibleCities: Visibl
   ctx.cityContext.arc(target.x, target.y, radius, 0, Math.PI * 2);
   ctx.cityContext.lineWidth = 2;
   ctx.cityContext.strokeStyle = "rgba(245, 158, 11, .95)";
-  ctx.cityContext.stroke();
-  ctx.cityContext.restore();
-}
-
-export function drawSeedPulse(ctx: SurfaceContext, visibleCities: VisibleCity[]): void {
-  if (ctx.seedPulseStartedAt === null) return;
-  if (visibleCities.length === 0) return;
-
-  // Highest-interest city currently in viewport (already viewport- and
-  // LOD-culled by buildRenderPlan). Tie-break on population to keep the
-  // pulse stable as the camera nudges around. We don't memoize the
-  // target between frames — when the camera moves the "best" city
-  // changes naturally, which is the affordance we want.
-  let target: VisibleCity | null = null;
-  let bestScore = -Infinity;
-  for (const candidate of visibleCities) {
-    const score = candidate.city.interest * 1000 + candidate.city.pop / 1000;
-    if (score > bestScore) {
-      bestScore = score;
-      target = candidate;
-    }
-  }
-  if (!target) return;
-
-  const elapsed = now() - ctx.seedPulseStartedAt;
-  const phase = (elapsed % SEED_PULSE_PERIOD_MS) / SEED_PULSE_PERIOD_MS;
-  // Cosine "breathing" between min and max radius; opacity drops as
-  // the ring grows so the outer edge dissolves rather than snapping.
-  const eased = 0.5 - 0.5 * Math.cos(phase * Math.PI * 2);
-  const radius =
-    SEED_PULSE_MIN_RADIUS_PX + (SEED_PULSE_MAX_RADIUS_PX - SEED_PULSE_MIN_RADIUS_PX) * eased;
-  const opacity = 0.65 * (1 - eased * 0.55);
-
-  ctx.cityContext.save();
-  ctx.cityContext.beginPath();
-  ctx.cityContext.arc(target.x, target.y, radius, 0, Math.PI * 2);
-  ctx.cityContext.lineWidth = 2;
-  ctx.cityContext.strokeStyle = `rgba(129, 140, 248, ${opacity.toFixed(3)})`;
   ctx.cityContext.stroke();
   ctx.cityContext.restore();
 }

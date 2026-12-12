@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
+import { readFileSync } from "node:fs";
+import { parse } from "smol-toml";
+import { countryLabel } from "../data/country-label.ts";
 import { borderData } from "../data/landmass-borders.ts";
 import { buildLandmassPolygons } from "./landmass-model.ts";
 
@@ -25,11 +28,20 @@ test("buildLandmassPolygons normalizes polygon and multipolygon inputs", () => {
 });
 
 test("buildLandmassPolygons produces drawable polygons for the bundled landmass dataset", () => {
-  const polygons = buildLandmassPolygons(borderData as Parameters<typeof buildLandmassPolygons>[0]);
+  const polygons = buildLandmassPolygons(borderData);
 
   assert.equal(polygons.length > 0, true);
   assert.equal(polygons[0]!.length > 0, true);
   assert.equal(polygons[0]![0]!.length >= 3, true);
   assert.equal(typeof polygons[0]![0]![0]!.lat, "number");
   assert.equal(typeof polygons[0]![0]![0]!.lon, "number");
+});
+
+test("every country in the rail inventory has a drawable map outline", () => {
+  const inventory = new URL("../../../../data/inventory/europe-rail-onboarding.toml", import.meta.url);
+  const { country } = parse(readFileSync(inventory, "utf8")) as { country: { code: string }[] };
+  for (const { code } of country) {
+    const records = borderData.filter(record => record.n === countryLabel(code));
+    assert.ok(buildLandmassPolygons(records).length > 0, code);
+  }
 });

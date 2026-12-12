@@ -15,8 +15,8 @@ import { defineComponent } from "../runtime/component.ts";
 import { html } from "../runtime/html.ts";
 import { tryUseAppContext } from "../runtime/context.ts";
 import { populationFact } from "../runtime/city-facts.ts";
-import { explainNoResult, formatCountryList } from "../runtime/coverage.ts";
-import { beginSearchSession, endSearchSession } from "../runtime/sheet-state.ts";
+import { explainNoResult, formatCountryList, normalizeForCoverage, transitDirections } from "../runtime/coverage.ts";
+import { beginSearchSession, endSearchSession, searchActive } from "../runtime/sheet-state.ts";
 import { signal } from "../runtime/signal.ts";
 import type { PlannerCity } from "../../types/planner-dataset.ts";
 import { createBlurCloseGuard } from "./search-blur-guard.ts";
@@ -43,6 +43,10 @@ const SEARCH_DEBOUNCE_MS = 80;
 const SEARCHING_NOTE_DELAY_MS = 250;
 
 defineComponent("ae-search", (host) => {
+  // An exact request for Tirana must still offer the Albanian track map
+  // when the fuzzy search finds Sartirana in Italy. Keep keyboard and
+  // pointer selection on the same visible result set.
+  let visibleMatches: readonly PlannerCity[] = [];
   let inputNode: HTMLInputElement | null = null;
   let dropdownNode: HTMLDivElement | null = null;
   let noteNode: HTMLDivElement | null = null;
@@ -52,6 +56,7 @@ defineComponent("ae-search", (host) => {
   // -1 means "no highlight"; the input still owns DOM focus.
   let activeIndex = -1;
   let lastResultsKey = "";
+  let lastNoteKey = "";
   let pendingSearchTimeoutId = 0;
   let pendingSearchValue: string | null = null;
   let searchingTimerId = 0;
@@ -102,7 +107,7 @@ defineComponent("ae-search", (host) => {
     const input = document.createElement("input");
     input.id = "sinput";
     input.type = "text";
-    input.placeholder = "Search a city...";
+    input.placeholder = "Search for a starting city";
     input.autocomplete = "off";
     input.setAttribute("role", "combobox");
     input.setAttribute("aria-autocomplete", "list");
@@ -118,7 +123,7 @@ defineComponent("ae-search", (host) => {
         tryUseAppContext()?.search.setOpen(false);
         endSearchSession();
       },
-      isFocused: () => document.activeElement === input
+      isFocused: () => wrapper.contains(document.activeElement)
     });
 
     input.addEventListener("focus", () => {
@@ -130,14 +135,18 @@ defineComponent("ae-search", (host) => {
       const liveCtx = tryUseAppContext();
       if (!liveCtx) return;
       blurGuard.cancel();
+      if (!searchActive.peek()) beginSearchSession();
       activeIndex = -1;
+      // Invalidate actions immediately, even while the next query is
+      // debounced. A rapid tap must never open the previous country's map.
+      pendingSearchValue = input.value;
+      visibleMatches = [];
+      if (noteNode) noteNode.style.display = "none";
+      if (dropdownNode) dropdownNode.style.display = "none";
+      input.setAttribute("aria-expanded", "false");
+      input.removeAttribute("aria-activedescendant");
       liveCtx.search.setOpen(true);
       diagnostics.debug("search input changed", { query: input.value });
-
-      // Debounce the worker round-trip. We DO NOT debounce the open
-      // state above — the dropdown should react to typing immediately
-      // (showing the previous query's results until the new ones land).
-      pendingSearchValue = input.value;
       window.clearTimeout(pendingSearchTimeoutId);
       // Empty query bypasses the debounce so the dropdown clears
       // instantly when the user backspaces to nothing.
@@ -157,7 +166,8 @@ defineComponent("ae-search", (host) => {
     input.addEventListener("keydown", (event: KeyboardEvent) => {
       const liveCtx = tryUseAppContext();
       if (!liveCtx) return;
-      const matches = liveCtx.store.getState().searchResults;
+      const matches = visibleMatches;
+      if (event.key === "Enter" && activeIndex < 0 && matches.length === 1) activeIndex = 0;
       if (event.key === "ArrowDown") {
         if (matches.length === 0) return;
         event.preventDefault();
@@ -181,6 +191,7 @@ defineComponent("ae-search", (host) => {
           city_id: picked.id,
           city_name: picked.name
         });
+        input.value = "";
         liveCtx.search.onSelectResult(picked.id);
         endSearchSession(true);
         activeIndex = -1;
@@ -212,6 +223,7 @@ defineComponent("ae-search", (host) => {
       const cityId = item.getAttribute("data-city-id");
       if (cityId === null) return;
       diagnostics.info("selected search result", { city_id: cityId });
+      input.value = "";
       liveCtx.search.onSelectResult(cityId);
       endSearchSession(true);
     });
@@ -222,6 +234,7 @@ defineComponent("ae-search", (host) => {
     const note = document.createElement("div");
     note.className = "sr-note";
     note.id = "sr-note";
+    note.addEventListener("focusout", () => blurGuard.onBlur());
     note.style.display = "none";
 
     const live = document.createElement("div");
@@ -231,7 +244,10 @@ defineComponent("ae-search", (host) => {
     live.setAttribute("aria-atomic", "true");
     live.id = "sr-live";
 
-    wrapper.append(input, dropdown, note, live);
+    const field = document.createElement("div");
+    field.className = "search-field";
+    field.append(input);
+    wrapper.append(field, dropdown, note, live);
     host.replaceChildren(wrapper);
     inputNode = input;
     dropdownNode = dropdown;
@@ -282,7 +298,7 @@ defineComponent("ae-search", (host) => {
           inputNode.focus();
         }
       } else {
-        inputNode.placeholder = "Search a city...";
+        inputNode.placeholder = state.trip.length ? "Add another city" : "Search for a starting city";
       }
 
       // Sync input value without disturbing focus/cursor.
@@ -290,49 +306,71 @@ defineComponent("ae-search", (host) => {
         inputNode.value = state.searchQuery;
       }
 
-      const matches = state.searchResults;
       const query = state.searchQuery.trim();
-      const wantOpen = isOpen && query.length >= 1;
+      const wantOpen = isOpen && pendingSearchValue === null && query.length >= 1;
+      const explanation = wantOpen && !state.searchPending && state.searchSettledQuery === query
+        ? explainNoResult(query, ctx.coveredCountries) : null;
+      const country = explanation?.country;
+      const trackCountry = ctx.showInfrastructure && country &&
+        ["Albania", "Belarus", "Russia"].includes(country) &&
+        !state.searchResults.some(city => normalizeForCoverage(city.name) === normalizeForCoverage(query))
+        ? country : null;
+      const matches = !explanation || trackCountry ? [] : state.searchResults;
+      visibleMatches = matches;
       const showDropdown = wantOpen && matches.length > 0;
 
-      // Reset the highlighted option whenever the result set actually
-      // changes (otherwise activeIndex can dangle past the new count).
-      const resultsKey = matches.map((city) => city.name).join(" ");
+      // Tile arrivals and filter changes can re-render the shell between
+      // pointerdown and click. Keep unchanged options mounted and focusable.
+      const resultsKey = matches.map(city =>
+        city.id + (state.trip.includes(city.id) ? "*" : "")
+      ).join("|");
       if (resultsKey !== lastResultsKey) {
         lastResultsKey = resultsKey;
-        if (activeIndex >= matches.length) {
-          activeIndex = -1;
-        }
+        activeIndex = -1;
+        dropdownNode.replaceChildren(
+          ...matches.map((city, index) =>
+            renderResult(city, state.trip.includes(city.id), index, ctx.showInterest)
+          )
+        );
       }
-
-      // Replace dropdown contents.
-      dropdownNode.replaceChildren(
-        ...matches.map((city, index) =>
-          renderResult(city, state.trip.includes(city.id), index, ctx.showInterest)
-        )
-      );
       dropdownNode.style.display = showDropdown ? "block" : "none";
       inputNode.setAttribute("aria-expanded", showDropdown ? "true" : "false");
       syncActiveDescendant();
 
       // Explanatory note when there is nothing to list.
       const waiting = wantOpen && matches.length === 0 && (state.searchPending || state.searchSettledQuery !== query);
-      const answeredEmpty =
-        wantOpen && matches.length === 0 && !state.searchPending && state.searchSettledQuery === query;
       setSearchingTimer(waiting);
 
       let liveText = "";
-      if (answeredEmpty) {
-        const explanation = explainNoResult(query, ctx.coveredCountries);
-        noteNode.replaceChildren(
-          html`
-            <p class="sr-note-title">${explanation.message}</p>
-            <p class="sr-note-hint">Covered today: ${formatCountryList(ctx.coveredCountries)}.</p>
-          `
-        );
+      if (explanation && matches.length === 0) {
+        const previous = ctx.graph.cityMap[state.trip[(insertAt ?? state.trip.length) - 1] ?? ""];
+        const from = previous ? [previous.name, previous.country].join(", ") : undefined;
+        const to = explanation.country && explanation.kind !== "uncovered-country"
+          ? [query, explanation.country].join(", ") : query;
+        const href = transitDirections(to, from);
+        const showTracks = ctx.showInfrastructure;
+        const noteKey = href + explanation.message;
+        if (noteKey !== lastNoteKey) {
+          lastNoteKey = noteKey;
+          const tracks = showTracks && trackCountry
+            ? html`<button type="button" class="track-map-link" onclick=${() => {
+                ctx.search.setOpen(false);
+                endSearchSession(true);
+                showTracks(trackCountry);
+              }}>View railway tracks only</button>` : null;
+          noteNode.replaceChildren(
+            html`
+              <p class="sr-note-title">${explanation.message}</p>
+              ${tracks}
+              <a class="transit-link" href=${href} target="_blank" rel="noopener noreferrer">Check public transport on Google Maps ↗</a>
+              <p class="sr-note-hint">Stops in this dataset: ${formatCountryList(ctx.coveredCountries)}.</p>
+            `
+          );
+        }
         noteNode.style.display = "block";
-        liveText = `${explanation.message} Covered today: ${formatCountryList(ctx.coveredCountries)}.`;
+        liveText = `${explanation.message} Stops in this dataset: ${formatCountryList(ctx.coveredCountries)}.`;
       } else if (waiting && searchingNoteAllowed) {
+        lastNoteKey = "";
         noteNode.replaceChildren(html`<p class="sr-note-title">Searching…</p>`);
         noteNode.style.display = "block";
         liveText = "Searching";

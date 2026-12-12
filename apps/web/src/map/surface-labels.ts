@@ -4,7 +4,8 @@ import type { InternalLabelCandidate, MapPlannerState, VisibleCity } from "./sur
 export function buildLabelCandidate(
   visibleCity: VisibleCity,
   plannerState: MapPlannerState,
-  formatMinutes: (minutes: number | null | undefined) => string
+  formatMinutes: (minutes: number | null | undefined) => string,
+  mapWidth = Infinity
 ): InternalLabelCandidate {
   let className = "city-lbl";
   let text = visibleCity.city.name;
@@ -27,6 +28,16 @@ export function buildLabelCandidate(
     text = `${visibleCity.city.name} (${formatMinutes(visibleCity.travelTime)})`;
   }
 
+  let x = visibleCity.x + visibleCity.radius + 3;
+  if (visibleCity.inTrip && visibleCity.x > mapWidth / 2) {
+    // At 12px the monospace trip labels occupy just over 7px per
+    // character. Position before collision testing, without DOM reads.
+    const width = text.length * 8;
+    if (x + width > mapWidth - 64) {
+      x = Math.max(4, visibleCity.x - visibleCity.radius - 3 - width);
+    }
+  }
+
   return {
     className,
     fadeOpacity: visibleCity.fadeOpacity,
@@ -35,7 +46,7 @@ export function buildLabelCandidate(
     id: visibleCity.city.id,
     priority: labelPriority(visibleCity, plannerState),
     text,
-    x: visibleCity.x + visibleCity.radius + 3,
+    x,
     y: visibleCity.y - 7
   };
 }

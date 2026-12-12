@@ -203,6 +203,13 @@ jobs:
           path: lock-out/sources.lock.toml
           retention-days: 30
 
+      # The bundled guide covers outages. Successful category requests are
+      # cached independently so the next run only retries missing/stale sources.
+      - name: Refresh Wikidata sights
+        timeout-minutes: 12
+        continue-on-error: true
+        run: python3 tools/guide.py --cache-only
+
       # The raw cache is saved even when later steps fail, so a gate failure
       # does not throw away hours of downloads.
       - name: Save raw-source cache
@@ -250,6 +257,9 @@ jobs:
           target/release/aetrain-pipeline "${args[@]}"
           df -h . | tail -n 1
 
+      - name: Attach the cached journey guide
+        run: python3 tools/guide.py --offline --dataset dist-data
+
       - name: Read dataset version
         id: version
         run: |
@@ -272,9 +282,14 @@ jobs:
           [ "$HAS_PREVIOUS" = "true" ] && args+=(--previous-runtime previous-runtime)
           node scripts/check-dataset-gates.mjs "${args[@]}"
 
+      - name: Build dated departures from the gated railway sources
+        run: python3 tools/journey-data.py --release dist-data
+
       - name: Dry-run publish plan
         if: env.PUBLISH != 'true'
-        run: node scripts/publish-dataset.mjs --input dist-data --dry-run
+        run: |
+          node scripts/publish-dataset.mjs --input dist-data --dry-run
+          node scripts/publish-dataset.mjs --input data/build/release-schedules/public --no-current --dry-run
 
       # Hand the dataset to the publish job. Reached only when the gates step
       # succeeded (a failed gate fails the job before this point), so a
@@ -287,6 +302,7 @@ jobs:
           set -euo pipefail
           mkdir -p publish-bundle
           cp -R dist-data publish-bundle/dist-data
+          cp -R data/build/release-schedules/public publish-bundle/schedules
           cp refresh-reports/gates.json publish-bundle/gates.json
           echo "ready=true" >>"$GITHUB_OUTPUT"
 
@@ -427,6 +443,8 @@ jobs:
           bundled="$(jq -er .dataset_version publish-bundle/dist-data/datasets/current.json)"
           [ "$bundled" = "$DATASET_VERSION" ] \
             || { echo "::error::bundle version $bundled != built version $DATASET_VERSION"; exit 1; }
+          jq -e --arg version "$DATASET_VERSION" '.dataset_version == $version and .base_path == ("departures/" + $version + "/")' publish-bundle/schedules/datasets/current.json >/dev/null
+          node scripts/publish-dataset.mjs --input publish-bundle/schedules --no-current --dry-run
           node scripts/publish-dataset.mjs --input publish-bundle/dist-data --dry-run
 
       - name: Publish to R2
@@ -439,6 +457,7 @@ jobs:
           set -euo pipefail
           [ -n "$CLOUDFLARE_API_TOKEN" ] && [ -n "$CLOUDFLARE_ACCOUNT_ID" ] \
             || { echo "::error::CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID are not set in the data-publish environment"; exit 1; }
+          node scripts/publish-dataset.mjs --input publish-bundle/schedules --no-current --concurrency 8
           node scripts/publish-dataset.mjs --input publish-bundle/dist-data --concurrency 8
 
       - name: Job summary

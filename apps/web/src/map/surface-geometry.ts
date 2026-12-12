@@ -86,7 +86,8 @@ export function decimateWorldByGap(
     }
   }
   kept.push(points[points.length - 1]!);
-  return kept;
+  // Never reduce a real curve to the line joining its stations.
+  return kept.length === 2 ? points : kept;
 }
 
 export function computeEdgeWorldBbox(

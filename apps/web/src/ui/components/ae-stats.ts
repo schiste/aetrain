@@ -19,13 +19,14 @@ defineComponent("ae-stats", () => ({
           <div class="st"><b id="sv-s">0</b><small>Stops</small></div>
           <div class="st"><b id="sv-h">0h</b><small>Travel</small></div>
           <div class="st"><b id="sv-c">0</b><small>Countries</small></div>
-          <div class="st"><b id="sv-d">0km</b><small>Distance</small></div>
+          <div class="st"><b id="sv-d">0km</b><small title="Sum of direct distances between stops">Direct km</small></div>
         </div>
       `;
     }
 
     const state = ctx.state();
     const segments = ctx.segmentsOf(state);
+    const complete = segments.length === state.trip.length - 1 && segments.every(Boolean);
     const totalMinutes = segments.reduce(
       (sum: number, segment: PlannerSegment | null | undefined) =>
         sum + (segment?.time || 0),
@@ -64,9 +65,9 @@ defineComponent("ae-stats", () => ({
     return html`
       <div class="stats">
         <div class="st"><b id="sv-s">${String(state.trip.length)}</b><small>Stops</small></div>
-        <div class="st"><b id="sv-h">${formatMinutes(totalMinutes)}</b><small>Travel</small></div>
+        <div class="st"><b id="sv-h">${complete ? formatMinutes(totalMinutes) : "—"}</b><small>Travel</small></div>
         <div class="st"><b id="sv-c">${String(Object.keys(countries).length)}</b><small>Countries</small></div>
-        <div class="st"><b id="sv-d">${`${Math.round(distanceKm)}km`}</b><small>Distance</small></div>
+        <div class="st"><b id="sv-d">${Math.round(distanceKm).toLocaleString("en")}</b><small title="Sum of direct distances between stops">Direct km</small></div>
       </div>
     `;
   }

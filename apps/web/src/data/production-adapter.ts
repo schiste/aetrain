@@ -1,3 +1,4 @@
+import { hasRailShape } from "./rail-shape.ts";
 import { createDiagnostics } from "../app-shell/diagnostics.ts";
 import type {
   GeoPoint,
@@ -18,19 +19,8 @@ import {
 } from "./planner-dataset-contracts.ts";
 import { makeUndirectedRouteKey } from "./route-keys.ts";
 
-const FALLBACK_COUNTRY_LABELS: Record<string, string> = {
-  AT: "Austria",
-  CH: "Switzerland",
-  DE: "Germany",
-  ES: "Spain",
-  FR: "France",
-  LU: "Luxembourg",
-  ZZ: "Imported"
-};
-const countryDisplayNames: Intl.DisplayNames | null =
-  typeof Intl !== "undefined" && typeof Intl.DisplayNames === "function"
-    ? new Intl.DisplayNames(["en"], { type: "region" })
-    : null;
+import { countryLabel } from "./country-label.ts";
+
 const diagnostics = createDiagnostics("web/data/production-adapter");
 
 export function buildProductionPlannerData({
@@ -159,13 +149,7 @@ export function buildProductionPlannerData({
   const fallbackLocationByCityId = new Map<string, RawCityLocation>(
     rawCities.map((city) => [city.city_id, city.map_location ?? city.location])
   );
-  const geometryByDirectedKey = new Map<string, GeoPoint[]>();
-  for (const geometry of rawEdgeGeometries.geometries) {
-    geometryByDirectedKey.set(
-      `${geometry.from_city_id}->${geometry.to_city_id}`,
-      decodeGeometryPoints(geometry.points)
-    );
-  }
+  const geometryByDirectedKey = decodeRawEdgeGeometriesById(rawEdgeGeometries);
 
   const routeData: PlannerRouteData = {};
   const routePairs: RoutePair[] = [];
@@ -176,9 +160,7 @@ export function buildProductionPlannerData({
       continue;
     }
 
-    const directGeometry = geometryByDirectedKey.get(
-      `${edge.from_city_id}->${edge.to_city_id}`
-    );
+    const directGeometry = geometryByDirectedKey.get(geometryKey(from, to));
     let geometry: GeoPoint[];
     if (directGeometry) {
       geometry = directGeometry;
@@ -283,6 +265,7 @@ export function decodeRawEdgeGeometriesById(
 ): Map<string, GeoPoint[]> {
   const out = new Map<string, GeoPoint[]>();
   for (const geometry of rawEdgeGeometries.geometries) {
+    if (!hasRailShape(geometry)) continue;
     out.set(
       geometryKey(geometry.from_city_id, geometry.to_city_id),
       decodeGeometryPoints(geometry.points)
@@ -297,7 +280,7 @@ export function decodeRawEdgeGeometryLods(
 ): Map<string, number> {
   const out = new Map<string, number>();
   for (const geometry of rawEdgeGeometries.geometries) {
-    if (geometry.lod !== undefined) {
+    if (geometry.lod !== undefined && hasRailShape(geometry)) {
       out.set(geometryKey(geometry.from_city_id, geometry.to_city_id), geometry.lod);
     }
   }
@@ -307,18 +290,6 @@ export function decodeRawEdgeGeometryLods(
 /** Directed `"<fromId> <toId>"` key. Ids never contain spaces. */
 export function geometryKey(fromId: string, toId: string): string {
   return `${fromId} ${toId}`;
-}
-
-function countryLabel(countryCode: string | null | undefined): string {
-  const normalizedCode = String(countryCode || "").trim().toUpperCase();
-  if (!normalizedCode) {
-    return "Unknown";
-  }
-  return (
-    countryDisplayNames?.of(normalizedCode) ||
-    FALLBACK_COUNTRY_LABELS[normalizedCode] ||
-    normalizedCode
-  );
 }
 
 function deriveInterest(degree: number): number {

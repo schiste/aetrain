@@ -330,3 +330,9 @@ prune versions older than a few releases periodically.
   `europe-customer-facing` (release-scope aggregate) can be built by setting
   `DATA_REFRESH_TARGET`, but it exports no web-debug projection, so
   `--dataset-out` would produce no layout for it.
+
+## Dated departures
+
+The release job runs `python3 tools/journey-data.py --release dist-data` after the rail gates. The builder reads stop identities from that version's normalized rail services and checks the raw source archive hashes against its attribution records. It uses Python 3.11 or later. The local Europe trial has a separate cache and separate output.
+
+The publisher uploads the verified schedules to `departures/<dataset_version>/` before advancing the rail dataset. Its staging pointer is local metadata only. Always use `--no-current` for schedules. The browser requests departures for the version of the active map, so rollback switches both together. For a local verification run, use `node scripts/publish-dataset.mjs --input data/build/release-schedules/public --no-current --dry-run`. Set `AETRAIN_WRANGLER=wrangler` to use an installed Wrangler CLI for uploads.

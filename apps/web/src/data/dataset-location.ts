@@ -20,6 +20,7 @@ export interface DatasetPointer {
   generated_at?: string;
   manifest_path?: string;
   manifest_sha256?: string;
+  journey_guide?: boolean;
 }
 
 export interface ResolvedDataset {

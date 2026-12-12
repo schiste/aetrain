@@ -66,6 +66,7 @@ mod export;
 mod layout_export;
 mod merge_records;
 mod name_matching;
+mod preview_tracks;
 mod quality_report;
 mod quarantine;
 mod registry_overlay;
@@ -148,6 +149,8 @@ pub struct AdapterBuildRequest<'a> {
 /// Optional inputs of a pipeline build that are not part of the manifest.
 #[derive(Clone, Debug, Default)]
 pub struct PipelineBuildOptions {
+    pub reuse_rail_network: Option<PathBuf>,
+    pub preview_only: bool,
     /// Previous production runtime directory (e.g.
     /// `apps/web/public/data/production`). When set, aggregate targets
     /// compare their cities against `<dir>/cities.json` and publish
@@ -313,6 +316,8 @@ pub fn build_pipeline_target_with_options(
         enrich_build_artifacts(manifest_dir, &mut artifacts)?;
     let source_snapshots = artifacts.canonical.meta.source_snapshots.clone();
     export_pipeline_target(ExportPipelineTargetRequest {
+        reuse_rail_network: options.reuse_rail_network.as_deref(),
+        preview_only: options.preview_only,
         manifest,
         manifest_dir,
         target,

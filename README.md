@@ -5,32 +5,9 @@
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](./LICENSE)
 [![Status: prototype](https://img.shields.io/badge/status-early%20prototype-orange.svg)](#project-status)
 
-<!--
-TODO(you): write the project pitch here. 3-5 sentences, no more.
+Plan a multi-stop rail trip on an interactive map. Search for cities, compare connections and explore detours. The planner uses published timetable snapshots. Check travel dates, disruptions and tickets with the operator.
 
-This block is the most important text in the repo: it's what someone sees in
-the first 10 seconds on GitHub, in social previews, and in search results.
-The decision is yours, not the converter's, because positioning is a
-product/voice call:
-
-  - Who is this *for*? (Trip planners? OSS rail-data folks? Curious devs?)
-  - What does it *do* in one sentence a non-technical reader can grasp?
-  - What makes it *different* from existing tools (interrail.eu, Rome2Rio,
-    Google Maps)?
-
-Suggested shape (5-10 lines):
-
-  Aetrain helps you plan multi-stop European rail trips visually. Pick cities
-  on an interactive map; Aetrain calculates routes, suggests interesting
-  detours along the way, and filters destinations by travel time, popularity,
-  or population. Built on a curated dataset of 369 cities and 748 connections
-  derived from public GTFS feeds, it runs as a single static page with no
-  external services or tracking.
-
-Replace the placeholder paragraph below with your version.
--->
-
-**Aetrain is an early-stage build.** _A clear pitch goes here — see the comment above._
+**Coverage varies by route.** The [local Europe preview](docs/europe-preview.md) adds candidate timetables, including Great Britain and Eurostar, to the existing network. Its data is separate from the public release.
 
 ## Project status
 

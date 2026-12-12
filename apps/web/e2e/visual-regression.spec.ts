@@ -69,7 +69,6 @@ async function pickSearchResult(page: Page, city: string): Promise<void> {
 
 /** Make rendering deterministic before capturing: no motion, fonts loaded. */
 async function stabilize(page: Page): Promise<void> {
-  await page.emulateMedia({ reducedMotion: "reduce" });
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
 }
 
@@ -119,6 +118,9 @@ test.describe("aetrain visual regression", () => {
   // The waits above (dataset 30s + geometry augmentation 150s + capture) exceed
   // the global 30s test budget on slow CI runners; size the budget to match.
   test.describe.configure({ timeout: 300_000 });
+  // Apply before navigation. Intermediate animation frames can give
+  // different neighbouring labels priority in the collision pass.
+  test.use({ reducedMotion: "reduce" });
 
   test("empty load on desktop renders the unpopulated shell", async ({
     page
@@ -161,10 +163,8 @@ test.describe("aetrain visual regression", () => {
     await pickSearchResult(page, "Paris");
     await expect(page.locator("#tl .ts")).toHaveCount(2);
 
-    // The segment-reveal animation runs for ~120ms. Wait twice that to
-    // settle plus give the map's segment tween room to land.
-    await page.waitForTimeout(600);
-
+    await expect(page.locator("#tl .tt:not(.pending):not(.err)")).toBeVisible();
+    await expect(page.locator(".lc-ops").first()).toBeVisible();
     await maskedScreenshot(page, "trip-two-stops-desktop.png", testInfo);
   });
 
@@ -181,8 +181,7 @@ test.describe("aetrain visual regression", () => {
     await waitForGeometryAugmented(page);
     await page.waitForTimeout(400);
 
-    // Capture the top half of the viewport so we get the sidebar in its
-    // mobile-collapsed shape without including the map's entire body.
+    // The mobile sheet is anchored at the bottom of the map.
     const viewport = page.viewportSize();
     if (!viewport) {
       throw new Error("Mobile viewport size unavailable");
@@ -194,7 +193,7 @@ test.describe("aetrain visual regression", () => {
       mask: maskLocators(page),
       clip: {
         x: 0,
-        y: 0,
+        y: Math.ceil(viewport.height / 2),
         width: viewport.width,
         height: Math.floor(viewport.height / 2)
       }
@@ -216,10 +215,7 @@ test.describe("aetrain visual regression", () => {
     // mapSurface.flyToCity under the hood — same path as a marker click).
     await pickSearchResult(page, "Paris");
 
-    // The map's camera animation default is ~500ms; wait twice that so
-    // the camera has fully settled before snapshotting.
-    await page.waitForTimeout(1200);
-
+    await expect(page.locator(".trip-lbl", { hasText: "1. Paris" })).toBeVisible();
     const map = page.locator("#map");
     await maskedScreenshot(map, "zoom-to-paris-desktop.png", testInfo);
   });
@@ -235,11 +231,7 @@ test.describe("aetrain visual regression", () => {
     await page.goto("/");
     await waitForDatasetReady(page);
 
-    // The interest slider is always mounted (no stops required) and lives
-    // inside the filters <details open> block, so it is keyboard-focusable
-    // on first paint. Bumping it three steps gives a deterministic,
-    // visible change to the trailing label without depending on the
-    // dual-range geometry.
+    await page.locator(".filters summary").click();
     const interestSlider = page.locator("#f-int");
     await expect(interestSlider).toBeVisible({ timeout: 5_000 });
     await interestSlider.focus();

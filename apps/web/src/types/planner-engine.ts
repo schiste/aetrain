@@ -176,12 +176,12 @@ export interface PlannerEngine {
    * geometry. Resolves once the worker has merged the new geometry index
    * — the next derive call will produce route polylines with curves.
    */
-  augmentGeometry(rawEdgeGeometries: RawEdgeGeometries): Promise<void>;
+  augmentGeometry(rawEdgeGeometries: RawEdgeGeometries): Promise<PlannerEdge[]>;
   /**
    * Drop streamed geometry for evicted tiles (see PlannerModel.releaseGeometry).
    * Optional so engines/mocks that predate tile streaming stay valid.
    */
-  releaseGeometry?(pairs: Array<[string, string]>): Promise<void>;
+  releaseGeometry?(pairs: Array<[string, string]>): Promise<PlannerEdge[]>;
 }
 
 // Convenience re-exports so consumers can pull dataset shapes from one place.

@@ -157,7 +157,7 @@ export function buildRenderPlan(ctx: SurfaceContext,
   const hasLegFilter = plannerState.trip.length >= 1;
   const legFilterActive =
     hasLegFilter &&
-    (plannerState.legMin > 0 || plannerState.legMax < plannerState.legDynMax);
+    (plannerState.directTimes !== undefined || plannerState.legMin > 0 || plannerState.legMax < plannerState.legDynMax);
 
   let shown = 0;
   let reachable = 0;
@@ -247,7 +247,7 @@ export function buildRenderPlan(ctx: SurfaceContext,
       culledOffNetwork += 1;
     }
 
-    const travelTime = plannerState.distFromLast[city.id];
+    const travelTime = (plannerState.directTimes ?? plannerState.distFromLast)[city.id];
     if (visible && hasLegFilter && !pinnedToRoute) {
       if (travelTime !== undefined && travelTime !== Infinity) {
         if (travelTime < plannerState.legMin || travelTime > plannerState.legMax) {
@@ -322,7 +322,7 @@ export function buildRenderPlan(ctx: SurfaceContext,
       continue;
     }
 
-    labelCandidates.push(buildLabelCandidate(visibleCity, plannerState, ctx.formatMinutes));
+    labelCandidates.push(buildLabelCandidate(visibleCity, plannerState, ctx.formatMinutes, frame.size.x));
   }
 
   const labels: InternalLabelCandidate[] = includeLabels

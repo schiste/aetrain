@@ -735,7 +735,7 @@ pub(crate) fn build_sncf_dataset_with_rail_geometry_tiers(
     let (gtfs_stations, stop_to_station_key, gtfs_stop_drops) = load_gtfs_stations(gtfs_path)?;
     let all_gtfs_stations = gtfs_stations.clone();
     let trip_descriptors = load_trip_descriptors_from_gtfs(gtfs_path, gtfs_source_id)?;
-    let shapes_by_id = load_gtfs_shapes_from_gtfs(gtfs_path)?;
+    let shapes_by_id = load_gtfs_shapes_from_gtfs(gtfs_path, &trip_descriptors)?;
     let used_station_keys =
         collect_used_station_keys(gtfs_path, &trip_descriptors, &stop_to_station_key)?;
     let gtfs_stations = gtfs_stations
@@ -977,7 +977,7 @@ pub(crate) fn build_gtfs_basic_dataset_with_rail_geometry_tiers(
     let (gtfs_stations, stop_to_station_key, gtfs_stop_drops) = load_gtfs_stations(gtfs_path)?;
     let all_gtfs_stations = gtfs_stations.clone();
     let trip_descriptors = load_trip_descriptors_from_gtfs(gtfs_path, gtfs_source_id)?;
-    let shapes_by_id = load_gtfs_shapes_from_gtfs(gtfs_path)?;
+    let shapes_by_id = load_gtfs_shapes_from_gtfs(gtfs_path, &trip_descriptors)?;
     let used_station_keys =
         collect_used_station_keys(gtfs_path, &trip_descriptors, &stop_to_station_key)?;
     let gtfs_stations = gtfs_stations
@@ -2611,7 +2611,19 @@ fn collect_source_non_rail_trip_ids(
     Ok(trip_ids)
 }
 
-fn load_gtfs_shapes_from_gtfs(gtfs_path: &Path) -> Result<HashMap<String, Vec<GeoPoint>>> {
+fn load_gtfs_shapes_from_gtfs(
+    gtfs_path: &Path,
+    trips: &HashMap<String, TripDescriptor>,
+) -> Result<HashMap<String, Vec<GeoPoint>>> {
+    // National multimodal feeds can contain gigabytes of non-rail geometry.
+    // Trip descriptors have already been filtered to supported routes.
+    let mut used = trips
+        .values()
+        .filter_map(|trip| trip.shape_id.as_deref())
+        .collect::<HashSet<_>>();
+    if used.is_empty() {
+        return Ok(HashMap::new());
+    }
     let file =
         File::open(gtfs_path).with_context(|| format!("failed to open {}", gtfs_path.display()))?;
     let mut archive = ZipArchive::new(file).context("failed to open GTFS archive")?;
@@ -2623,8 +2635,30 @@ fn load_gtfs_shapes_from_gtfs(gtfs_path: &Path) -> Result<HashMap<String, Vec<Ge
     };
     let mut reader = ReaderBuilder::new().trim(Trim::All).from_reader(shapes);
     let mut shapes_by_id = HashMap::<String, Vec<(u32, GeoPoint)>>::new();
-    for row in reader.deserialize::<GtfsShapeRow>() {
-        let row = row.context("failed to parse GTFS shape row")?;
+    let headers = reader.byte_headers()?.clone();
+    let id_index = headers
+        .iter()
+        .position(|field| field == b"shape_id")
+        .context("missing shape_id in GTFS shapes")?;
+    let mut record = ByteRecord::new();
+    while reader.read_byte_record(&mut record)? {
+        let Some(id) = record.get(id_index).and_then(trim_ascii_bytes_to_str) else {
+            continue;
+        };
+        if !used.contains(id) {
+            continue;
+        }
+        let row: GtfsShapeRow = record
+            .deserialize(Some(&headers))
+            .context("failed to parse GTFS shape row")?;
+        // Trafiklab uses (0, 0) as a missing-coordinate sentinel. Reject
+        // the entire shape, including subsequent rows, so we never join
+        // unrelated segments across the gap. Normal geometry fallback applies.
+        if row.shape_pt_lat == 0.0 && row.shape_pt_lon == 0.0 {
+            used.remove(id);
+            shapes_by_id.remove(id);
+            continue;
+        }
         let point = validate_lat_lon(row.shape_pt_lat, row.shape_pt_lon)
             .with_context(|| format!("invalid GTFS shape point in shape {}", row.shape_id))?;
         shapes_by_id
@@ -7666,6 +7700,32 @@ T1,09:05:00,09:05:00,S2,2\n",
         assert_eq!(stations[0].operators, vec!["ÖBB", "Westbahn"]);
         assert_eq!(stations[1].operators, vec!["ÖBB", "Westbahn"]);
         assert!(stations[2].operators.is_empty());
+    }
+
+    #[test]
+    fn only_rail_trip_shapes_without_coordinate_gaps_are_loaded() {
+        let path = write_test_gtfs_zip(
+            "aetrain-filter-shapes.zip",
+            &[(
+                "shapes.txt",
+                "shape_pt_lat,shape_id,shape_pt_lon,shape_pt_sequence\n51,bus,2,1\n52,rail,3,1\n53,gap,4,1\n0,gap,0,2\n54,gap,5,3\n",
+            )],
+        )
+        .unwrap();
+        let trips = HashMap::from(["rail", "gap"].map(|id| {
+            (
+                id.to_string(),
+                TripDescriptor {
+                    route_id: "R1".into(),
+                    route_type: 2,
+                    shape_id: Some(id.into()),
+                },
+            )
+        }));
+        let shapes = load_gtfs_shapes_from_gtfs(&path, &trips).unwrap();
+        assert_eq!(shapes.len(), 1);
+        assert_eq!(shapes["rail"].len(), 1);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
