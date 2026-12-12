@@ -136,7 +136,9 @@ defineComponent("ae-filters", (host) => {
     intRow.append(intLabel, intInput, intSpan);
     fc.append(
       intRow,
-      makeHelp("fh-int", "Show stops at or above this interest score. 1 includes unscored stops.")
+      makeHelp("fh-int", ctx.cities[0]?.wiki !== undefined
+        ? "Show stops at or above this Wikimedia interest score. 1 includes unscored stops."
+        : "Hide cities rated below this on the map (1 shows all, 10 only the top sights).")
     );
 
     // Pop row
