@@ -1,14 +1,41 @@
 import { defineComponent } from "../runtime/component.ts";
 import { tryUseAppContext } from "../runtime/context.ts";
 import { effect } from "../runtime/signal.ts";
+import { formatLeg } from "../runtime/format.ts";
 import { html } from "../runtime/html.ts";
 import "../../journey/launch.css";
 
 defineComponent("ae-journey", (host) => {
   const stop = effect(() => {
-    const direct = tryUseAppContext()?.state().directTimes;
+    const ctx = tryUseAppContext();
+    const state = ctx?.state();
     const clear = host.querySelector<HTMLElement>(".jr-direct");
-    if (clear) clear.hidden = !direct;
+    if (clear) clear.hidden = !state?.directTimes;
+    const tools = host.querySelector<HTMLElement>(".time-tools");
+    if (!tools || !state || !ctx) return;
+    const city = ctx.graph.cityMap[state.trip.at(-1) ?? ""];
+    tools.hidden = !city;
+    if (!city) return;
+    const toggle = tools.querySelector("button")!;
+    const label = "Travel time from " + city.name;
+    const caption = toggle.querySelector("span")!;
+    if (caption.textContent !== label) {
+      caption.textContent = label;
+      toggle.title = "Show estimated travel times from " + city.name + " on the map";
+    }
+    toggle.setAttribute("aria-pressed", String(state.showTravelTimes !== false));
+    const select = tools.querySelector("select")!;
+    const { legMin, legMax, legDynMax } = state;
+    const key = [legMin, legMax, legDynMax].join(":");
+    if (select.dataset.range === key) return;
+    select.dataset.range = key;
+    const limits = [30, 60, 120, 180, 240, 360, 480].filter(m => m < legDynMax);
+    const all = !legMin && legMax === legDynMax;
+    const custom = !all && (legMin > 0 || !limits.includes(legMax));
+    select.replaceChildren(new Option("Any time", "all"),
+      ...limits.map(m => new Option("≤ " + formatLeg(m), String(m))));
+    if (custom) select.add(new Option(formatLeg(legMin) + " – " + formatLeg(legMax), "custom"));
+    select.value = all ? "all" : custom ? "custom" : String(legMax);
   });
   let dispose: (() => void) | undefined;
   let launch: ((cityId?: string, tool?: "Trains" | "Places") => Promise<void>) | undefined;
@@ -36,7 +63,7 @@ defineComponent("ae-journey", (host) => {
           );
         }
       };
-      return html`<nav class="journey-nav" aria-label="Rail planner">
+      return html`<div class="map-tools"><nav class="journey-nav" aria-label="Rail planner">
           <button class="journey-open" aria-haspopup="dialog" onclick=${() => launch?.()}>
             <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="6" r="3"/><circle cx="19" cy="18" r="3"/><path d="M8 6h9a3 3 0 0 1 0 6H7a3 3 0 0 0 0 6h9"/></svg>
             Plan journey
@@ -50,6 +77,19 @@ defineComponent("ae-journey", (host) => {
             Places
           </button>
         </nav>
+        <div class="time-tools" hidden>
+          <button type="button" aria-controls="map" aria-pressed="true"
+            onclick=${() => ctx.store.setTravelTimesVisible(ctx.store.getState().showTravelTimes === false)}>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></svg>
+            <span>Travel time</span><i aria-hidden="true"></i>
+          </button>
+          <select aria-label="Maximum travel time from current stop" title="Filter destinations by travel time"
+            onchange=${(event: Event) => {
+              const value = (event.target as HTMLSelectElement).value;
+              if (value === "custom") return;
+              ctx.store.setLegRange({ min: 0, max: value === "all" ? ctx.store.getState().legDynMax : Number(value) });
+            }}></select>
+        </div></div>
         <button hidden class="jr-direct" onclick=${() => ctx.store.setDirectTimes()}>
           Direct only ×
         </button>

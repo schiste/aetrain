@@ -31,7 +31,7 @@ export function summarizePlannerRenderState(state: MapPlannerState): PlannerStat
     // (which already varies frame.key), so filterPop alone wouldn't capture
     // the switch.
     filterKey: `${state.filterInterest}:${state.filterPop}:${state.popFilterManual ? "m" : "a"}`,
-    legKey: `${state.legMin}:${state.legMax}:${state.legDynMax}`,
+    legKey: `${state.legMin}:${state.legMax}:${state.legDynMax}:${state.showTravelTimes !== false}`,
     segmentsRef: state.segments,
     tripKey: state.trip.join("\u0000")
   };

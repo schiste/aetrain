@@ -1,8 +1,21 @@
-.journey-nav {
+.map-tools {
   position: absolute;
   z-index: 850;
   left: calc(var(--panel) + 18px);
   top: 16px;
+  max-width: calc(100vw - var(--panel) - 90px);
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  pointer-events: none;
+}
+#app:not([data-empty]) ae-map-loader { top: 76px; }
+@media (max-width: 1240px) {
+  #app:not([data-empty]) ae-map-loader { top: 136px; }
+}
+.journey-nav, .time-tools {
+  pointer-events: auto;
   display: flex;
   gap: 2px;
   padding: 4px;
@@ -11,7 +24,7 @@
   border-radius: 12px;
   box-shadow: 0 4px 18px #0003;
 }
-.journey-nav button {
+.journey-nav button, .time-tools button {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -25,7 +38,8 @@
   font: 500 15px var(--ae-font-display);
   cursor: pointer;
 }
-.journey-nav svg {
+.journey-nav svg, .time-tools svg {
+  flex: none;
   width: 18px;
   height: 18px;
   fill: none;
@@ -51,7 +65,7 @@
   backdrop-filter: blur(3px);
 }
 @media (max-width: 800px) {
-  .journey-nav { top: 8px; left: 8px; max-width: calc(100vw - 68px); }
+  .map-tools { top: 8px; left: 8px; max-width: calc(100vw - 16px); flex-direction: column; }
   .journey-nav button { padding: 0 9px; font-size: 14px; gap: 5px; white-space: nowrap; }
 }
 @media (max-width: 410px) {
@@ -65,7 +79,7 @@
   position: absolute;
   z-index: 850;
   left: calc(var(--panel) + 18px);
-  top: 74px;
+  top: 78px;
   border: 1px solid var(--ae-accent);
   background: var(--ae-bg);
   color: var(--ae-accent);
@@ -78,6 +92,33 @@
   .jr-direct {
     left: 12px;
   }
+}
+@media (max-width: 1240px) {
+  .map-tools { flex-direction: column; }
+  .jr-direct { top: 134px; }
+}
+.time-tools {
+  max-width: min(360px, calc(100vw - 16px));
+  min-width: 0;
+  align-items: center;
+}
+.time-tools button { font-size: 14px; padding: 0 10px; min-width: 0; }
+.time-tools button span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.time-tools i { flex: none; background: #617185; width: 28px; padding: 3px; border-radius: 12px; }
+.time-tools i::before { content: ""; display: block; width: 10px; height: 10px; border-radius: 50%; background: white; }
+.time-tools [aria-pressed=true] i { background: #ffbc45; }
+.time-tools [aria-pressed=true] i::before { transform: translateX(12px); background: #101a28; }
+.time-tools [aria-pressed=true] svg { color: #ffbc45; }
+.time-tools select {
+  max-width: 110px;
+  flex: none;
+  background: #233247;
+  border: none;
+  border-radius: 7px;
+  color: var(--ae-fg);
+  min-height: 44px;
+  font: 500 14px var(--ae-font-display);
+  padding-left: 8px;
 }
 .stop-guide {
   display: block;

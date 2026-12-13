@@ -24,6 +24,7 @@ export function buildLabelCandidate(
   }
 
   if (
+    plannerState.showTravelTimes !== false &&
     plannerState.trip.length >= 1 &&
     !visibleCity.inTrip &&
     visibleCity.travelTime !== undefined &&

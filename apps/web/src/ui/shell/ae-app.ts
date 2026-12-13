@@ -871,7 +871,7 @@ function fitPlannerView(
       animate: tripCities.length > 0,
       maxZoom: tripCities.length > 0 ? 8 : 7,
       insets: {
-        top: tripCities.length > 1 ? 94 : 66,
+        top: tripCities.length > 1 ? (window.innerWidth <= 1240 ? 144 : 94) : 66,
         bottom: compact ? 122 : 108,
         // The fit and zoom buttons occupy the rightmost 58 px. Leave
         // another marker radius and a touch gap on selected journeys.

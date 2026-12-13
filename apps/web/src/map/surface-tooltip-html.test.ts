@@ -59,6 +59,8 @@ test("city tooltip shows travel time only for non-trip cities when a trip exists
   const args = [escapeHtml, formatMinutes, formatPopulation, (id: string) => `City ${id}`] as const;
   const withTime = buildTooltipHtml(hit("Lyon", 95), state(["a"]), ...args);
   assert.ok(withTime.includes("95min from City a"));
+  const off = { ...state(["a"]), showTravelTimes: false };
+  assert.ok(!buildTooltipHtml(hit("Lyon", 95), off, ...args).includes("95min"));
   assert.ok(withTime.includes("ae-map-tooltip__ok"));
   assert.ok(!buildTooltipHtml(hit("Lyon", 95), state([]), ...args).includes("from"));
   assert.ok(!buildTooltipHtml(hit("Lyon", 95), state(["c1"]), ...args).includes("from"));
