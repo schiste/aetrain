@@ -91,6 +91,7 @@ export interface PlannerStore {
    */
   insertStop(index: number, id: string): Promise<boolean>;
   reorderTrip(fromIndex: number, toIndex: number): Promise<boolean>;
+  startTrip(ids: string[]): Promise<boolean>;
   applyOrder(order: string[]): Promise<boolean>;
   clearTrip(): Promise<boolean>;
   /** Sets days in a trip city (0 clears it). Ignored for cities not in the trip. */
@@ -458,6 +459,12 @@ export function createPlannerStore({
         const target = toIndex > fromIndex ? toIndex - 1 : toIndex;
         trip.splice(target, 0, moved);
       });
+    },
+    startTrip(ids: string[]): Promise<boolean> {
+      if (state.trip.length || !ids.length || ids.some(id => !knownCityIds.has(id))) {
+        return Promise.resolve(false);
+      }
+      return mutateTrip(trip => trip.push(...ids));
     },
     applyOrder(order: string[]): Promise<boolean> {
       const expected = [...state.trip].sort();

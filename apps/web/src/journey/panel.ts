@@ -1,3 +1,4 @@
+import { journeyStarters } from "./starters.ts";
 import { cityInterest } from "./interest.ts";
 import { html } from "../ui/runtime/html.ts";
 import type { AppContext } from "../ui/runtime/context.ts";
@@ -33,7 +34,7 @@ function read() {
   }
   return memory;
 }
-export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: string, focusId?: string) {
+export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: string, focusId?: string, tool?: Tab) {
   const data = read(),
     saved = new Set(data.saved);
   const city = (id: string) => ctx.graph.cityMap[id]!;
@@ -62,7 +63,7 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
   const closeToTrip = (id: string) => trip.some((stop) => haversine(city(stop), city(id)) < 10);
   let distances: ReturnType<typeof network> | undefined;
   const travel = (a: string, b: string) => (distances ??= network(ctx.graph))(a, b);
-  let tab: Tab = focusId ? "Places" : trip.length > 1 ? "Route" : "Explore",
+  let tab: Tab = tool ?? (focusId ? "Places" : trip.length > 1 ? "Route" : "Explore"),
     hours = 4,
     direct = !!ctx.store.getState().directTimes,
     theme = "All",
@@ -159,20 +160,38 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
       ctx.fitTrip?.();
     }
   }
+  async function start(ids: string[]) {
+    if (pendingOrder) return;
+    pendingOrder = ids;
+    try {
+      if (await ctx.store.startTrip(ids) && dialog.open) {
+        trip.push(...ids);
+        ctx.fitTrip?.();
+        go(tab, 0);
+      }
+    } finally {
+      pendingOrder = undefined;
+    }
+  }
   function needTrip() {
-    return html`<h3>${trip.length ? "Choose a destination" : "Where will you start?"}</h3>
-      <p>
-        ${trip.length
+    const { cities, pairs } = journeyStarters(ctx.cities);
+    const trains = tab === "Trains";
+    const places = tab === "Places";
+    return html`<h3>${trip.length ? "Choose a destination" : trains ? "Find a train" : places ? "Explore a city" : "Where will you start?"}</h3>
+      <p>${trip.length
           ? "Explore train journeys from " + name(trip[0]!) + ", or search the map for your next stop."
-          : "Pick a city to see how far you can travel by rail."}
-      </p>
+          : places ? "Add a stop to see nearby sights and detours."
+          : trains ? "Add a departure and destination to check train times."
+          : "Pick a city to see how far you can travel by rail."}</p>
       <div class="jr-row">
-        <button class="primary" onclick=${search}>Search cities</button> ${trip.length
+        <button class="primary" onclick=${search}>Search cities</button>
+        ${trip.length
           ? html`<button onclick=${() => go("Explore")}>Explore nearby</button>`
-          : ["London", "Paris", "Bruxelles", "Amsterdam", "Berlin", "Wien"].map((n) => {
-              const c = ctx.cities.find((c) => c.name === n);
-              return c ? html`<button onclick=${() => insert(c.id)}>${n}</button>` : null;
-            })}
+          : trains
+            ? pairs.map(pair => html`<button onclick=${() => start(pair.map(c => c.id))}>
+                ${pair.map(c => c.name).join(" → ")}
+              </button>`)
+            : cities.map(c => html`<button onclick=${() => start([c.id])}>${c.name}</button>`)}
       </div>`;
   }
   function explore() {

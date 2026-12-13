@@ -8,13 +8,17 @@ export function buildLabelCandidate(
   mapWidth = Infinity
 ): InternalLabelCandidate {
   let className = "city-lbl";
-  let text = visibleCity.city.name;
+  // The marker supplies geographic context. Keep full qualifiers in search and tooltips.
+  const {name, country} = visibleCity.city;
+  const suffix = " (" + country + ")";
+  const shortName = name.endsWith(suffix) ? name.slice(0, -suffix.length) : name.split(" (towards ")[0]!;
+  let text = shortName;
   if (visibleCity.inTrip) {
     className = "city-lbl trip-lbl";
-    text = `${plannerState.trip.indexOf(visibleCity.city.id) + 1}. ${visibleCity.city.name}`;
+    text = `${plannerState.trip.indexOf(visibleCity.city.id) + 1}. ${shortName}`;
   } else if (visibleCity.inRoutePath) {
     className = "city-lbl trip-lbl";
-    text = `via ${visibleCity.city.name}`;
+    text = `via ${shortName}`;
   } else if (visibleCity.city.interest >= 9) {
     className = "city-lbl top";
   }
@@ -25,7 +29,7 @@ export function buildLabelCandidate(
     visibleCity.travelTime !== undefined &&
     visibleCity.travelTime < Infinity
   ) {
-    text = `${visibleCity.city.name} (${formatMinutes(visibleCity.travelTime)})`;
+    text = `${shortName} (${formatMinutes(visibleCity.travelTime)})`;
   }
 
   let x = visibleCity.x + visibleCity.radius + 3;
@@ -53,10 +57,10 @@ export function buildLabelCandidate(
 
 export function labelPriority(visibleCity: VisibleCity, plannerState: MapPlannerState): number {
   if (visibleCity.inTrip) {
-    return 100_000 - plannerState.trip.indexOf(visibleCity.city.id);
+    return 300_000 - plannerState.trip.indexOf(visibleCity.city.id);
   }
   if (visibleCity.inRoutePath) {
-    return 90_000;
+    return 200_000;
   }
 
   return visibleCity.city.interest * 10_000 + visibleCity.city.pop / 1000;

@@ -123,13 +123,14 @@ defineComponent("ae-sidebar", (host) => {
           <div class="side-main">
             <div class="sh">
               <h1 class="wordmark">Aetrain</h1>
-              <div class="source-meta" id="source-meta">${ctx ? ctx.datasetMeta.peek() : "Loading dataset…"}</div>
+              <h2 class="start-title">Where to?</h2>
             </div>
             <ae-search></ae-search>
             <ae-filters></ae-filters>
             <ae-stats></ae-stats>
             <ae-trip-list></ae-trip-list>
             <ae-trip-timeline></ae-trip-timeline>
+            <div class="source-meta" id="source-meta">${ctx ? ctx.datasetMeta.peek() : "Loading dataset…"}</div>
           </div>
           <div class="actions" role="group" aria-label="Trip actions">
             <button

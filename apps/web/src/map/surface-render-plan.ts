@@ -317,7 +317,7 @@ export function buildRenderPlan(ctx: SurfaceContext,
       inTrip ||
       inRoutePath ||
       (city.interest >= frame.lod.labelThreshold.interest &&
-        city.pop >= frame.lod.labelThreshold.pop);
+        (city.pop >= frame.lod.labelThreshold.pop || (city.wiki?.[1] ?? 0) >= 100));
     if (!showLabel) {
       continue;
     }
