@@ -121,18 +121,22 @@ self.addEventListener("message", async (event: MessageEvent<IncomingMessage>) =>
       );
       model = built.model;
       activeEngineKind = built.engineKind;
+      // Indexed construction rejects malformed rows and retains every
+      // parallel connection. No second JS graph is needed to prove parity.
+      const indexed = activeEngineKind === "wasm" ? plannerArtifacts?.indexed : undefined;
       diagnostics.info("planner worker initialized model", {
         engine_kind: activeEngineKind,
         city_count: model.cities.length,
-        edge_count: model.edges.length,
+        edge_count: indexed ? indexed.rows.length / 4 : model.edges.length,
         invalid_route_count: model.invalidRouteKeys.length,
         duration_ms: elapsedSince(startedAt)
       });
       // The client owns these exact pairs already. Avoid cloning the
       // complete graph back when every edge survived in input order.
-      const pairs = plannerArtifacts?.routePairs;
-      if (payload.reusePairs && pairs && model.edges.length === pairs.length &&
-          model.edges.every((edge, i) => edge.from === pairs[i]?.from && edge.to === pairs[i]?.to)) {
+      const pairs = indexed ? undefined : plannerArtifacts?.routePairs;
+      const sameOrder = indexed || (pairs && model.edges.length === pairs.length &&
+        model.edges.every((edge, i) => edge.from === pairs[i]?.from && edge.to === pairs[i]?.to));
+      if (payload.reusePairs && sameOrder) {
         postSuccess(message.requestId, {
           reusePairs: true,
           invalidRouteKeys: model.invalidRouteKeys,

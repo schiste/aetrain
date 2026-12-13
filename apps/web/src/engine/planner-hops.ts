@@ -4,6 +4,7 @@
 // produce identical route results (the wasm engine only returns ids,
 // minutes and change counts).
 
+import type { PlannerArtifacts } from "../types/planner-dataset.ts";
 import { geometryKey } from "../data/production-adapter.ts";
 import type { PlannerEdge, PlannerHop } from "../types/planner-engine.ts";
 
@@ -62,9 +63,35 @@ export function createHopResolver(edges: readonly PlannerHopEdge[]): HopResolver
     return built;
   }
 
+  return resolver((from, to) => ensureIndex().get(geometryKey(from, to)) ?? []);
+}
+
+// Index only row numbers. Decode the service attributes of the selected
+// hops, preserving the original order of parallel services in either direction.
+export function createIndexedHopResolver(
+  indexed: NonNullable<PlannerArtifacts["indexed"]>,
+  ids: ReadonlyMap<string, number>
+): HopResolver {
+  const { rows, pairAt } = indexed;
+  const byCity: number[][] = Array.from({ length: ids.size }, () => []);
+  for (let i = 0; i < rows.length; i += 4) {
+    byCity[rows[i]!]!.push(i);
+    byCity[rows[i + 1]!]!.push(i);
+  }
+  return resolver((from, to) => {
+    const a = ids.get(from), b = ids.get(to);
+    if (a === undefined || b === undefined || a === b) return [];
+    const matches: PlannerHopEdge[] = [];
+    for (const i of byCity[a]!) {
+      if (rows[i] === b || rows[i + 1] === b) matches.push(pairAt(i / 4));
+    }
+    return matches;
+  });
+}
+
+function resolver(candidatesFor: (from: string, to: string) => PlannerHopEdge[]): HopResolver {
   return {
     resolve(path, penaltyMin) {
-      const byPair = ensureIndex();
       const hops: PlannerHop[] = [];
       for (let position = 1; position < path.length; position += 1) {
         const from = path[position - 1];
@@ -72,7 +99,7 @@ export function createHopResolver(edges: readonly PlannerHopEdge[]): HopResolver
         if (from === undefined || to === undefined) {
           continue;
         }
-        const candidates = byPair.get(geometryKey(from, to)) ?? [];
+        const candidates = candidatesFor(from, to);
         let best: PlannerHopEdge | null = null;
         let bestCost = Number.POSITIVE_INFINITY;
         for (const candidate of candidates) {

@@ -103,13 +103,15 @@ export function prewarmWasm(): Promise<void> {
 
 export async function createWasmPlannerEngine(
   nodes: readonly PlannerNodeInput[],
-  edges: readonly PlannerEdgeInput[]
+  edges: readonly PlannerEdgeInput[] | Uint32Array
 ): Promise<WasmPlannerEngine> {
   await ensureWasmInitialised();
   // Throws (a string from Rust) on duplicate ids / non-finite coordinates.
   let graph: WasmPlannerGraph;
   try {
-    graph = new WasmPlannerGraph(nodes, edges);
+    graph = edges instanceof Uint32Array
+      ? WasmPlannerGraph.fromIndexed(nodes, edges)
+      : new WasmPlannerGraph(nodes, edges);
   } catch (error) {
     throw error instanceof Error
       ? error

@@ -39,6 +39,7 @@ import type {
 } from "../types/planner-dataset.ts";
 import {
   createHopResolver,
+  createIndexedHopResolver,
   edgeChanges,
   sanitizePenalty
 } from "./planner-hops.ts";
@@ -98,15 +99,15 @@ export async function createWasmPlannerModel(
   });
   // Duplicate ids / bad coordinates are rejected by the Rust constructor
   // (PlannerError) and surface as a thrown Error from createWasmPlannerEngine.
-  const { derivedEdges, invalidFromInput } = deriveEdges(
-    routeData,
-    options.routePairs
-  );
+  const indexed = options.indexed;
+  const { derivedEdges, invalidFromInput } = indexed
+    ? { derivedEdges: [], invalidFromInput: [] }
+    : deriveEdges(routeData, options.routePairs);
 
   // Aliases ride along from the dataset's search index (indexed by position in
   // `cities`) so the Rust engine can match exonyms like "Vienna" -> Wien.
   const aliasesByCityIndex = new Map<number, string[]>();
-  for (const entry of options.searchIndex ?? []) {
+  for (const entry of indexed ? [] : options.searchIndex ?? []) {
     if (entry.aliasesNormalized && entry.aliasesNormalized.length > 0) {
       aliasesByCityIndex.set(entry.cityIndex, entry.aliasesNormalized);
     }
@@ -119,9 +120,9 @@ export async function createWasmPlannerModel(
     country: city.country,
     population: city.pop,
     interest: city.interest,
-    aliases: aliasesByCityIndex.get(cityIndex) ?? []
+    aliases: indexed?.aliases[cityIndex] ?? aliasesByCityIndex.get(cityIndex) ?? []
   }));
-  const wasmEdges: PlannerEdgeInput[] = derivedEdges.map((edge) => ({
+  const wasmEdges: PlannerEdgeInput[] | Uint32Array = indexed?.rows ?? derivedEdges.map((edge) => ({
     from: edge.from,
     to: edge.to,
     minutes: edge.minutes,
@@ -134,7 +135,7 @@ export async function createWasmPlannerModel(
   } catch (error) {
     diagnostics.error("wasm planner engine construction failed", {
       city_count: cities.length,
-      edge_count: wasmEdges.length,
+      edge_count: indexed ? indexed.rows.length / 4 : wasmEdges.length,
       duration_ms: elapsedSince(startedAt),
       error: summarizeError(error)
     });
@@ -148,13 +149,23 @@ export async function createWasmPlannerModel(
   // the WASM view to surface any extra invalid keys (self-loops the JS path
   // would silently drop, for example).
   const edges: PlannerEdge[] = [];
+  function edgeView(): PlannerEdge[] {
+    if (indexed && !edges.length) {
+      for (let i = 0; i < indexed.rows.length; i += 4) {
+        const pair = indexed.pairAt(i / 4);
+        edges.push({ ...pair, key: makeRouteKey(pair.from, pair.to),
+          fromIndex: indexed.rows[i]!, toIndex: indexed.rows[i + 1]! });
+      }
+    }
+    return edges;
+  }
   // WASM routes directly on its graph. Build the JS adjacency view only
   // for legacy readers and geometry updates that need it.
   let adjacencyView: PlannerAdjacencyEntry[][] | undefined;
   function adjacency() {
     if (adjacencyView) return adjacencyView;
     const rows: PlannerAdjacencyEntry[][] = Array.from({ length: cities.length }, () => []);
-    for (const edge of edges) {
+    for (const edge of edgeView()) {
       const common = { t: edge.minutes, changes: edge.changes, isStubGeometry: edge.isStubGeometry };
       rows[edge.fromIndex]!.push({ ...common, toIndex: edge.toIndex, geometry: edge.geometry });
       rows[edge.toIndex]!.push({ ...common, toIndex: edge.fromIndex, geometry: reverseGeometry(edge.geometry) });
@@ -214,7 +225,7 @@ export async function createWasmPlannerModel(
   const model: PlannerModel = {
     cities,
     cityMap,
-    edges,
+    get edges() { return edgeView(); },
     invalidRouteKeys,
     get adjacency() { return adjacency(); },
     cityIndexById,
@@ -238,6 +249,7 @@ export async function createWasmPlannerModel(
   diagnostics.info("wasm planner model constructed", {
     city_count: cities.length,
     edge_count: wasmEngine.edgeCount(),
+    indexed_routes: !!indexed,
     invalid_route_count: invalidRouteKeys.length,
     duration_ms: elapsedSince(startedAt)
   });
@@ -273,13 +285,14 @@ export async function createWasmPlannerModel(
       return null;
     }
 
+    hopResolver ??= indexed ? createIndexedHopResolver(indexed, cityIndexById) : createHopResolver(edges);
     const stitched: PlannerRouteResult = {
       time: result.time,
       path: result.path,
       cost: result.cost ?? result.time,
       changes: result.changes ?? 0,
       legChanges: result.legChanges ?? [],
-      hops: (hopResolver ??= createHopResolver(edges)).resolve(result.path, transferPenaltyMin),
+      hops: hopResolver.resolve(result.path, transferPenaltyMin),
       geometry: stitchPathGeometry(result.path)
     };
     diagnostics.debug("wasm dijkstra: ok", {
@@ -437,7 +450,7 @@ export async function createWasmPlannerModel(
     // Index edge metadata + adjacency in place. The WASM PlannerGraph is
     // geometry-agnostic, so no rebuild is required — only the JS-side
     // views the map / segment renderer consult.
-    for (const edge of edges) {
+    for (const edge of edgeView()) {
       const directGeometry = geometryById.get(geometryKey(edge.from, edge.to));
       if (directGeometry) {
         edge.geometry = directGeometry;
@@ -521,7 +534,7 @@ export async function createWasmPlannerModel(
       keys.add(geometryKey(to, from));
     }
     const touchedEdges: PlannerEdge[] = [];
-    for (const edge of edges) {
+    for (const edge of edgeView()) {
       if (!keys.has(geometryKey(edge.from, edge.to))) {
         continue;
       }

@@ -35,6 +35,10 @@ try {
   await page.waitForFunction(() => performance.getEntriesByName("result-frame").length);
   await page.keyboard.press("Escape");
   await page.waitForTimeout(2000);
+  const model = await page.evaluate(() => globalThis.__AETRAIN_DIAGNOSTICS__?.dump()
+    .find(event => event.message === "wasm planner model constructed")?.data);
+  console.log("Active routing model", model);
+  assert(model?.indexed_routes, "Expected indexed WebAssembly routing");
   const stats = await page.evaluate(async () => {
     const surface = document.querySelector(".aetrain-map-surface");
     const layer = document.querySelector(".rail-scene");

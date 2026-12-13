@@ -283,3 +283,9 @@ reach an animation frame and when routing initializes, then compares idle,
 pan, pinch and wheel intervals. At 120 Hz a frame takes 8.33 ms. The count
 above 12.5 ms flags intervals longer than one and a half refresh periods.
 Browser callback timing alone cannot establish physical display cadence.
+
+After rebuilding WebAssembly, run `node scripts/check-indexed-routing.mjs`
+from `apps/web`. It compares the indexed constructor with the named-edge
+constructor on the full snapshot, including search aliases and travel times
+with two transfer penalties. The frame benchmark also checks that the
+browser used indexed WebAssembly routing.

@@ -13,6 +13,8 @@ pub enum PlannerError {
     EmptyCityId { index: usize },
     /// A node has a NaN/infinite or out-of-range coordinate.
     InvalidCoordinate { id: String },
+    /// A compact route row has an invalid endpoint or change count.
+    InvalidIndexedEdge { index: usize },
 }
 
 impl std::fmt::Display for PlannerError {
@@ -20,6 +22,7 @@ impl std::fmt::Display for PlannerError {
         match self {
             Self::DuplicateCityId { id } => write!(f, "duplicate city id: {id}"),
             Self::EmptyCityId { index } => write!(f, "empty city id at node index {index}"),
+            Self::InvalidIndexedEdge { index } => write!(f, "invalid indexed edge at row {index}"),
             Self::InvalidCoordinate { id } => {
                 write!(f, "city {id} has a non-finite or out-of-range lat/lon")
             }
@@ -208,6 +211,23 @@ impl PlannerGraph {
             invalid_edges,
             sorted_search,
         })
+    }
+
+    /// The release snapshot already resolves IDs to node indices. Preserve
+    /// input order and parallel links without allocating endpoint strings.
+    pub fn from_indexed(nodes: Vec<PlannerNode>, edges: &[[u32; 4]]) -> Result<Self, PlannerError> {
+        let mut graph = Self::new(nodes, &[])?;
+        for (index, &[from, to, minutes, changes]) in edges.iter().enumerate() {
+            let (a, b) = (from as usize, to as usize);
+            if a == b || a >= graph.cities.len() || b >= graph.cities.len() {
+                return Err(PlannerError::InvalidIndexedEdge { index });
+            }
+            let changes =
+                u8::try_from(changes).map_err(|_| PlannerError::InvalidIndexedEdge { index })?;
+            graph.adjacency[a].push((b, minutes, changes));
+            graph.adjacency[b].push((a, minutes, changes));
+        }
+        Ok(graph)
     }
 
     /// Sets the transfer penalty in minutes per change (default 0 keeps the
@@ -605,6 +625,33 @@ mod tests {
             population,
             interest,
             aliases: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn indexed_routes_match_named_parallel_routes_and_reject_bad_rows() {
+        let nodes = vec![
+            node("a", "A", 48.0, 3.0, "FR", 10, 4),
+            node("b", "B", 47.0, 4.0, "FR", 20, 6),
+        ];
+        let mut named = PlannerGraph::new(
+            nodes.clone(),
+            &[edge_with_changes("a", "b", 30, 2), edge("b", "a", 39)],
+        )
+        .unwrap();
+        let mut packed =
+            PlannerGraph::from_indexed(nodes.clone(), &[[0, 1, 30, 2], [1, 0, 39, 0]]).unwrap();
+        assert_eq!(packed.edge_count(), 2);
+        for penalty in [0, 10] {
+            named = named.with_transfer_penalty(penalty);
+            packed = packed.with_transfer_penalty(penalty);
+            assert_eq!(
+                packed.shortest_path("b", "a"),
+                named.shortest_path("b", "a")
+            );
+        }
+        for row in [[0, 0, 1, 0], [1, 2, 1, 0], [0, 1, 1, 256]] {
+            assert!(PlannerGraph::from_indexed(nodes.clone(), &[row]).is_err());
         }
     }
 

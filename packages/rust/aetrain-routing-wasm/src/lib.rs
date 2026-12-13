@@ -73,6 +73,22 @@ pub struct PlannerSuggestionJs {
     pub detour_min: u32,
 }
 
+fn planner_nodes(nodes: Vec<PlannerNodeJs>) -> Vec<PlannerNode> {
+    nodes
+        .into_iter()
+        .map(|n| PlannerNode {
+            id: n.id,
+            name: n.name,
+            lat: n.lat,
+            lon: n.lon,
+            country: n.country,
+            population: n.population,
+            interest: n.interest,
+            aliases: n.aliases,
+        })
+        .collect()
+}
+
 #[wasm_bindgen]
 pub struct PlannerGraph {
     inner: InnerGraph,
@@ -87,19 +103,7 @@ impl PlannerGraph {
         let edges: Vec<PlannerEdgeJs> =
             serde_wasm_bindgen::from_value(edges_js).map_err(into_js_error)?;
 
-        let inner_nodes: Vec<PlannerNode> = nodes
-            .into_iter()
-            .map(|n| PlannerNode {
-                id: n.id,
-                name: n.name,
-                lat: n.lat,
-                lon: n.lon,
-                country: n.country,
-                population: n.population,
-                interest: n.interest,
-                aliases: n.aliases,
-            })
-            .collect();
+        let inner_nodes = planner_nodes(nodes);
         let inner_edges: Vec<PlannerEdgeInput> = edges
             .into_iter()
             .map(|e| PlannerEdgeInput {
@@ -111,6 +115,19 @@ impl PlannerGraph {
             .collect();
 
         let inner = InnerGraph::new(inner_nodes, &inner_edges)
+            .map_err(|err| JsValue::from_str(&err.to_string()))?;
+        Ok(PlannerGraph { inner })
+    }
+
+    /// One typed-array copy for all [from, to, minutes, changes] rows.
+    #[wasm_bindgen(js_name = fromIndexed)]
+    pub fn from_indexed(nodes_js: JsValue, rows: &[u32]) -> Result<PlannerGraph, JsValue> {
+        let nodes = serde_wasm_bindgen::from_value(nodes_js).map_err(into_js_error)?;
+        let (edges, remainder) = rows.as_chunks::<4>();
+        if !remainder.is_empty() {
+            return Err(JsValue::from_str("incomplete indexed route"));
+        }
+        let inner = InnerGraph::from_indexed(planner_nodes(nodes), edges)
             .map_err(|err| JsValue::from_str(&err.to_string()))?;
         Ok(PlannerGraph { inner })
     }
