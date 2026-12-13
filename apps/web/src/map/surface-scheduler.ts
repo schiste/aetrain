@@ -21,14 +21,7 @@ export function invalidateView(ctx: SurfaceContext, reason: string, options: { n
   }
 }
 
-// Cheaper invalidation for camera-animation frames (fly-to, arrival
-// pulse). Skips the network + landmass + routes layers — those iterate
-// tens of thousands of edges/polygons per frame and dominate the frame
-// budget. The cities canvas is enough to convey camera motion; the
-// surface gets a final full repaint via invalidateView() once the
-// animation settles. Per docs/architecture/performance-budgets.md the
-// hot-path render budget is 16ms; on production this would otherwise
-// sit at ~400ms per frame during fly-to.
+// Only keyboard focus moves. Leave the landmass, network and routes intact.
 export function invalidateAnimationFrame(ctx: SurfaceContext, reason: string): void {
   ctx.currentFrame = null;
   ctx.renderPlanCache = null;

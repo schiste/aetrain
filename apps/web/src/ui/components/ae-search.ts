@@ -55,6 +55,7 @@ defineComponent("ae-search", (host) => {
   let activeIndex = -1;
   let lastResultsKey = "";
   let lastNoteKey = "";
+  let typedDuringBoot = false;
   let pendingSearchTimeoutId = 0;
   let pendingSearchValue: string | null = null;
   let searchingTimerId = 0;
@@ -131,7 +132,11 @@ defineComponent("ae-search", (host) => {
     });
     input.addEventListener("input", () => {
       const liveCtx = tryUseAppContext();
-      if (!liveCtx) return;
+      if (!liveCtx) {
+        typedDuringBoot = true;
+        return;
+      }
+      typedDuringBoot = false;
       blurGuard.cancel();
       if (!searchActive.peek()) beginSearchSession();
       activeIndex = -1;
@@ -277,6 +282,12 @@ defineComponent("ae-search", (host) => {
         return null;
       }
 
+      if (typedDuringBoot) {
+        typedDuringBoot = false;
+        if (inputNode.value && document.activeElement === inputNode) {
+          inputNode.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+      }
       const state = ctx.state();
       const isOpen = ctx.search.isOpen();
       const insertAt = ctx.search.pendingInsertAt();

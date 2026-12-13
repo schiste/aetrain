@@ -274,7 +274,7 @@ function derivePopulation(degree: number, stationCount: number): number {
   return Math.max(50_000, stationCount * 25_000);
 }
 
-function normalizeSearchValue(value: unknown): string {
+export function normalizeSearchValue(value: unknown): string {
   return String(value || "")
     .normalize("NFKD")
     .replaceAll(/\p{Diacritic}/gu, "")

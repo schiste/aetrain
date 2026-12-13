@@ -24,6 +24,7 @@ import {
   prewarmPlannerClient
 } from "../../engine/planner-client.ts";
 import { createCanvasMapSurface } from "../../map/canvas-map-surface.ts";
+import { streamSnapshotStations } from "../../map/snapshot-stations.ts";
 import { startGeometryStreaming } from "../../map/geometry-streaming.ts";
 import type { CanvasMapSurface } from "../../map/surface-types.ts";
 import type { LabelThresholdValue } from "../../map/render-model.ts";
@@ -46,6 +47,7 @@ import "../components/ae-map-loader.ts";
 import "../components/ae-undo-toast.ts";
 import "../attribution/ae-attribution.ts";
 import { endSearchSession, sheetState } from "../runtime/sheet-state.ts";
+import { snapshotInfo } from "../../data/planner-snapshot.ts";
 import { setAppContext, type AppContext } from "../runtime/context.ts";
 import { beginMapLoading, updateMapLoadingLabel } from "./map-loading.ts";
 import { signal, type Signal } from "../runtime/signal.ts";
@@ -171,6 +173,7 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
     // would otherwise be serialised. The worker sits idle until INITIALIZE
     // arrives below.
     const prewarmedPlanner = prewarmPlannerClient();
+    const atlasModule = import.meta.env.MODE === "production" ? import("./rail-atlas.ts") : null;
 
     let dataset: PlannerDataset;
     let borderData: RawBorderRecord[];
@@ -210,7 +213,7 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
     diagnostics.info("dataset loaded into ae-app", {
       city_count: dataset.cities.length,
       station_count: dataset.stations?.length ?? 0,
-      route_count: Object.keys(dataset.routeData).length,
+      route_count: snapshotInfo.get(dataset.cities)?.edgeCount ?? dataset.plannerArtifacts?.routePairs?.length ?? Object.keys(dataset.routeData).length,
       dataset_version: dataset.meta?.dataset_version || null
     });
 
@@ -308,8 +311,8 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
       }, 6000);
     }
 
-    const atlas = import.meta.env.MODE === "production"
-      ? (await import("./rail-atlas.ts")).railAtlas(host, mapSurface)
+    const atlas = atlasModule
+      ? (await atlasModule).railAtlas(host, mapSurface)
       : null;
     const trackMaps = import.meta.env.MODE === "europe"
       ? (await import("./preview-infrastructure.ts")).trackMaps(host, mapSurface)
@@ -553,6 +556,9 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
     // tiles for the visible area (+ margin) and the trip stream in by distance
     // from the view center, at a LOD matched to the zoom, and are merged into
     // the map in place. Fast pans cancel stale fetches and an LRU caps memory.
+    const stopStations = snapshotInfo.has(dataset.cities)
+      ? streamSnapshotStations(mapSurface, dataset.cities, dataset.meta!.dataset_version)
+      : undefined;
     const stopGeometryRefetch = startGeometryStreaming({
       planner,
       plannerStore,
@@ -588,6 +594,7 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
 
     const onBeforeUnload = () => {
       diagnostics.info("ae-app beforeunload cleanup");
+      stopStations?.();
       stopGeometryRefetch();
       stopAutoPop();
       planner.close();
@@ -601,6 +608,7 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
         diagnostics.info("ae-app shell disposing");
         sheetLayout.removeEventListener("change", refitTrip);
         window.removeEventListener("beforeunload", onBeforeUnload);
+        stopStations?.();
         stopGeometryRefetch();
         stopAutoPop();
         stopUrlSync();

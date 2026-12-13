@@ -17,6 +17,13 @@ import type { CanvasMapSurface, FitBoundsOptions, MapViewportBounds, PlannerStat
 
 export function createSurfaceApi(ctx: SurfaceContext): CanvasMapSurface {
   return {
+    setStations(stations) {
+      ctx.preparedStations.length = 0;
+      for (const station of stations) {
+        ctx.preparedStations.push({ station, world: mercatorProject(station.lon, station.lat) });
+      }
+      scheduleRender(ctx, "stations", createDirtyFlags({ cities: true }));
+    },
     setOverview(layer) {
       ctx.overview = layer;
       scheduleRender(ctx, "overview", createDirtyFlags({ network: true }));
@@ -39,12 +46,11 @@ export function createSurfaceApi(ctx: SurfaceContext): CanvasMapSurface {
         lat: city.lat,
         lon: city.lon
       });
-      ctx.pendingArrivalPulseFor = cityId;
       animateCameraTo(ctx, {
         lat: city.lat,
         lon: city.lon,
         zoom: Math.max(ctx.camera.zoom, 7)
-      });
+      }, cityId);
     },
     fitBounds(bounds: MapViewportBounds, options: FitBoundsOptions = {}): void {
       const inset = options.insets ?? {};
@@ -92,6 +98,7 @@ export function createSurfaceApi(ctx: SurfaceContext): CanvasMapSurface {
     refreshGeometry(shapes, released = []): void {
       // Project directly into the surface index. Sending these coordinates
       // through the routing worker used to block search behind two clones.
+      const before = ctx.edgeRefs.length;
       let updated = 0;
       const direct = new Set<string>();
       for (const shape of shapes) {
@@ -126,6 +133,9 @@ export function createSurfaceApi(ctx: SurfaceContext): CanvasMapSurface {
           edge.worldBbox = computeEdgeWorldBbox(edge.fromWorld, edge.toWorld, null);
           updated++;
         }
+      }
+      if (before !== ctx.edgeRefs.length) {
+        ctx.edgeRefs.sort((a, b) => b.renderPriority - a.renderPriority);
       }
       if (!updated) return;
       ctx.placesDirty = true;

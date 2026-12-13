@@ -1,3 +1,4 @@
+import { decodeSnapshot, snapshotBytes } from "./planner-snapshot.ts";
 import { regionalTiles } from "./regional.ts";
 import {
   createDiagnostics,
@@ -181,6 +182,25 @@ interface WorkerLoadPlacesResponse {
 export async function loadPlannerDataset(): Promise<PlannerDataset> {
   return diagnostics.timeAsync("load-planner-dataset", async () => {
     diagnostics.info("loading planner dataset (no geometry)");
+    if (import.meta.env?.MODE === "production") {
+      try {
+        const [location, bytes] = await Promise.all([
+          resolveDataset(),
+          fetch("/planner-snapshot.json", { signal: AbortSignal.timeout(6000) }).then(response => {
+            if (!response.ok) throw Error("Snapshot unavailable");
+            return response.arrayBuffer();
+          })
+        ]);
+        const data = JSON.parse(new TextDecoder().decode(bytes));
+        if (data.meta.dataset_version === location.datasetVersion) {
+          const dataset = decodeSnapshot(data);
+          snapshotBytes.set(dataset.cities, bytes);
+          return dataset;
+        }
+      } catch (error) {
+        diagnostics.warn("Using release artifacts", { error: summarizeError(error) });
+      }
+    }
     try {
       return await loadProductionDataSourceFromWorker();
     } catch (error) {

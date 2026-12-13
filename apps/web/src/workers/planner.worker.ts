@@ -22,7 +22,10 @@ import type {
   PlannerModel
 } from "../types/planner-engine.ts";
 
+import { decodeSnapshot } from "../data/planner-snapshot.ts";
+
 interface InitializePayload {
+  snapshot?: ArrayBuffer;
   reusePairs?: boolean;
   cities?: PlannerCity[];
   routeData?: PlannerRouteData;
@@ -108,7 +111,9 @@ self.addEventListener("message", async (event: MessageEvent<IncomingMessage>) =>
   try {
     if (message.type === PLANNER_WORKER_MESSAGE_TYPES.INITIALIZE) {
       const payload = (message.payload as InitializePayload | undefined) || {};
-      const { cities, plannerArtifacts, routeData } = payload;
+      const { cities, plannerArtifacts, routeData } = payload.snapshot
+        ? decodeSnapshot(JSON.parse(new TextDecoder().decode(payload.snapshot)), true)
+        : payload;
       const built = await buildModel(
         cities || [],
         routeData || {},

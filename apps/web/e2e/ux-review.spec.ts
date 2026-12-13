@@ -10,6 +10,25 @@ test.beforeEach(async ({ page: _page }, testInfo) => {
   testInfo.setTimeout(300_000);
 });
 
+test("typing during dataset loading keeps focus and returns the first query", async ({ page }) => {
+  let resume!: () => void;
+  const gate = new Promise<void>(resolve => { resume = resolve; });
+  await page.route("**/datasets/current.json", async route => {
+    await gate;
+    await route.continue();
+  });
+  await page.goto("/", { waitUntil: "domcontentloaded" });
+  const input = page.locator("#sinput");
+  try {
+    await input.fill("Paris");
+  } finally {
+    resume();
+  }
+  await expect(page.locator('#sr [data-city="Paris"]').first()).toBeVisible({ timeout: 15000 });
+  await expect(input).toBeFocused();
+  await expect(input).toHaveValue("Paris");
+});
+
 async function ready(page: Page, path = "/"): Promise<void> {
   await page.goto(path);
   await expect(page.locator("#fi-txt")).toContainText(/cities shown/i, { timeout: 30_000 });

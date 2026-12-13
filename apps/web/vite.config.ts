@@ -16,13 +16,17 @@ function copyWebAssets(mode: string): Plugin {
   return {
     name: "aetrain:copy-web-assets",
     apply: "build",
+    transformIndexHtml(html) {
+      return mode === "production" ? html.replace("</head>",
+        '<link rel="preload" href="/planner-snapshot.json" as="fetch" crossorigin="anonymous" fetchpriority="high" /></head>') : html;
+    },
     writeBundle({ dir }) {
       if (!dir) return;
       const root = resolve(import.meta.dirname, "public");
       const data = resolve(root, "data");
       cpSync(root, dir, {
         recursive: true,
-        filter: file => file !== data && (mode !== "e2e" || !["rail-atlas", "regional", "rail-overview.json"].some(name => file === resolve(root, name)))
+        filter: file => file !== data && (mode !== "e2e" || !["rail-atlas", "regional", "rail-overview.json", "planner-snapshot.json", "planner-stations.json"].some(name => file === resolve(root, name)))
       });
       if (mode === "e2e") {
         cpSync(resolve(data, "fixture"), resolve(dir, "data/fixture"), { recursive: true });

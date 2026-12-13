@@ -34,6 +34,7 @@ export interface SurfaceContext {
 
   // --- DOM ---
   readonly mapRoot: HTMLElement;
+  readonly scene: HTMLDivElement;
   readonly surfaceRoot: HTMLDivElement;
   readonly backgroundCanvas: HTMLCanvasElement;
   readonly networkCanvas: HTMLCanvasElement;
@@ -58,7 +59,7 @@ export interface SurfaceContext {
   readonly landmassPolygons: WorldPoint[][][];
   /** Landmass of countries the dataset does not cover (hatched + dimmed). */
   readonly uncoveredLandmassPolygons: WorldPoint[][][];
-  readonly edgesByRoute: ReadonlyMap<string, PreparedEdge>;
+  readonly edgesByRoute: Pick<ReadonlyMap<string, PreparedEdge>, "get">;
   overview?: RailOverview;
   paintedFrame?: MapFrame;
   transformed?: boolean;
@@ -103,7 +104,7 @@ export interface SurfaceContext {
   pendingDirty: DirtyFlags;
   viewChangeTimeoutId: number;
   zoomSettleTimeoutId: number;
-  flyAnimationId: number;
+  flight?: { animation: Animation; sample: (t: number) => MapView; duration: number };
   lastHotRenderInfoAt: number;
   lastFrameMetricAt: number;
   emitFrameMetricThisFrame: boolean;
@@ -113,9 +114,7 @@ export interface SurfaceContext {
   pointerState: PointerState | null;
   currentRouteSegments: RouteSegmentRender[];
   lastPointerPoint: MapPoint | null;
-  pendingArrivalPulseFor: string | null;
-  arrivalPulse: { city: string; startedAt: number } | null;
-  arrivalPulseRafId: number;
+  arrivalRing?: HTMLElement;
   lastRoutesFadeTripKey: string;
   pointerOverTooltip: boolean;
   tooltipDismissed: boolean;
@@ -127,7 +126,7 @@ export function createSurfaceContext(options: CreateCanvasMapSurfaceOptions): Su
   diagnostics.info("creating canvas map surface", {
     city_count: cities.length,
     station_count: stations.length,
-    edge_count: graph.edges.length
+    edge_count: graph.snapshot?.edgeCount ?? graph.edges.length
   });
 
   const mapRootCandidate = document.getElementById(elementId);
@@ -169,10 +168,18 @@ export function createSurfaceContext(options: CreateCanvasMapSurfaceOptions): Su
   surfaceRoot.style.cursor = "grab";
   mapRoot.appendChild(surfaceRoot);
 
-  const backgroundCanvas = createCanvas("aetrain-map-canvas background", surfaceRoot);
-  const networkCanvas = createCanvas("aetrain-map-canvas network", surfaceRoot);
-  const cityCanvas = createCanvas("aetrain-map-canvas cities", surfaceRoot);
-  const routeCanvas = createCanvas("aetrain-map-canvas routes", surfaceRoot);
+  const scene = document.createElement("div");
+  scene.className = "rail-scene";
+  scene.style.position = "absolute";
+  scene.style.inset = "0";
+  scene.style.willChange = "transform";
+  scene.style.pointerEvents = "none";
+  surfaceRoot.appendChild(scene);
+
+  const backgroundCanvas = createCanvas("aetrain-map-canvas background", scene);
+  const networkCanvas = createCanvas("aetrain-map-canvas network", scene);
+  const cityCanvas = createCanvas("aetrain-map-canvas cities", scene);
+  const routeCanvas = createCanvas("aetrain-map-canvas routes", scene);
   const labelsLayer = document.createElement("div");
   labelsLayer.className = "aetrain-map-labels";
   labelsLayer.style.position = "absolute";
@@ -181,7 +188,7 @@ export function createSurfaceContext(options: CreateCanvasMapSurfaceOptions): Su
   labelsLayer.style.contain = "layout style paint";
   labelsLayer.style.transition = "opacity 120ms ease-out";
   labelsLayer.style.willChange = "opacity";
-  surfaceRoot.appendChild(labelsLayer);
+  scene.appendChild(labelsLayer);
 
   const tooltip = createTooltipElement(surfaceRoot);
   const zoomControls = createZoomControls(surfaceRoot, listeners);
@@ -231,54 +238,62 @@ export function createSurfaceContext(options: CreateCanvasMapSurfaceOptions): Su
         ).map((polygon) =>
           polygon.map((ring) => ring.map((point) => mercatorProject(point.lon, point.lat)))
         );
-  const edgeRefs: PreparedEdge[] = graph.edges
-    .map((edge): PreparedEdge | null => {
-      const fromCity = graph.cityMap[edge.from];
-      const toCity = graph.cityMap[edge.to];
-      const fromWorld = cityWorldById.get(edge.from);
-      const toWorld = cityWorldById.get(edge.to);
-      if (!fromCity || !toCity || !fromWorld || !toWorld) {
-        return null;
-      }
+  // Only tile-backed routes need projected bounds and drawing metadata.
+  const edgeRefs: PreparedEdge[] = [];
+  const prepared = new Map<string, PreparedEdge>();
+  const byKey = new Map<string, (typeof graph.edges)[number]>();
+  function prepare(edge: (typeof graph.edges)[number]): PreparedEdge | null {
+    const fromCity = graph.cityMap[edge.from];
+    const toCity = graph.cityMap[edge.to];
+    const fromWorld = cityWorldById.get(edge.from);
+    const toWorld = cityWorldById.get(edge.to);
+    if (!fromCity || !toCity || !fromWorld || !toWorld) {
+      return null;
+    }
 
-      const geometryWorld: WorldPoint[] | null = !edge.isStubGeometry && edge.geometry && edge.geometry.length >= 3
-        ? edge.geometry.map((point) => mercatorProject(point.lon, point.lat))
-        : null;
-      return {
-        from: edge.from,
-        to: edge.to,
-        fromIndex: edge.fromIndex,
-        toIndex: edge.toIndex,
-        minutes: edge.minutes,
-        key: edge.key,
-        fromCity,
-        fromWorld,
-        geometryWorld,
-        worldBbox: computeEdgeWorldBbox(fromWorld, toWorld, geometryWorld),
-        renderPriority: edgeRenderPriority(fromCity, toCity),
-        isStubGeometry: edge.isStubGeometry === true || !geometryWorld || geometryWorld.length < 3,
-        isLowConfidence: !geometryWorld || geometryWorld.length <= 3,
-        isStraightLineSuspect: isStraightLineSuspect(fromWorld, toWorld, geometryWorld),
-        toCity,
-        toWorld
-      };
-    })
-    .filter((edge): edge is PreparedEdge => edge !== null)
-    .sort((left, right) => right.renderPriority - left.renderPriority);
-
-  // True once the network carries *real*, chunk-loaded geometry rather than
-  // the cold path's synthesized straight-line fallback. The fallback is
-  // always a 2-point from→to chord, so any edge with interior vertices proves
-  // real geometry has merged. Until this flips, drawBackgroundNetwork hides
-  // the rail layer entirely instead of painting a misleading straight-line
-  // web for the ~10s the deferred geometry chunks take to stream in.
-  // Initialized here for the (hypothetical) path where the dataset already
-  // ships geometry; otherwise flipped by refreshGeometry() when chunks land.
-  const networkStations = new Set<string>();
-  for (const edge of edgeRefs) {
+    const geometryWorld: WorldPoint[] | null = !edge.isStubGeometry && edge.geometry && edge.geometry.length >= 3
+      ? edge.geometry.map((point) => mercatorProject(point.lon, point.lat))
+      : null;
+    return {
+      from: edge.from,
+      to: edge.to,
+      fromIndex: edge.fromIndex,
+      toIndex: edge.toIndex,
+      minutes: edge.minutes,
+      key: edge.key,
+      fromCity,
+      fromWorld,
+      geometryWorld,
+      worldBbox: computeEdgeWorldBbox(fromWorld, toWorld, geometryWorld),
+      renderPriority: edgeRenderPriority(fromCity, toCity),
+      isStubGeometry: edge.isStubGeometry === true || !geometryWorld || geometryWorld.length < 3,
+      isLowConfidence: !geometryWorld || geometryWorld.length <= 3,
+      isStraightLineSuspect: isStraightLineSuspect(fromWorld, toWorld, geometryWorld),
+      toCity,
+      toWorld
+    };
+  }
+  const edgesByRoute = {
+    get(key: string) {
+      const current = prepared.get(key);
+      if (current) return current;
+      const edge = graph.snapshot ? graph.snapshot.lookup(key) : byKey.get(key);
+      if (!edge) return;
+      const entry = prepare(edge);
+      if (!entry) return;
+      prepared.set(key, entry);
+      edgeRefs.push(entry);
+      return entry;
+    }
+  };
+  const networkStations = graph.snapshot?.connected ?? new Set<string>();
+  if (!graph.snapshot) for (const edge of graph.edges) {
+    byKey.set(edge.key, edge);
     networkStations.add(edge.from);
     networkStations.add(edge.to);
+    if (!edge.isStubGeometry && edge.geometry) edgesByRoute.get(edge.key);
   }
+  edgeRefs.sort((a, b) => b.renderPriority - a.renderPriority);
   const networkGeometryLoaded = edgeRefs.some(
     (edge) => edge.geometryWorld !== null && edge.geometryWorld.length > 2
   );
@@ -303,6 +318,7 @@ export function createSurfaceContext(options: CreateCanvasMapSurfaceOptions): Su
     onRenderStatsChange: options.onRenderStatsChange,
     mapRoot,
     surfaceRoot,
+    scene,
     backgroundCanvas,
     networkCanvas,
     cityCanvas,
@@ -328,7 +344,7 @@ export function createSurfaceContext(options: CreateCanvasMapSurfaceOptions): Su
     registryPlaceWorld: [],
     landmassPolygons,
     uncoveredLandmassPolygons,
-    edgesByRoute: new Map(edgeRefs.map(edge => [edge.key, edge])),
+    edgesByRoute,
     edgeRefs,
     viewChangeListeners: new Set<ViewChangeListener>(),
     labelPool: [],
@@ -378,7 +394,6 @@ export function createSurfaceContext(options: CreateCanvasMapSurfaceOptions): Su
     }),
     viewChangeTimeoutId: 0,
     zoomSettleTimeoutId: 0,
-    flyAnimationId: 0,
     lastHotRenderInfoAt: 0,
     lastFrameMetricAt: 0,
     emitFrameMetricThisFrame: true,
@@ -388,9 +403,6 @@ export function createSurfaceContext(options: CreateCanvasMapSurfaceOptions): Su
     pointerState: null,
     currentRouteSegments: [],
     lastPointerPoint: null,
-    pendingArrivalPulseFor: null,
-    arrivalPulse: null,
-    arrivalPulseRafId: 0,
     lastRoutesFadeTripKey: "",
     pointerOverTooltip: false,
     tooltipDismissed: false,

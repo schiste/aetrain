@@ -120,7 +120,7 @@ export function onPointerMove(ctx: SurfaceContext, event: PointerEvent): void {
   }
 
   ctx.camera = clampCamera(panCameraByPixels(ctx.camera, deltaX, deltaY), ctx.currentSize);
-  hideTooltip(ctx);
+  if (!ctx.isPanning) hideTooltip(ctx);
   beginPanInteraction(ctx);
   invalidateView(ctx, "pointer-pan");
 }
@@ -298,6 +298,7 @@ export function onKeyDown(ctx: SurfaceContext, event: KeyboardEvent): void {
     }
   }
 
+  if (event.key.startsWith("Arrow")) stopFlyAnimation(ctx);
   const panStep = Math.max(24, Math.round(Math.min(ctx.currentSize.x, ctx.currentSize.y) * 0.1));
   const zoomStep = BUTTON_ZOOM_DELTA;
 
