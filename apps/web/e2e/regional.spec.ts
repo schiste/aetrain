@@ -28,9 +28,15 @@ test("mobile rail map and dated regional timetable", async ({ page }, testInfo) 
   await expect(page.getByRole("button", { name: "Plan journey" })).toBeVisible({ timeout: 120000 });
   await expect(page.locator("#map-legend")).toContainText("All railways", { timeout: 30000 });
   expect((await shape).ok()).toBe(true);
+  // The response can arrive before projection and the next paint.
+  await expect.poll(() => page.locator("canvas.routes").evaluate((node) => {
+    const canvas = node as HTMLCanvasElement;
+    const pixels = canvas.getContext("2d")!.getImageData(0, 0, canvas.width, canvas.height);
+    return new Uint32Array(pixels.data.buffer).some(pixel => pixel !== 0);
+  }), { timeout: 30000 }).toBe(true);
   await page.screenshot({ path: testInfo.outputPath("map.png"), scale: "css" });
   await page.getByRole("button", { name: "Plan journey" }).click();
-  await page.getByRole("button", { name: "Trains", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Trains", exact: true }).click();
   await page.getByLabel("Departure date").fill("2026-12-14");
   await page.getByRole("button", { name: "Search trains" }).click();
   await expect(page.getByRole("button", { name: "Choose train" }).first()).toBeVisible({ timeout: 30000 });
@@ -67,7 +73,7 @@ test("mobile rail map and dated regional timetable", async ({ page }, testInfo) 
   await page.goto("about:blank");
   await page.goto("/#v2;t=london-st-pancras-int-gb-8641c358,edinburgh-gb-5327dd7b");
   await page.getByRole("button", { name: "Plan journey" }).click({ timeout: 120000 });
-  await page.getByRole("button", { name: "Trains", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Trains", exact: true }).click();
   await page.getByLabel("Departure date").fill("2026-12-14");
   await page.getByRole("button", { name: "Search trains" }).click();
   await expect(page.locator(".jr-results")).toContainText(/Kings Cross|King.s Cross/i, { timeout: 45000 });
