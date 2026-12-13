@@ -1,24 +1,42 @@
-.journey-open {
+.journey-nav {
   position: absolute;
   z-index: 850;
-  left: calc(clamp(18rem, 28vw, 24rem) + 12px);
-  top: 12px;
-  border: 1px solid #ffc561;
-  border-radius: 22px;
-  background: var(--ae-accent);
-  color: #161206;
-  padding: 0 16px;
-  height: 40px;
-  font: 600 15px var(--ae-font-display);
+  left: calc(var(--panel) + 18px);
+  top: 16px;
+  display: flex;
+  gap: 2px;
+  padding: 4px;
+  background: #101a28f5;
+  border: 1px solid #38485a;
+  border-radius: 12px;
+  box-shadow: 0 4px 18px #0003;
+}
+.journey-nav button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ae-fg);
+  padding: 0 14px;
+  min-height: 44px;
+  font: 500 15px var(--ae-font-display);
   cursor: pointer;
-  box-shadow: 0 3px 14px #0005;
 }
-.journey-open span {
-  margin-left: 5px;
+.journey-nav svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.8;
 }
-.journey-open:hover {
-  background: #ffc561;
-}
+.journey-nav button:hover { background: #2a394c; }
+.journey-nav .journey-open { background: #ffbc45; color: #141d26; }
+.journey-nav .journey-open:hover { background: #ffd181; }
 .journey {
   background: var(--ae-bg-2);
   color: var(--ae-fg);
@@ -33,15 +51,21 @@
   backdrop-filter: blur(3px);
 }
 @media (max-width: 800px) {
-  .journey-open {
-    left: 12px;
-  }
+  .journey-nav { top: 8px; left: 8px; max-width: calc(100vw - 68px); }
+  .journey-nav button { padding: 0 9px; font-size: 14px; gap: 5px; white-space: nowrap; }
+}
+@media (max-width: 410px) {
+  .journey-nav button { font-size: 14px; padding: 0 9px; }
+  .journey-nav svg { width: 16px; }
+}
+@media (max-width: 370px) {
+  .journey-nav svg { display: none; }
 }
 .jr-direct {
   position: absolute;
   z-index: 850;
-  left: calc(clamp(18rem, 28vw, 24rem) + 12px);
-  top: 60px;
+  left: calc(var(--panel) + 18px);
+  top: 74px;
   border: 1px solid var(--ae-accent);
   background: var(--ae-bg);
   color: var(--ae-accent);

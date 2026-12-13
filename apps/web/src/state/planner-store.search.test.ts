@@ -147,3 +147,13 @@ test("duration follows the network maximum until a user chooses a narrower range
   await store.restoreState({ trip: ["lyss"] });
   assert.equal(store.getState().legMax, 2040);
 });
+
+test("route starters validate both stops and never replace a current trip", async () => {
+  const { planner } = controllablePlanner();
+  const store = createPlannerStore({ cities, planner });
+  assert.equal(await store.startTrip(["lyon", "missing"]), false);
+  assert.deepEqual(store.getState().trip, []);
+  assert.equal(await store.startTrip(["lyon", "lyss"]), true);
+  assert.equal(await store.startTrip(["lyss", "lyon"]), false);
+  assert.deepEqual(store.getState().trip, ["lyon", "lyss"]);
+});

@@ -497,6 +497,12 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
       fitPlannerView(mapSurface, dataset.cities, trip.length > 1 ? trip : [], graph.cityMap);
     };
     syncFitButton();
+    const sheetLayout = window.matchMedia("(max-width: 800px)");
+    const refitTrip = () => {
+      const trip = plannerStore.getState().trip;
+      if (trip.length > 1) fitPlannerView(mapSurface, dataset.cities, trip, graph.cityMap);
+    };
+    sheetLayout.addEventListener("change", refitTrip);
 
     // Re-render every time the store's effective state changes so the map
     // surface re-derives (the store also calls onRenderStatsChange via
@@ -595,6 +601,7 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
       context,
       dispose(): void {
         diagnostics.info("ae-app shell disposing");
+        sheetLayout.removeEventListener("change", refitTrip);
         window.removeEventListener("beforeunload", onBeforeUnload);
         stopGeometryRefetch();
         stopAutoPop();
@@ -864,8 +871,8 @@ function fitPlannerView(
       animate: tripCities.length > 0,
       maxZoom: tripCities.length > 0 ? 8 : 7,
       insets: {
-        top: 66,
-        bottom: compact ? 122 : 92,
+        top: tripCities.length > 1 ? 94 : 66,
+        bottom: compact ? 122 : 108,
         // The fit and zoom buttons occupy the rightmost 58 px. Leave
         // another marker radius and a touch gap on selected journeys.
         left: !compact && tripCities.length > 1 ? 82 : 48,

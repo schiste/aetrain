@@ -125,3 +125,15 @@ test("hysteresis: a previously placed label keeps its slot over a higher-priorit
   assert.deepEqual(next.map((l) => l.id), ["incumbent"]);
   assert.equal(countStickyLabels(next, placed), 1);
 });
+
+test("short map labels retain IDs and selected stops outrank popular landmarks", () => {
+  const state = plannerState({ trip: ["r"] });
+  const stop = visible({ id: "r", name: "Roma (towards Milano, Italy)", inTrip: true });
+  const candidate = buildLabelCandidate(stop, state, fmt);
+  assert.equal(candidate.text, "1. Roma");
+  assert.equal(candidate.id, "r");
+  const other = visible({ id: "x", name: "Roma (XX)" });
+  other.city.interest = 10;
+  assert.equal(buildLabelCandidate(other, state, fmt).text, "Roma");
+  assert.ok(candidate.priority > labelPriority(other, state));
+});

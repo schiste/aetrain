@@ -2,6 +2,7 @@
 // the AppContext; calls store.removeStop / store.addStopAfter on click.
 
 import { createDiagnostics, summarizeError } from "../../app-shell/diagnostics.ts";
+import { sheetState } from "../runtime/sheet-state.ts";
 import { defineComponent } from "../runtime/component.ts";
 import { html } from "../runtime/html.ts";
 import { tryUseAppContext } from "../runtime/context.ts";
@@ -12,7 +13,7 @@ import { summarizeVia } from "../runtime/trip-copy.ts";
 import { buildLegViewModel } from "../../data/itinerary.ts";
 import { renderLegCard } from "./leg-card.ts";
 import type { ItineraryIndex } from "../../data/itinerary.ts";
-import type { PlannerCity } from "../../types/planner-dataset.ts";
+import { journeyStarters } from "../../journey/starters.ts";
 import type { PlannerSegment, PlannerSuggestion } from "../../types/planner-engine.ts";
 
 const diagnostics = createDiagnostics("web/ui/trip-list");
@@ -33,7 +34,6 @@ defineComponent("ae-trip-list", (host) => {
   // dragover → drop sequence survives any reactive re-render that
   // might fire mid-gesture.
   let dragFromIndex: number | null = null;
-  let starters: PlannerCity[] | undefined;
   let previousSegments: (PlannerSegment | null)[] | undefined;
   let previousItinerary: ItineraryIndex | null = null;
 
@@ -195,25 +195,27 @@ defineComponent("ae-trip-list", (host) => {
     if (state.trip.length === 0) {
       previousSegments = undefined;
       if (host.querySelector("#empty")) return null;
-      // Resolve once against the loaded dataset, never ship hardcoded stop IDs.
-      if (!starters) {
-        const names = ["London", "Paris", "Berlin", "Barcelona", "Roma", "Amsterdam", "Lyon"];
-        const choices = new Map<string, PlannerCity>();
-        for (const city of ctx.cities) {
-          if (names.includes(city.name) && city.pop > (choices.get(city.name)?.pop ?? -1)) {
-            choices.set(city.name, city);
-          }
-        }
-        starters = names.flatMap(name => choices.get(name) ?? []).slice(0, 5);
-      }
+      const { cities: options, pairs: examples } = journeyStarters(ctx.cities);
       return html`<div id="tl"><div id="empty">
-        <h2>Where will you start?</h2>
-        <p>Search for a city or select one on the map. Add a second stop to see the route and travel time.</p>
-        ${starters.length ? html`<h3>Starting cities</h3>` : null}
-        ${starters.map(city => html`
-          <button type="button" class="starter" aria-label=${"Start in " + city.name + ", " + city.country}
-            onclick=${() => ctx.search.onSelectResult(city.id)}>
-            <strong>${city.name}</strong><span>${city.country}</span><b aria-hidden="true">+</b>
+        ${options.length ? html`<h3>Start in a city</h3>` : null}
+        <div class="starter-list">
+          ${options.map(city => html`
+            <button type="button" class="starter" aria-label=${"Start in " + city.name + ", " + city.country}
+              onclick=${() => ctx.search.onSelectResult(city.id)}>
+              <strong>${city.name}</strong><span>${city.country}</span><b aria-hidden="true">+</b>
+            </button>`)}
+        </div>
+        ${examples.length ? html`<h3>Try a route</h3>` : null}
+        ${examples.map(pair => html`
+          <button type="button" class="example-route"
+            aria-label=${"Plan " + pair[0]!.name + " to " + pair[1]!.name}
+            onclick=${async () => {
+              if (await ctx.store.startTrip(pair.map(c => c.id))) {
+                sheetState.set("peek");
+                requestAnimationFrame(() => ctx.fitTrip?.());
+              }
+            }}>
+            ${pair[0]!.name}<i aria-hidden="true"></i>${pair[1]!.name}
           </button>`)}
       </div></div>`;
     }
