@@ -14,6 +14,7 @@ import { schedule, tickets } from "./travel.ts";
 import "./panel.css";
 
 let fullGuide: Promise<Sight[]> | undefined;
+const networks = new WeakMap<AppContext["graph"], ReturnType<typeof network>>();
 const indexes = new WeakMap<AppContext["cities"], Map<string, Nearby[]>>();
 async function catalogue() {
   const dataset = await resolveDataset().catch(() => null);
@@ -41,7 +42,7 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
   const name = (id: string) => city(id).name;
   const trip = [...ctx.store.getState().trip];
   let sights: Sight[] = seed;
-  let nearby = guide(ctx.cities, sights);
+  let nearby = indexes.get(ctx.cities) ?? guide(trip.map(city), sights);
   let loaded = false;
   let requested = false,
     disposed = false;
@@ -61,8 +62,14 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
     });
   }
   const closeToTrip = (id: string) => trip.some((stop) => haversine(city(stop), city(id)) < 10);
-  let distances: ReturnType<typeof network> | undefined;
-  const travel = (a: string, b: string) => (distances ??= network(ctx.graph))(a, b);
+  function travel(a: string, b: string) {
+    let distances = networks.get(ctx.graph);
+    if (!distances) {
+      distances = network(ctx.graph);
+      networks.set(ctx.graph, distances);
+    }
+    return distances(a, b);
+  }
   let tab: Tab = tool ?? (focusId ? "Places" : trip.length > 1 ? "Route" : "Explore"),
     hours = 4,
     direct = !!ctx.store.getState().directTimes,
@@ -448,7 +455,7 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
     if (!trip.length) return needTrip();
     const a = trip[p.at]!,
       b = trip[p.at + 1];
-    const base = b ? travel(a, b) : 0;
+    const base = b && loaded ? travel(a, b) : 0;
     const seen = new Set<string>();
     const first = focusId && trip.includes(focusId) ? focusId : a;
     const current = [...new Set([first, ...trip])].map((id) => {
@@ -473,13 +480,12 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
         ${list.length ? ranked(list, id) : html`<p>${loaded ? "No matching sights within 6 km in this guide." : "Loading sights…"}</p>`}
       </details>`;
     });
-    const candidates = [...nearby]
+    const candidates = (loaded ? [...nearby] : [])
       .flatMap(([id, list]) => {
-        if (closeToTrip(id)) return [];
+        const extra = Math.max(0, travel(a, id) + (b ? travel(b, id) : 0) - base);
+        if (!Number.isFinite(extra) || extra > maxExtra || closeToTrip(id)) return [];
         const relevant = list.filter((s) => !seen.has(s.qid) && (theme === "All" || s.theme === theme));
         if (!relevant.length) return [];
-        const extra = Math.max(0, travel(a, id) + (b ? travel(b, id) : 0) - base);
-        if (!Number.isFinite(extra) || extra > maxExtra) return [];
         const points = score(relevant, extra, theme === "All" ? "" : theme, saved);
         return [{ id, relevant, extra, points }];
       })
@@ -493,7 +499,7 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
       })
       .sort((x, y) => y.points.total - x.points.total || x.extra - y.extra);
     const alternatives =
-      unique.length || theme !== "All"
+      !loaded || unique.length || theme !== "All"
         ? []
         : ctx.cities
             .flatMap((c) => {

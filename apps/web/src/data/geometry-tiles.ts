@@ -132,6 +132,7 @@ export interface TileLoadRequest {
 export interface TilePlanInput {
   chunks: readonly TileChunk[];
   lods: readonly TileLodDescriptor[];
+  pinnedOnly?: boolean;
   viewport: BoundingBox;
   zoom: number;
   center: { lat: number; lon: number };
@@ -167,7 +168,7 @@ export function planTileLoads(input: TilePlanInput): TilePlan {
   const wanted = new Set<string>();
   for (const chunk of input.chunks) {
     const isPinned = (input.pinned ?? []).some((box) => bboxesIntersect(chunk.bbox, box));
-    if (!isPinned && !bboxesIntersect(chunk.bbox, view)) {
+    if (!isPinned && (input.pinnedOnly || !bboxesIntersect(chunk.bbox, view))) {
       continue;
     }
     wanted.add(chunk.file);

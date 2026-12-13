@@ -61,7 +61,7 @@ test("buildProductionPlannerData carries decoded route geometry into planner art
   assert.match(dataset.plannerArtifacts!.searchIndex![1]!.searchText, /avignon centre/);
 });
 
-test("buildProductionPlannerData uses rail map locations for markers and fallback stubs", () => {
+test("buildProductionPlannerData uses rail map locations for markers and omits synthetic chords", () => {
   const dataset = buildProductionPlannerData({
     meta: {
       dataset_version: "test-version",
@@ -140,10 +140,8 @@ test("buildProductionPlannerData uses rail map locations for markers and fallbac
       prominence: 900
     }
   ]);
-  assert.deepEqual(dataset.plannerArtifacts!.routePairs![0]!.geometry, [
-    { lat: 48.8801, lon: 2.3546 },
-    { lat: 45.7606, lon: 4.8594 }
-  ]);
+  assert.equal(dataset.plannerArtifacts!.routePairs![0]!.geometry, undefined);
+  assert.equal(dataset.plannerArtifacts!.routePairs![0]!.isStubGeometry, true);
 });
 
 function rawCity(id: string, name: string, country: string) {

@@ -5,6 +5,7 @@ import { hitStation, hitTestRouteSegments } from "./surface-hit-test.ts";
 import { buildSegmentTooltipHtml, buildTooltipHtml } from "./surface-tooltip-html.ts";
 
 export function updateHover(ctx: SurfaceContext, point: MapPoint, radius = 9): void {
+  if (ctx.transformed) return;
   ctx.lastPointerPoint = point;
   // 1.4.13 "hoverable": when the pointer is over the tooltip itself
   // we freeze state — neither hide the tooltip nor re-evaluate which

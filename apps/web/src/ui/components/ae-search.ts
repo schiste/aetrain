@@ -33,9 +33,7 @@ const OPTION_ID_PREFIX = "sr-opt-";
 // will overwrite within 100ms (e.g. typing "Berlin" used to fire 6
 // round-trips; with the debounce that's 1).
 //
-// 80ms is below the keypress-to-feedback perceptual boundary (~100ms
-// for fast typists) so the user never feels the wait.
-const SEARCH_DEBOUNCE_MS = 80;
+const SEARCH_DEBOUNCE_MS = 32;
 
 // How long a search may be in flight before we say "Searching…". Longer than a
 // normal answer (a few ms) so the note does not flash on every keystroke, short

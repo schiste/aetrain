@@ -5,8 +5,6 @@ import type { SurfaceContext } from "./surface-context.ts";
 import { diagnostics } from "./surface-diagnostics.ts";
 import { toCanvasColor } from "./surface-draw-utils.ts";
 import { distanceFromPointToPolyline } from "./surface-hit-test.ts";
-import { createDirtyFlags } from "./surface-planner-state.ts";
-import { scheduleRender } from "./surface-scheduler.ts";
 import type { MapFrame } from "./surface-types.ts";
 
 // --- Service-place reveal: world-space proximity to loaded rail geometry ---
@@ -79,18 +77,14 @@ export function isPlaceOnLoadedRoute(
   return false;
 }
 
-// Service-places (replacement-bus stops) revealed along loaded rail. We
-// iterate only the precomputed revealed set — the proximity work already ran
-// off the render path in recomputeRevealedServicePlaces — so the draw loop is
-// just world→screen + viewport cull + a dot, mirroring drawStations. The dot
-// is smaller and cyan so it reads as subordinate to a city marker.
+// Coalesce tile updates until service places are actually visible.
 export function drawServicePlaces(ctx: SurfaceContext, frame: MapFrame): void {
-  if (
-    ctx.revealedServicePlaceIndexes.size === 0 ||
-    frame.zoom <= SERVICE_PLACE_LAYER_MIN_ZOOM
-  ) {
-    return;
+  if (frame.zoom <= SERVICE_PLACE_LAYER_MIN_ZOOM) return;
+  if (ctx.placesDirty) {
+    recomputeRevealedServicePlaces(ctx);
+    ctx.placesDirty = false;
   }
+  if (!ctx.revealedServicePlaceIndexes.size) return;
   const fadeSpan = Math.max(
     0.001,
     SERVICE_PLACE_LAYER_FULL_ZOOM - SERVICE_PLACE_LAYER_MIN_ZOOM
@@ -196,12 +190,6 @@ export function buildLoadedEdgeSegmentGrid(ctx: SurfaceContext): Map<string, Wor
   return grid;
 }
 
-// Recompute which service-places sit on a loaded route. Runs off the render
-// path — only on chunk arrival (setServicePlaceChunk) or geometry merge
-// (refreshGeometry) — so the 60fps draw never pays for proximity work. The
-// reveal is monotonic in practice: streamed geometry is kept, so the set only
-// grows. We trigger a cities-layer redraw (not a render-plan invalidation —
-// places don't participate in the plan) only when the revealed set changed.
 export function recomputeRevealedServicePlaces(ctx: SurfaceContext): void {
   if (ctx.servicePlaceWorld.length === 0) {
     return;
@@ -225,7 +213,5 @@ export function recomputeRevealedServicePlaces(ctx: SurfaceContext): void {
     loaded_segment_cells: grid.size,
     changed
   });
-  if (changed) {
-    scheduleRender(ctx, "service-place-reveal", createDirtyFlags({ cities: true }));
-  }
+
 }

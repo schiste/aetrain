@@ -2,6 +2,7 @@ import type { PlannerSegment } from "../types/planner-engine.ts";
 import { makeRouteKey } from "../data/route-keys.ts";
 import { scaleForZoom, type WorldPoint } from "./camera-model.ts";
 import {
+  DETAIL_ZOOM,
   INTERACTION_NETWORK_EDGE_BUDGET,
   LANDMASS_FILL_COLOR,
   OCEAN_FILL_COLOR,
@@ -14,7 +15,7 @@ import { clearCanvas, drawSegmentDurationBadge, tracePoints, traceWorldRing } fr
 import { computeEdgeWorldBbox, arcLengthMidpoint, decimateWorldByGap, polylineIntersectsViewport, worldBboxIntersectsViewport } from "./surface-geometry.ts";
 import { isInteractingWithCamera } from "./surface-interaction.ts";
 import { recordFrameMetric } from "./surface-scheduler.ts";
-import type { MapFrame, RouteSegmentRender } from "./surface-types.ts";
+import type { MapFrame, RailOverview, RouteSegmentRender } from "./surface-types.ts";
 
 const RAIL_STROKE = "rgba(71,85,105,0.70)";
 const RAIL_WIDTH = 0.9;
@@ -108,26 +109,65 @@ function drawUncoveredLandmass(ctx: SurfaceContext, frame: MapFrame): void {
   }
 }
 
+// A small pan or an atlas update can reuse the same rail pixels. Retain
+// one padded viewport at most and never enlarge it to a new zoom.
+const overviewCache = new WeakMap<RailOverview, { frame: MapFrame; canvas: HTMLCanvasElement }>();
+function drawOverview(ctx: SurfaceContext, frame: MapFrame, layer: RailOverview): void {
+  const scale = scaleForZoom(frame.zoom);
+  const pad = 96;
+  const width = frame.size.x + pad * 2;
+  const height = frame.size.y + pad * 2;
+  const ratio = Math.min(frame.pixelRatio, Math.sqrt(4_000_000 / (width * height)));
+  const cached = overviewCache.get(layer);
+  if (cached && cached.frame.zoom === frame.zoom && cached.frame.pixelRatio === frame.pixelRatio &&
+      cached.frame.size.x === frame.size.x && cached.frame.size.y === frame.size.y) {
+    const x = (cached.frame.cameraWorld.x - frame.cameraWorld.x) * scale;
+    const y = (cached.frame.cameraWorld.y - frame.cameraWorld.y) * scale;
+    if (Math.abs(x) <= pad && Math.abs(y) <= pad) {
+      ctx.networkContext.drawImage(cached.canvas, x - pad, y - pad, width, height);
+      return;
+    }
+  }
+  const canvas = cached?.canvas ?? document.createElement("canvas");
+  canvas.width = Math.ceil(width * ratio);
+  canvas.height = Math.ceil(height * ratio);
+  const context = canvas.getContext("2d");
+  if (!context) return;
+  const origin = frame.projectWorld({ x: 0, y: 0 });
+  context.scale(canvas.width / width, canvas.height / height);
+  context.translate(origin.x + pad, origin.y + pad);
+  context.scale(scale / layer.scale, scale / layer.scale);
+  context.strokeStyle = RAIL_STROKE;
+  context.lineWidth = RAIL_WIDTH * layer.scale / scale;
+  for (const tile of layer.tiles) {
+    if (worldBboxIntersectsViewport(tile, frame.viewportWorldBbox)) context.stroke(tile.path);
+  }
+  overviewCache.set(layer, { frame, canvas });
+  ctx.networkContext.drawImage(canvas, -pad, -pad, width, height);
+}
+
 export function drawBackgroundNetwork(ctx: SurfaceContext, frame: MapFrame): void {
   clearCanvas(ctx.networkContext, ctx.networkCanvas);
   ctx.atlasHits.length = 0;
-  if (ctx.infrastructure) {
+  const overview = frame.zoom < DETAIL_ZOOM ? ctx.overview : undefined;
+  const layer = ctx.infrastructure;
+  if (layer) {
     const context = ctx.networkContext;
     const origin = frame.projectWorld({ x: 0, y: 0 });
-    const ratio = scaleForZoom(frame.zoom) / ctx.infrastructure.scale;
+    const ratio = scaleForZoom(frame.zoom) / layer.scale;
     context.save();
     context.translate(origin.x, origin.y);
     context.scale(ratio, ratio);
     context.strokeStyle = RAIL_STROKE;
     context.lineWidth = RAIL_WIDTH / ratio;
-    context.stroke(ctx.infrastructure.path);
+    context.stroke(layer.path);
     context.restore();
     context.save();
     context.font = "600 12px sans-serif";
     context.strokeStyle = OCEAN_FILL_COLOR;
     context.lineWidth = 3;
     context.fillStyle = "#7dd3fc";
-    for (const station of ctx.infrastructure.stations ?? []) {
+    for (const station of layer.stations ?? []) {
       const {x,y} = frame.projectWorld(station.world);
       ctx.atlasHits.push({ x, y, name: station.name, detail: "Mapped station · check operator", select: station.select });
       context.beginPath();
@@ -152,6 +192,10 @@ export function drawBackgroundNetwork(ctx: SurfaceContext, frame: MapFrame): voi
   // straight web reads as broken. refreshGeometry() schedules a network
   // redraw when it flips the flag, so the curved web appears as soon as it
   // lands.
+  if (overview) {
+    drawOverview(ctx, frame, overview);
+    return;
+  }
   if (!ctx.networkGeometryLoaded) {
     recordFrameMetric(ctx, "network-layer-draw", 0, {
       drawn_edges: 0,

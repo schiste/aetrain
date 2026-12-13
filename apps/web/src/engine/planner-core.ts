@@ -663,7 +663,7 @@ function normalizeSearchQuery(query: unknown): string {
     .trim();
 }
 
-function createSearchIndex(
+export function createSearchIndex(
   cities: PlannerCity[],
   searchEntries?: SearchIndexEntry[]
 ): PlannerSearchIndexEntry[] {

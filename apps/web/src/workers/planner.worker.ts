@@ -23,6 +23,7 @@ import type {
 } from "../types/planner-engine.ts";
 
 interface InitializePayload {
+  reusePairs?: boolean;
   cities?: PlannerCity[];
   routeData?: PlannerRouteData;
   plannerArtifacts?: PlannerArtifacts;
@@ -122,6 +123,18 @@ self.addEventListener("message", async (event: MessageEvent<IncomingMessage>) =>
         invalid_route_count: model.invalidRouteKeys.length,
         duration_ms: elapsedSince(startedAt)
       });
+      // The client owns these exact pairs already. Avoid cloning the
+      // complete graph back when every edge survived in input order.
+      const pairs = plannerArtifacts?.routePairs;
+      if (payload.reusePairs && pairs && model.edges.length === pairs.length &&
+          model.edges.every((edge, i) => edge.from === pairs[i]?.from && edge.to === pairs[i]?.to)) {
+        postSuccess(message.requestId, {
+          reusePairs: true,
+          invalidRouteKeys: model.invalidRouteKeys,
+          engineKind: activeEngineKind
+        });
+        return;
+      }
       postSuccess(message.requestId, {
         cities: model.cities,
         cityMap: model.cityMap,

@@ -5,7 +5,7 @@ import { buildLodProfile, cityPopFadeOpacity, createSpatialGrid, decideCityVisib
 import { CITY_POP_FADE_RATIO, MAX_CANVAS_PIXEL_RATIO, MIN_CANVAS_PIXEL_RATIO } from "./surface-constants.ts";
 import type { SurfaceContext } from "./surface-context.ts";
 import { syncCanvasSize } from "./surface-draw-utils.ts";
-import { computeViewportWorldBbox, worldBboxIntersectsViewport } from "./surface-geometry.ts";
+import { computeViewportWorldBbox } from "./surface-geometry.ts";
 import { buildLabelCandidate, countStickyLabels } from "./surface-labels.ts";
 import type { InternalLabelCandidate, MapFrame, MapPlannerState, MarkerStyle, PlannerStateSignature, RenderPlan, VisibleCity } from "./surface-types.ts";
 import { roundCoordinate } from "./surface-util.ts";
@@ -188,31 +188,11 @@ export function buildRenderPlan(ctx: SurfaceContext,
   const popThresholdAbs = popThresholdK * 1000;
   const popFadeLo = popThresholdAbs <= 0 ? 0 : popThresholdAbs / CITY_POP_FADE_RATIO;
 
-  // Network-anchored dots: a city is a candidate only if it's a station on
-  // a rail edge currently in the viewport. We harvest that set HERE rather
-  // than as a side-effect of drawBackgroundNetwork because the two layers
-  // have independent dirty flags — a cities-only frame never redraws the
-  // network, so a set built during the draw would go stale and the dots
-  // would disagree with the railways they're meant to sit on. Reusing
-  // worldBboxIntersectsViewport (the predicate the draw uses at the network
-  // loop) keeps "in view" identical for both. The set is viewport-only, so
-  // we memo it on frame.key: getRenderPlan also rebuilds the plan on any
-  // planner-state change (slider/trip drag), but those leave the camera —
-  // and thus the visible network — untouched, so we reuse the set instead of
-  // re-running ~25k bbox tests + reallocating the Set on every such tick.
-  let visibleStations: Set<string>;
-  if (ctx.visibleStationsCache && ctx.visibleStationsCache.frameKey === frame.key) {
-    visibleStations = ctx.visibleStationsCache.stations;
-  } else {
-    visibleStations = new Set<string>();
-    for (const edge of ctx.edgeRefs) {
-      if (worldBboxIntersectsViewport(edge.worldBbox, frame.viewportWorldBbox)) {
-        visibleStations.add(edge.from);
-        visibleStations.add(edge.to);
-      }
-    }
-    ctx.visibleStationsCache = { frameKey: frame.key, stations: visibleStations };
-  }
+  // Every edge bbox contains its endpoints. Network padding is larger
+  // than city padding, so every drawable connected city is on an in-view
+  // edge. Test membership once per city instead of scanning all edges.
+  let stationsOnNetwork = 0;
+  const bounds = frame.viewportWorldBbox;
   const routePathCities = routeIntermediateCitySet(plannerState.segments);
 
   for (const entry of ctx.preparedCities) {
@@ -228,12 +208,15 @@ export function buildRenderPlan(ctx: SurfaceContext,
       ctx.keyboardNavActive && ctx.keyboardFocusedCityId === city.id;
     // Pure network-anchor + slider gate, lifted into render-model.ts so the
     // "which cities show" rule has a unit-tested home outside the renderer.
+    const onNetwork = entry.world.x >= bounds.minX && entry.world.x <= bounds.maxX &&
+      entry.world.y >= bounds.minY && entry.world.y <= bounds.maxY && ctx.networkStations.has(city.id);
+    if (onNetwork) stationsOnNetwork++;
     const decision = decideCityVisibility({
       filterInterest: plannerState.filterInterest,
       inTrip: pinnedToRoute,
       interest: city.interest,
       isKeyboardFocused,
-      onNetwork: visibleStations.has(city.id),
+      onNetwork,
       pop: city.pop,
       popFadeLo,
       popThresholdAbs
@@ -354,7 +337,7 @@ export function buildRenderPlan(ctx: SurfaceContext,
       reachable,
       rendered: shown,
       shown,
-      stationsOnNetwork: visibleStations.size,
+      stationsOnNetwork,
       total: ctx.cities.length
     },
     visibleCities

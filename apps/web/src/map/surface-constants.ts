@@ -76,6 +76,7 @@ export const INTERACTION_NETWORK_EDGE_BUDGET = 7000;
 // segments, tunnel approaches, dead-flat coastal track) survive.
 export const STRAIGHT_LINE_MIN_CHORD_WORLD = 0.005;
 export const STRAIGHT_LINE_MAX_PATH_CHORD_RATIO = 1.02;
+export const DETAIL_ZOOM = 8;
 export const STATION_LAYER_MIN_ZOOM = 8.4;
 export const STATION_LAYER_FULL_ZOOM = 9.7;
 export const STATION_DOT_RADIUS_PX = 1.7;

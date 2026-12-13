@@ -1,3 +1,5 @@
+import { hasRailShape } from "../data/rail-shape.ts";
+import { makeRouteKey } from "../data/route-keys.ts";
 import type { PlannerPlace } from "../data/runtime-place-artifacts.ts";
 import { cameraForBounds, mercatorProject, type MapView } from "./camera-model.ts";
 import { readSize } from "./surface-dom.ts";
@@ -8,13 +10,17 @@ import { diagnostics } from "./surface-diagnostics.ts";
 import { computeEdgeWorldBbox, isStraightLineSuspect } from "./surface-geometry.ts";
 import { clearZoomInteraction } from "./surface-interaction.ts";
 import { disposeSurface } from "./surface-lifecycle.ts";
-import { recomputeRevealedServicePlaces } from "./surface-places.ts";
+import { DETAIL_ZOOM } from "./surface-constants.ts";
 import { createDirtyFlags, diffPlannerState, hasDirtyFlags, normalizePlannerState, summarizePlannerRenderState } from "./surface-planner-state.ts";
 import { invalidateView, scheduleRender, scheduleViewChangeNotification } from "./surface-scheduler.ts";
 import type { CanvasMapSurface, FitBoundsOptions, MapViewportBounds, PlannerStateInput, RenderStats, ViewChangeListener } from "./surface-types.ts";
 
 export function createSurfaceApi(ctx: SurfaceContext): CanvasMapSurface {
   return {
+    setOverview(layer) {
+      ctx.overview = layer;
+      scheduleRender(ctx, "overview", createDirtyFlags({ network: true }));
+    },
     setInfrastructure(layer) {
       ctx.infrastructure = layer;
       scheduleRender(ctx, "infrastructure", createDirtyFlags({ network: true }));
@@ -83,74 +89,57 @@ export function createSurfaceApi(ctx: SurfaceContext): CanvasMapSurface {
       scheduleRender(ctx, "planner-state", dirty);
       return ctx.lastRenderStats;
     },
-    refreshGeometry(changed = ctx.graph.edges): void {
-      if (!changed.length) return;
+    refreshGeometry(shapes, released = []): void {
+      // Project directly into the surface index. Sending these coordinates
+      // through the routing worker used to block search behind two clones.
       let updated = 0;
-      // Track whether this augment merged any genuinely-curved geometry. A
-      // synthesized fallback is a 2-point chord; an interior vertex means the
-      // real polyline arrived, which is what un-hides the network layer.
-      let sawRealGeometry = false;
-      for (const edge of changed) {
-        const prepared = ctx.edgesByRoute.get(edge.key);
-        if (!prepared || prepared.projectedSource === edge.geometry) continue;
-        prepared.projectedSource = edge.geometry;
-        if (!edge.geometry || edge.geometry.length < 3 || edge.isStubGeometry) {
-          prepared.isStubGeometry = true;
-          prepared.geometryWorld = null;
-          continue;
+      const direct = new Set<string>();
+      for (const shape of shapes) {
+        if (!hasRailShape(shape)) continue;
+        const { from_city_id: from, to_city_id: to } = shape;
+        const key = makeRouteKey(from, to);
+        const reverse = makeRouteKey(to, from);
+        direct.add(key);
+        const forward = ctx.edgesByRoute.get(key);
+        const backward = direct.has(reverse) ? undefined : ctx.edgesByRoute.get(reverse);
+        if (!forward && !backward) continue;
+        const points = shape.points.map(p => mercatorProject(p.lon_e5 / 1e5, p.lat_e5 / 1e5));
+        const simplified = (shape.lod ?? 0) > 0;
+        for (const edge of [forward, backward]) {
+          if (!edge) continue;
+          edge.geometryWorld = edge === forward ? points : points.slice().reverse();
+          edge.worldBbox = computeEdgeWorldBbox(edge.fromWorld, edge.toWorld, edge.geometryWorld);
+          edge.isStubGeometry = false;
+          edge.isLowConfidence = !simplified && points.length <= 3;
+          edge.isStraightLineSuspect = !simplified &&
+            isStraightLineSuspect(edge.fromWorld, edge.toWorld, edge.geometryWorld);
+          updated++;
         }
-        prepared.geometryWorld = edge.geometry.map((point) =>
-          mercatorProject(point.lon, point.lat)
-        );
-        sawRealGeometry = true;
-        prepared.worldBbox = computeEdgeWorldBbox(
-          prepared.fromWorld,
-          prepared.toWorld,
-          prepared.geometryWorld
-        );
-        // Geometry was augmented from the deferred chunk loader. An edge
-        // that used to be a 2-point stub may now have a real polyline,
-        // so re-read the provenance flag from the upstream planner edge
-        // (augmentGeometry flipped it to false where it merged a chunk)
-        // and recompute the render-side confidence/suspect flags.
-        prepared.isStubGeometry = false;
-        // A polyline simplified to a coarser LOD (geometryLod > 0) is short by
-        // construction, so its vertex count / chord ratio says nothing about
-        // data quality; only full-detail geometry is judged on shape.
-        const simplified = (edge.geometryLod ?? 0) > 0;
-        prepared.isLowConfidence = !simplified && prepared.geometryWorld.length <= 3;
-        prepared.isStraightLineSuspect =
-          !simplified &&
-          isStraightLineSuspect(prepared.fromWorld, prepared.toWorld, prepared.geometryWorld);
-        updated += 1;
       }
-      // Monotonic: once real geometry has loaded the network stays visible.
-      if (sawRealGeometry) {
-        ctx.networkGeometryLoaded = true;
+      if (updated) ctx.networkGeometryLoaded = true;
+      for (const [from, to] of released) {
+        for (const key of [makeRouteKey(from, to), makeRouteKey(to, from)]) {
+          const edge = ctx.edgesByRoute.get(key);
+          if (!edge || edge.isStubGeometry) continue;
+          edge.isStubGeometry = true;
+          edge.geometryWorld = null;
+          edge.worldBbox = computeEdgeWorldBbox(edge.fromWorld, edge.toWorld, null);
+          updated++;
+        }
       }
-      // Newly merged geometry can put a previously-hidden service-place onto a
-      // now-loaded route, so re-run the reveal off the freshly upgraded edges.
-      // No-ops cheaply when no place layer has streamed in yet.
-      recomputeRevealedServicePlaces(ctx);
+      if (!updated) return;
+      ctx.placesDirty = true;
       diagnostics.info("map surface refreshed geometry", {
         updated_edge_count: updated,
         edge_count: ctx.edgeRefs.length,
         network_geometry_loaded: ctx.networkGeometryLoaded
       });
-      // Drop the render-plan cache and trigger a full redraw — geometry
-      // affects the network background, the prepared route polylines, and
-      // every layer that consults edge polylines for hit-testing. The
-      // camera/state signature is preserved so the cache miss is the only
-      // observable effect.
-      ctx.renderPlanCache = null;
-      // The in-place bbox upgrades above can change which edges intersect the
-      // viewport while frame.key is unchanged, so the station memo must drop too.
-      ctx.visibleStationsCache = null;
+      // Tile arrivals change tracks and service places, never city membership.
       scheduleRender(ctx, "refresh-geometry", createDirtyFlags({
-        cities: false,
+        cities: ctx.camera.zoom >= DETAIL_ZOOM,
         frame: false,
         labels: false,
-        network: true,
+        network: !ctx.overview || ctx.camera.zoom >= DETAIL_ZOOM,
         routes: true
       }));
     },
@@ -167,7 +156,8 @@ export function createSurfaceApi(ctx: SurfaceContext): CanvasMapSurface {
         chunk_place_count: places.length,
         service_place_count_total: ctx.servicePlaces.length
       });
-      recomputeRevealedServicePlaces(ctx);
+      ctx.placesDirty = true;
+      if (ctx.camera.zoom >= DETAIL_ZOOM) scheduleRender(ctx, "places", createDirtyFlags({ cities: true }));
     },
     setRegistryPlaces(places: readonly PlannerPlace[]): void {
       // Registry-places arrive as one short, already-filtered layer (the 4

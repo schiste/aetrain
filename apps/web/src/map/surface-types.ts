@@ -1,6 +1,6 @@
 import type { PlannerPlace } from "../data/runtime-place-artifacts.ts";
-import type { PlannerCity, PlannerStation } from "../types/planner-dataset.ts";
-import type { PlannerEdge, PlannerModelMetadata, PlannerSegment } from "../types/planner-engine.ts";
+import type { PlannerCity, PlannerStation, RawEdgeGeometry } from "../types/planner-dataset.ts";
+import type { PlannerModelMetadata, PlannerSegment } from "../types/planner-engine.ts";
 import type { MapPoint, MapSize, MapView, ViewportInsets, WorldPoint } from "./camera-model.ts";
 import type { RawBorderRecord } from "./landmass-model.ts";
 import type { LabelCandidate, LabelThresholdFn, LodProfile, SpatialGrid } from "./render-model.ts";
@@ -50,9 +50,7 @@ export interface RenderStats {
   reachable: number;
   rendered: number;
   shown: number;
-  /** Distinct cities that are stations on at least one in-viewport rail edge
-   *  — the candidate pool the dot gate draws from. Makes the always-on
-   *  network observable: drawn_edges and this should move together. */
+  /** Connected cities within the padded network viewport. */
   stationsOnNetwork: number;
   total: number;
 }
@@ -182,8 +180,6 @@ export interface WorldBoundingBox {
 }
 
 export interface PreparedEdge {
-  /** Immutable planner array last projected, replaced on each tile upgrade. */
-  projectedSource?: PlannerEdge["geometry"];
   from: string;
   to: string;
   fromIndex: number;
@@ -281,6 +277,11 @@ export interface MapViewportBounds {
   north: number;
 }
 
+export interface RailOverview {
+  scale: number;
+  tiles: Array<WorldBoundingBox & { path: Path2D }>;
+}
+
 export interface InfrastructureLayer {
   stations?: { name: string; world: WorldPoint; selected: boolean; select?: () => void }[];
   path: Path2D;
@@ -288,6 +289,7 @@ export interface InfrastructureLayer {
 }
 
 export interface CanvasMapSurface {
+  setOverview(layer: RailOverview): void;
   setInfrastructure(layer: InfrastructureLayer | null): void;
   /** `cityId` is the canonical city id. */
   flyToCity(cityId: string): void;
@@ -300,19 +302,9 @@ export interface CanvasMapSurface {
    *  per-chunk bboxes). */
   getViewportBounds(): MapViewportBounds;
   render(nextState: PlannerStateInput): RenderStats;
-  /**
-   * Re-project edge geometries from the underlying PlannerModelMetadata.edges
-   * array. Called after a deferred-load augmentGeometry pass so the
-   * background network and prepared route polylines pick up curves without
-   * a full surface rebuild — and crucially without resetting the camera.
-   */
-  refreshGeometry(changed?: PlannerEdge[]): void;
-  /**
-   * Append a streamed chunk of service-places (replacement-bus stops) and
-   * recompute which of them sit on a loaded rail route. Called once per chunk
-   * as the service-places layer streams in; the reveal is recomputed off the
-   * render path, so callers can fire this freely as chunks land.
-   */
+  /** Apply or evict tiled shapes without changing the route graph. */
+  refreshGeometry(shapes: RawEdgeGeometry[], released?: Array<[string, string]>): void;
+  /** Append service places. Proximity is evaluated only at station zoom. */
   setServicePlaceChunk(places: readonly PlannerPlace[]): void;
   /**
    * Replace the registry-place layer (the standalone authority municipalities

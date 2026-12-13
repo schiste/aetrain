@@ -67,8 +67,7 @@ export async function loadPlannerDatasetFromArtifacts(deps: BootLoaderDeps): Pro
 
   if (extra) addRegionalNetwork(rawCities, rawEdges, extra);
 
-  // Geometry is intentionally omitted on the cold path: the adapter
-  // synthesises straight-line stubs and real polylines stream in per tile.
+  // Real polylines stream directly into the map after boot.
   const emptyGeometries: RawEdgeGeometries = { geometries: [] };
   const bundle: ProductionArtifactBundle = {
     meta,

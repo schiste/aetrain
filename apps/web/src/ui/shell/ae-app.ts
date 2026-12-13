@@ -552,9 +552,7 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
     // is interactive. Cold path stays under the small-payload budget; spatial
     // tiles for the visible area (+ margin) and the trip stream in by distance
     // from the view center, at a LOD matched to the zoom, and are merged into
-    // the planner model in place. Fast pans cancel stale fetches and an LRU
-    // caps resident geometry. Tiles that are not loaded keep the straight-line
-    // stub (hidden by the map). See src/map/geometry-streaming.ts.
+    // the map in place. Fast pans cancel stale fetches and an LRU caps memory.
     const stopGeometryRefetch = startGeometryStreaming({
       planner,
       plannerStore,

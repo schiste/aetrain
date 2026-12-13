@@ -7,7 +7,7 @@ import type { SurfaceContext } from "./surface-context.ts";
 import { diagnostics } from "./surface-diagnostics.ts";
 import { getLocalPoint, readSize } from "./surface-dom.ts";
 import { hitStation, hitTestRouteSegments } from "./surface-hit-test.ts";
-import { beginPanInteraction, beginZoomInteraction, schedulePanSettle, scheduleZoomSettle, zoomByDelta } from "./surface-interaction.ts";
+import { clearPanInteraction, clearZoomInteraction, beginPanInteraction, beginZoomInteraction, schedulePanSettle, scheduleZoomSettle, zoomByDelta } from "./surface-interaction.ts";
 import { enterKeyboardNav, exitKeyboardNav, selectKeyboardFocusedCity, stepKeyboardNav } from "./surface-keyboard-nav.ts";
 import { invalidateView, scheduleViewChangeNotification } from "./surface-scheduler.ts";
 import { dismissTooltipForEscape, hideTooltip, updateHover } from "./surface-tooltip.ts";
@@ -143,6 +143,14 @@ export function onPointerUp(ctx: SurfaceContext, event: PointerEvent): void {
     return;
   }
 
+  // A tap within the settle delay must hit the newly displayed city.
+  if (ctx.transformed) {
+    clearPanInteraction(ctx, true);
+    clearZoomInteraction(ctx);
+    window.cancelAnimationFrame(ctx.scheduledFrameId);
+    ctx.scheduledFrameId = 0;
+    ctx.flush();
+  }
   const radius = event.pointerType === "touch" ? 22 : 9;
   updateHover(ctx, point, radius);
   const hit = hitTestSpatialGrid(ctx.hitGrid, point);

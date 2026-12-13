@@ -251,3 +251,17 @@ See [candidate URLs](../data/manifests/preview-feeds.json) and the
 
 Recheck Austrian, Croatian, Latvian and Lombardy feeds after the December
 timetable change. Their current preview calendars stop on 12 December.
+
+### Rail overview
+
+After publishing a release or replacing regional tracks, run
+`cd apps/web && node scripts/rail-overview.mjs` with Node 24+ and the
+release in `dist-data`. Commit `public/rail-overview.json` alongside the
+regional changes. The generator projects the validated rail polylines,
+removes duplicate segments and groups paths by geographic extent.
+
+Below zoom 8 the map can then load only detailed tiles pinned to the
+journey. If the dataset version differs or the overview fails to load,
+the map falls back to viewport streaming. For a full-scale mobile check,
+build production and run `E2E_REGIONAL=1 npm run e2e -- regional.spec.ts --project=mobile-chromium`
+with the local release and schedule archives present.

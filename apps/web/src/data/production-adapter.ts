@@ -9,7 +9,6 @@ import type {
   PlannerStation,
   PlannerRouteData,
   ProductionArtifactBundle,
-  RawCityLocation,
   RawEdgeGeometries,
   RawEdgeGeometryPoint,
   RoutePair,
@@ -125,9 +124,6 @@ export function buildProductionPlannerData({
     })
     .filter((station): station is PlannerStation => station !== null) ?? [];
 
-  const fallbackLocationByCityId = new Map<string, RawCityLocation>(
-    rawCities.map((city) => [city.city_id, city.map_location ?? city.location])
-  );
   const geometryByDirectedKey = decodeRawEdgeGeometriesById(rawEdgeGeometries);
 
   const routeData: PlannerRouteData = {};
@@ -140,23 +136,11 @@ export function buildProductionPlannerData({
     }
 
     const directGeometry = geometryByDirectedKey.get(geometryKey(from, to));
-    let geometry: GeoPoint[];
-    if (directGeometry) {
-      geometry = directGeometry;
-    } else {
-      const fromLocation = fallbackLocationByCityId.get(edge.from_city_id);
-      const toLocation = fallbackLocationByCityId.get(edge.to_city_id);
-      const fallbackGeometry: GeoPoint[] = [];
-      if (fromLocation) fallbackGeometry.push(fromLocation);
-      if (toLocation) fallbackGeometry.push(toLocation);
-      geometry = fallbackGeometry;
-    }
-
     const pair: RoutePair = {
       from,
       minutes: edge.duration_min,
       to,
-      geometry,
+      geometry: directGeometry,
       isStubGeometry: !directGeometry
     };
     // Itinerary attributes are optional (datasets written before them lack
