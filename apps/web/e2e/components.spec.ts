@@ -77,7 +77,16 @@ test.describe("aetrain components", () => {
       const result = page.locator("#sr .sri").first();
       await expect(result).toBeVisible({ timeout: 5_000 });
       await result.click();
+      const times = page.getByRole("button", { name: "Travel time from " + query });
+      await expect(times).toHaveAttribute("aria-pressed", query === "Paris" ? "true" : "false");
+      if (query === "Paris") await times.click();
     }
+    const limit = page.getByLabel("Maximum travel time from current stop");
+    await limit.selectOption("30");
+    await expect(page).toHaveURL(/ll=0-30(?:;|$)/);
+    await page.getByRole("button", { name: "Travel time from Lyon" }).click();
+    await expect(limit).toHaveValue("30");
+    await limit.selectOption("all");
     await expandSheetIfMobile(page);
     await expect(page.locator("#tl .ts")).toHaveCount(2);
 
