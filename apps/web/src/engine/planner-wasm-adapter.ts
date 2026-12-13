@@ -485,7 +485,7 @@ export async function createWasmPlannerModel(
     // Mirror geometry into the adjacency entries used by both the inline
     // findInterestingStops fast path and any consumer that walks adjacency
     // directly. Use the canonical edge geometry as the source of truth.
-    for (const edge of edges) {
+    for (const edge of touchedEdges) {
       if (!edge.geometry) continue;
       const fromAdj = adjacency[edge.fromIndex];
       const toAdj = adjacency[edge.toIndex];

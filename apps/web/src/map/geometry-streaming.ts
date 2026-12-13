@@ -10,10 +10,11 @@ import {
   type GeometryStreamer
 } from "../data/geometry-streamer.ts";
 import { expandBBox, type BoundingBox } from "../data/geometry-tiles.ts";
-import { fetchGeometryTile, loadGeometryTileManifest } from "../data/runtime-data.ts";
-import type { PlannerEdge } from "../types/planner-engine.ts";
+import { DETAIL_ZOOM } from "./surface-constants.ts";
+import type { RailOverview, WorldBoundingBox } from "./surface-types.ts";
+import { resolveDataset, fetchGeometryTile, loadGeometryTileManifest } from "../data/runtime-data.ts";
 import type { PlannerState } from "../state/planner-store.ts";
-import type { PlannerCity, RawEdgeGeometries } from "../types/planner-dataset.ts";
+import type { PlannerCity, RawEdgeGeometry } from "../types/planner-dataset.ts";
 import type { MapView } from "./camera-model.ts";
 
 const diagnostics = createDiagnostics("web/map/geometry-streaming");
@@ -74,8 +75,6 @@ export function computePinnedBoxes(
 
 export interface GeometryStreamingArgs {
   planner: {
-    augmentGeometry(raw: RawEdgeGeometries): Promise<PlannerEdge[]>;
-    releaseGeometry?(pairs: Array<[string, string]>): Promise<PlannerEdge[]>;
     metadata: { cityMap: Record<string, PlannerCity> };
   };
   plannerStore: {
@@ -83,7 +82,8 @@ export interface GeometryStreamingArgs {
     subscribe(listener: () => void): () => void;
   };
   mapSurface: {
-    refreshGeometry(changed: PlannerEdge[]): void;
+    setOverview(layer: RailOverview): void;
+    refreshGeometry(shapes: RawEdgeGeometry[], released?: Array<[string, string]>): void;
     getViewState(): MapView;
     getViewportBounds(): BoundingBox;
     subscribeViewChange(listener: () => void): () => void;
@@ -103,21 +103,42 @@ export function startGeometryStreaming(args: GeometryStreamingArgs): () => void 
   const { planner, plannerStore, mapSurface, loading } = args;
   const deviceMemory = (navigator as { deviceMemory?: number }).deviceMemory;
 
-  const streamer: GeometryStreamer = createGeometryStreamer({
-    loadManifest: loadGeometryTileManifest,
-    fetchTile: fetchGeometryTile,
-    apply: async (geometries) => {
-      mapSurface.refreshGeometry(await planner.augmentGeometry({ geometries }));
-    },
-    release: planner.releaseGeometry
-      ? async (pairs) => {
-          const changed = await planner.releaseGeometry?.(pairs);
-          if (changed) mapSurface.refreshGeometry(changed);
+  let overview = false;
+  const controller = new AbortController();
+  async function loadOverview() {
+    if (import.meta.env.MODE === "production") {
+      try {
+        const { datasetVersion } = await resolveDataset();
+        const response = await fetch("/rail-overview.json", {
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(6000)])
+        });
+        if (!response.ok) throw new Error("Missing rail overview");
+        const data = await response.json();
+        if (!controller.signal.aborted && data.version === datasetVersion && Array.isArray(data.tiles) && data.tiles.length && data.scale > 0) {
+          const tiles = data.tiles.map((tile: WorldBoundingBox & { path: string }) => ({
+            ...tile, path: new Path2D(tile.path)
+          }));
+          mapSurface.setOverview({ tiles, scale: data.scale });
+          overview = true;
         }
-      : undefined,
+      } catch (error) {
+        diagnostics.warn("Falling back to geometry tiles", { error: summarizeError(error) });
+      }
+    }
+  }
+  const streamer: GeometryStreamer = createGeometryStreamer({
+    async loadManifest() {
+      const [manifest] = await Promise.all([loadGeometryTileManifest(), loadOverview()]);
+      return manifest;
+    },
+    fetchTile: fetchGeometryTile,
+    // Tiles only change the canvas. Routing uses city IDs and minutes.
+    apply: async geometries => mapSurface.refreshGeometry(geometries),
+    release: async pairs => mapSurface.refreshGeometry([], pairs),
     getView: () => {
       const view = mapSurface.getViewState();
       return {
+        pinnedOnly: overview && view.zoom < DETAIL_ZOOM,
         viewport: mapSurface.getViewportBounds(),
         zoom: view.zoom,
         center: { lat: view.lat, lon: view.lon }
@@ -171,6 +192,7 @@ export function startGeometryStreaming(args: GeometryStreamingArgs): () => void 
   void streamer.idle().then(onBootBurstSettled, onBootBurstSettled);
 
   return () => {
+    controller.abort();
     stopView();
     stopStore();
     streamer.dispose();

@@ -232,3 +232,16 @@ test("TileLru evicts least-recently-used tiles over budget and honours protectio
   // Everything protected: nothing evicted even though over budget.
   assert.deepEqual(lru.evict(new Set(["c", "d"])), []);
 });
+
+test("overview loads only pinned journey tiles and resumes viewport detail on zoom", () => {
+  const view = {
+    chunks: GRID, lods: LODS, zoom: 4, loaded: new Map<string, number>(),
+    center: { lat: 50, lon: 10 },
+    viewport: { west: 0, east: 20, south: 40, north: 60 },
+    pinnedOnly: true
+  };
+  assert.equal(planTileLoads(view).wanted.size, 0);
+  const trip = planTileLoads({ ...view, pinned: [{ west: 1, east: 3, south: 45, north: 47 }] });
+  assert.deepEqual([...trip.wanted], [GRID[0]!.file]);
+  assert.equal(planTileLoads({ ...view, pinnedOnly: false, zoom: 8 }).wanted.size, 4);
+});

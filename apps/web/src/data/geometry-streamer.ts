@@ -22,6 +22,7 @@ import {
 } from "./geometry-tiles.ts";
 
 export interface GeometryStreamerView {
+  pinnedOnly?: boolean;
   viewport: BoundingBox;
   zoom: number;
   center: { lat: number; lon: number };
@@ -144,6 +145,7 @@ export function createGeometryStreamer(deps: GeometryStreamerDeps): GeometryStre
     const result = planTileLoads({
       chunks: manifest.chunks,
       lods: manifest.lods,
+      pinnedOnly: view.pinnedOnly,
       viewport: view.viewport,
       zoom: view.zoom,
       center: view.center,

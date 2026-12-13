@@ -3,7 +3,8 @@ import { clampCamera } from "./surface-camera.ts";
 import { ARRIVAL_PULSE_DURATION_MS } from "./surface-constants.ts";
 import type { SurfaceContext } from "./surface-context.ts";
 import { diagnostics } from "./surface-diagnostics.ts";
-import { invalidateAnimationFrame, invalidateView, scheduleViewChangeNotification } from "./surface-scheduler.ts";
+import { createDirtyFlags } from "./surface-planner-state.ts";
+import { scheduleRender, invalidateAnimationFrame, invalidateView, scheduleViewChangeNotification } from "./surface-scheduler.ts";
 import { easeInOutQuint, lerp, now } from "./surface-util.ts";
 
 export function animateCameraTo(ctx: SurfaceContext, target: MapView): void {
@@ -82,15 +83,13 @@ export function startArrivalPulse(ctx: SurfaceContext, cityId: string): void {
 export function schedulePulseFrame(ctx: SurfaceContext): void {
   if (!ctx.arrivalPulse) return;
   const elapsed = now() - ctx.arrivalPulse.startedAt;
+  scheduleRender(ctx, "arrival-pulse", createDirtyFlags({ cities: true }));
   if (elapsed >= ARRIVAL_PULSE_DURATION_MS) {
     ctx.arrivalPulse = null;
-    // Final clean repaint to drop the ring overlay.
-    invalidateView(ctx, "arrival-pulse-end");
     return;
   }
   // The pulse only animates a single ring on the cities canvas — no
   // need to redraw the network / landmass / routes layers every frame.
-  invalidateAnimationFrame(ctx, "arrival-pulse");
   ctx.arrivalPulseRafId = window.requestAnimationFrame(() => schedulePulseFrame(ctx));
 }
 
@@ -101,4 +100,5 @@ export function stopFlyAnimation(ctx: SurfaceContext): void {
 
   window.cancelAnimationFrame(ctx.flyAnimationId);
   ctx.flyAnimationId = 0;
+  if (ctx.transformed && !ctx.disposed) invalidateView(ctx, "fly-cancel");
 }

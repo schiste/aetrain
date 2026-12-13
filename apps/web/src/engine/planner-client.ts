@@ -3,7 +3,9 @@ import {
   ingestRelayedEvent,
   summarizeError
 } from "../app-shell/diagnostics.ts";
-import { createPlannerModel } from "./planner-core.ts";
+import { makeRouteKey } from "../data/route-keys.ts";
+import { edgeChanges } from "./planner-hops.ts";
+import { createPlannerModel, createSearchIndex, searchCities } from "./planner-core.ts";
 import { createRequestDispatcher } from "./request-dispatcher.ts";
 import type { DiagnosticsEvent } from "../types/diagnostics.ts";
 import type {
@@ -137,7 +139,63 @@ export function prewarmPlannerClient(): PrewarmedPlannerClient {
         prewarm_age_ms: elapsedSince(startedAt),
         city_count: cities.length
       });
-      return attachPlannerClient(worker, cities, routeData, plannerArtifacts);
+      const pairs = plannerArtifacts.routePairs;
+      if (import.meta.env?.MODE !== "production" || !pairs?.length) {
+        return attachPlannerClient(worker, cities, routeData, plannerArtifacts);
+      }
+      // The map and search can use validated pairs while WASM builds its
+      // routing tables. Only journey calculations depend on that worker.
+      const indexes = new Map(cities.map((city, i) => [city.id, i]));
+      if (indexes.size !== cities.length || pairs.some(pair => pair.from === pair.to ||
+          !indexes.has(pair.from) || !indexes.has(pair.to))) {
+        return attachPlannerClient(worker, cities, routeData, plannerArtifacts);
+      }
+      const metadata: PlannerModelMetadata = {
+        cities,
+        cityMap: Object.fromEntries(cities.map(city => [city.id, city])),
+        edges: pairs.map(pair => ({
+          from: pair.from,
+          to: pair.to,
+          fromIndex: indexes.get(pair.from)!,
+          toIndex: indexes.get(pair.to)!,
+          key: makeRouteKey(pair.from, pair.to),
+          minutes: pair.minutes,
+          changes: typeof pair.changes === "number" ? edgeChanges(pair.changes) : undefined,
+          serviceClass: pair.serviceClass,
+          direct: pair.direct,
+          night: pair.night,
+          geometry: pair.geometry,
+          isStubGeometry: pair.isStubGeometry === true
+        })),
+        invalidRouteKeys: []
+      };
+      let ready = false;
+      let localIndex: ReturnType<typeof createSearchIndex> | undefined;
+      const engine = attachPlannerClient(worker, cities, routeData, plannerArtifacts, metadata)
+        .catch(error => {
+          worker.terminate();
+          diagnostics.warn("routing worker failed, using inline planner", { error: summarizeError(error) });
+          return createInlinePlannerClient(cities, routeData, plannerArtifacts);
+        }).then(client => {
+          metadata.engineKind = client.metadata.engineKind;
+          metadata.invalidRouteKeys = client.metadata.invalidRouteKeys;
+          localIndex = undefined;
+          ready = true;
+          return client;
+        });
+      return {
+        metadata,
+        close: () => worker.terminate(),
+        deriveTripPlan: async args => (await engine).deriveTripPlan(args),
+        setTransferPenalty: async args => (await engine).setTransferPenalty(args),
+        augmentGeometry: async raw => (await engine).augmentGeometry(raw),
+        releaseGeometry: async keys => (await engine).releaseGeometry?.(keys) ?? [],
+        async searchCities(args) {
+          if (ready) return (await engine).searchCities(args);
+          localIndex ??= createSearchIndex(cities, plannerArtifacts.searchIndex);
+          return searchCities({ searchIndex: localIndex }, args);
+        }
+      };
     },
     abort(): void {
       if (consumed) {
@@ -200,7 +258,8 @@ async function attachPlannerClient(
   worker: Worker,
   cities: PlannerCity[],
   routeData: PlannerRouteData,
-  plannerArtifacts: PlannerArtifacts
+  plannerArtifacts: PlannerArtifacts,
+  prepared?: PlannerModelMetadata
 ): Promise<PlannerEngine> {
   const pending = new Map<string, PendingRequest>();
   const dispatcher = createRequestDispatcher();
@@ -285,14 +344,19 @@ async function attachPlannerClient(
     });
   }
 
-  const metadata = await request<PlannerModelMetadata>(
+  const pairs = plannerArtifacts.routePairs;
+  const result = await request<PlannerModelMetadata | (Pick<PlannerModelMetadata, "engineKind" | "invalidRouteKeys"> & { reusePairs: true })>(
     PLANNER_WORKER_MESSAGE_TYPES.INITIALIZE,
     {
       cities,
       plannerArtifacts,
-      routeData
+      reusePairs: !!prepared,
+      routeData: pairs?.length ? undefined : routeData
     }
   );
+  const metadata = "reusePairs" in result
+    ? Object.assign(prepared!, { engineKind: result.engineKind, invalidRouteKeys: result.invalidRouteKeys })
+    : result;
   diagnostics.info("planner worker initialized", {
     city_count: metadata?.cities?.length || cities.length,
     edge_count: metadata?.edges?.length || 0,
@@ -302,8 +366,9 @@ async function attachPlannerClient(
 
   // Keep the edge objects already shared with the renderer. A tile changes
   // a small fraction of them, so index once and return only that subset.
-  const byKey = new Map(metadata.edges.map(edge => [edge.key, edge]));
+  let byKey: Map<string, PlannerEdge> | undefined;
   function mergeEdges(incoming: PlannerEdge[] = [], released = false): PlannerEdge[] {
+    byKey ??= new Map(metadata.edges.map(edge => [edge.key, edge]));
     const changed: PlannerEdge[] = [];
     for (const fresh of incoming) {
       const edge = byKey.get(fresh.key);

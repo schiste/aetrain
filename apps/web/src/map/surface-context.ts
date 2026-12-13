@@ -11,7 +11,7 @@ import { diagnostics } from "./surface-diagnostics.ts";
 import { createCanvas, createTooltipElement, createZoomControls, readSize } from "./surface-dom.ts";
 import { cityRenderPriority, computeEdgeWorldBbox, edgeRenderPriority, isStraightLineSuspect } from "./surface-geometry.ts";
 import { createDirtyFlags, createEmptyPlannerState, summarizePlannerRenderState } from "./surface-planner-state.ts";
-import type { InfrastructureLayer, CreateCanvasMapSurfaceOptions, DirtyFlags, MapFrame, MapPlannerState, PlannerStateSignature, PointerState, PreparedCity, PreparedEdge, PreparedStation, RenderPlanCache, RenderStats, RouteSegmentRender, ViewChangeListener, VisibleCity, ZoomControls } from "./surface-types.ts";
+import type { RailOverview, InfrastructureLayer, CreateCanvasMapSurfaceOptions, DirtyFlags, MapFrame, MapPlannerState, PlannerStateSignature, PointerState, PreparedCity, PreparedEdge, PreparedStation, RenderPlanCache, RenderStats, RouteSegmentRender, ViewChangeListener, VisibleCity, ZoomControls } from "./surface-types.ts";
 
 /**
  * The explicit shared state of one map surface. Every extracted module takes
@@ -59,6 +59,10 @@ export interface SurfaceContext {
   /** Landmass of countries the dataset does not cover (hatched + dimmed). */
   readonly uncoveredLandmassPolygons: WorldPoint[][][];
   readonly edgesByRoute: ReadonlyMap<string, PreparedEdge>;
+  overview?: RailOverview;
+  paintedFrame?: MapFrame;
+  transformed?: boolean;
+  placesDirty?: boolean;
   infrastructure?: InfrastructureLayer | null;
   readonly edgeRefs: PreparedEdge[];
   readonly viewChangeListeners: Set<ViewChangeListener>;
@@ -84,8 +88,7 @@ export interface SurfaceContext {
   currentSignature: PlannerStateSignature;
   currentFrame: MapFrame | null;
   renderPlanCache: RenderPlanCache | null;
-  /** Memo of the on-network station set, keyed on frame.key. */
-  visibleStationsCache: { frameKey: string; stations: Set<string> } | null;
+  readonly networkStations: Set<string>;
   lastRenderStats: RenderStats;
   /** Cross-frame label hysteresis: ids of labels placed on the previous frame. */
   previouslyPlacedLabelIds: Set<string>;
@@ -251,7 +254,6 @@ export function createSurfaceContext(options: CreateCanvasMapSurfaceOptions): Su
         fromCity,
         fromWorld,
         geometryWorld,
-        projectedSource: edge.geometry,
         worldBbox: computeEdgeWorldBbox(fromWorld, toWorld, geometryWorld),
         renderPriority: edgeRenderPriority(fromCity, toCity),
         isStubGeometry: edge.isStubGeometry === true || !geometryWorld || geometryWorld.length < 3,
@@ -272,6 +274,11 @@ export function createSurfaceContext(options: CreateCanvasMapSurfaceOptions): Su
   // web for the ~10s the deferred geometry chunks take to stream in.
   // Initialized here for the (hypothetical) path where the dataset already
   // ships geometry; otherwise flipped by refreshGeometry() when chunks land.
+  const networkStations = new Set<string>();
+  for (const edge of edgeRefs) {
+    networkStations.add(edge.from);
+    networkStations.add(edge.to);
+  }
   const networkGeometryLoaded = edgeRefs.some(
     (edge) => edge.geometryWorld !== null && edge.geometryWorld.length > 2
   );
@@ -339,9 +346,7 @@ export function createSurfaceContext(options: CreateCanvasMapSurfaceOptions): Su
     currentSignature: summarizePlannerRenderState(currentState),
     currentFrame: null,
     renderPlanCache: null,
-    // Invalidated in refreshGeometry, the one path that mutates bboxes without
-    // moving the camera (so frame.key would otherwise stay stale).
-    visibleStationsCache: null,
+    networkStations,
     lastRenderStats: {
       citiesFading: 0,
       culledByFade: 0,
