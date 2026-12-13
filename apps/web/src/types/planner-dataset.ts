@@ -93,6 +93,8 @@ export interface SearchIndexEntry {
 }
 
 export interface PlannerArtifacts {
+  /** Worker-local view of a validated snapshot. Each row packs from, to, minutes and changes. */
+  indexed?: { rows: Uint32Array; aliases: string[][]; pairAt(index: number): RoutePair };
   routePairs?: RoutePair[];
   searchIndex?: SearchIndexEntry[];
 }

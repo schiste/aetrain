@@ -287,17 +287,17 @@ export function searchCities(
  * `search_rank` in aetrain-routing/src/planner.rs.
  */
 function searchRank(entry: PlannerSearchIndexEntry, query: string): number | null {
-  const names = [entry.cityNameNormalized, ...entry.aliasesNormalized];
-  if (names.some((name) => name === query)) return 0;
-  if (names.some((name) => name.startsWith(query))) return 1;
-  if (
-    names.some((name) => name.includes(query)) ||
-    entry.countryNormalized.includes(query) ||
-    entry.searchText.includes(query)
-  ) {
-    return 2;
+  const name = entry.cityNameNormalized;
+  if (name === query) return 0;
+  let prefix = name.startsWith(query);
+  let partial = name.includes(query);
+  for (const alias of entry.aliasesNormalized) {
+    if (alias === query) return 0;
+    prefix ||= alias.startsWith(query);
+    partial ||= alias.includes(query);
   }
-  return null;
+  if (prefix) return 1;
+  return partial || entry.countryNormalized.includes(query) || entry.searchText.includes(query) ? 2 : null;
 }
 
 function compareCodepoints(left: string, right: string): number {

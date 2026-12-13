@@ -26,7 +26,7 @@ export function decodeSnapshot(data: Snapshot, worker = false): PlannerDataset {
   }
   // The main thread needs the route table only when detailed geometry arrives.
   let pairs: RoutePair[] | undefined;
-  const routes = () => Array.from({ length: data.edges.length / 6 }, (_, index): RoutePair => {
+  const pairAt = (index: number): RoutePair => {
     const offset = index * 6;
     const a = data.edges[offset]!, b = data.edges[offset + 1]!;
     const minutes = data.edges[offset + 2]!, changes = data.edges[offset + 3]!;
@@ -37,7 +37,8 @@ export function decodeSnapshot(data: Snapshot, worker = false): PlannerDataset {
       serviceClass: data.classes[service], night: bits & 4 ? true : undefined,
       direct: bits & 3 ? !!(bits & 1) : undefined
     };
-  });
+  };
+  const routes = () => Array.from({ length: data.edges.length / 6 }, (_, index) => pairAt(index));
   const countries = data.countries.map(normalizeSearchValue);
   const search = () => data.nodes.map((row, cityIndex) => {
     const cityNameNormalized = normalizeSearchValue(row[1]);
@@ -47,13 +48,24 @@ export function decodeSnapshot(data: Snapshot, worker = false): PlannerDataset {
       searchText: [cityNameNormalized, countryNormalized, aliasesNormalized.join(" ")].join(" ") };
   });
   let index: ReturnType<typeof search> | undefined;
+  const plannerArtifacts: NonNullable<PlannerDataset["plannerArtifacts"]> = {
+    get routePairs() { return pairs ??= routes(); },
+    get searchIndex() { return index ??= search(); }
+  };
+  if (worker) {
+    const rows = new Uint32Array(data.edges.length / 6 * 4);
+    for (let i = 0, dest = 0; i < data.edges.length; i += 6) {
+      rows[dest++] = data.edges[i]!;
+      rows[dest++] = data.edges[i + 1]!;
+      rows[dest++] = data.edges[i + 2]!;
+      rows[dest++] = Math.max(0, data.edges[i + 3]!);
+    }
+    plannerArtifacts.indexed = { rows, aliases: data.nodes.map(row => row[9]), pairAt };
+  }
   return {
     id: "production", label: "Production", description: "European rail network",
     cities, meta: data.meta, cityIdRedirects: data.cityIdRedirects,
-    plannerArtifacts: {
-      get routePairs() { return pairs ??= routes(); },
-      get searchIndex() { return index ??= search(); }
-    }, routeData: {}
+    plannerArtifacts, routeData: {}
   };
 }
 
