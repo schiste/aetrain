@@ -316,6 +316,9 @@ export function buildRenderPlan(ctx: SurfaceContext,
     const showLabel =
       inTrip ||
       inRoutePath ||
+      // When looking for reachable stops, also label smaller destinations.
+      // The usual collision pass and label budget still apply.
+      (legFilterActive && plannerState.showTravelTimes !== false && Number.isFinite(travelTime)) ||
       (city.interest >= frame.lod.labelThreshold.interest &&
         (city.pop >= frame.lod.labelThreshold.pop || (city.wiki?.[1] ?? 0) >= 100));
     if (!showLabel) {

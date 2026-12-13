@@ -50,6 +50,7 @@ export function buildTooltipHtml(
   }
 
   if (
+    plannerState.showTravelTimes !== false &&
     plannerState.trip.length >= 1 &&
     hit.travelTime !== undefined &&
     hit.travelTime < Infinity &&

@@ -8,6 +8,7 @@ import type { LabelCandidate, LabelThresholdFn, LodProfile, SpatialGrid } from "
 export interface MapPlannerState {
   distFromLast: Record<string, number>;
   directTimes?: Record<string, number>;
+  showTravelTimes?: boolean;
   filterInterest: number;
   filterPop: number;
   legDynMax: number;

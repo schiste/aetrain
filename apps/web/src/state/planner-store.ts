@@ -13,6 +13,7 @@ const diagnostics = createDiagnostics("web/state/planner-store");
 
 export interface PlannerState {
   distFromLast: PlannerReachableDistances;
+  showTravelTimes?: boolean;
   directTimes?: PlannerReachableDistances;
   filterInterest: number;
   filterPop: number;
@@ -107,6 +108,7 @@ export interface PlannerStore {
   setAutoFilterPop(value: number | string): void;
   /** Restore "auto" mode for the pop filter and re-emit state. */
   clearManualFilterPop(): void;
+  setTravelTimesVisible(show: boolean): void;
   setDirectTimes(times?: PlannerReachableDistances): void;
   setLegRange(args: { min: number | string; max: number | string }): void;
 }
@@ -231,6 +233,8 @@ export function createPlannerStore({
 
   async function syncTripState(): Promise<boolean> {
     state.directTimes = undefined;
+    // A render can occur while the worker is still computing the new origin.
+    if (requestedStops.at(-1) !== state.trip.at(-1)) state.distFromLast = {};
     const version = deriveVersion + 1;
     deriveVersion = version;
     // Search or tile updates can render before the worker replies. Only
@@ -544,6 +548,10 @@ export function createPlannerStore({
       if (!state.popFilterManual) return;
       state.popFilterManual = false;
       diagnostics.debug("restored auto-mode population filter");
+      emitStateChange();
+    },
+    setTravelTimesVisible(show) {
+      state.showTravelTimes = show;
       emitStateChange();
     },
     setDirectTimes(times) {

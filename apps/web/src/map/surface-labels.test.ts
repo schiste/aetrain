@@ -78,6 +78,7 @@ test("buildLabelCandidate appends travel time only for non-trip cities when a tr
   const reachable = visible({ id: "c", name: "Cologne", travelTime: 95 });
   assert.equal(buildLabelCandidate(reachable, withTrip, fmt).text, "Cologne (95m)");
   assert.equal(buildLabelCandidate(reachable, plannerState(), fmt).text, "Cologne");
+  assert.equal(buildLabelCandidate(reachable, { ...withTrip, showTravelTimes: false }, fmt).text, "Cologne");
   const unreachable = visible({ id: "d", name: "Dover", travelTime: Infinity });
   assert.equal(buildLabelCandidate(unreachable, withTrip, fmt).text, "Dover");
 });

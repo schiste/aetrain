@@ -157,3 +157,18 @@ test("route starters validate both stops and never replace a current trip", asyn
   assert.equal(await store.startTrip(["lyss", "lyon"]), false);
   assert.deepEqual(store.getState().trip, ["lyon", "lyss"]);
 });
+
+test("time visibility preserves the range and pending trips drop the previous origin's estimates", async () => {
+  const { planner } = controllablePlanner();
+  planner.deriveTripPlan = async () => ({ distFromLast: { lyss: 45 }, segments: [], suggestions: [] });
+  const store = createPlannerStore({ cities, planner });
+  await store.toggleCity("lyon");
+  store.setLegRange({ min: 0, max: 30 });
+  store.setTravelTimesVisible(false);
+  assert.equal(store.getState().legMax, 30);
+  assert.equal(store.getState().distFromLast.lyss, 45);
+  const updated = store.toggleCity("lyss");
+  assert.deepEqual(store.getState().distFromLast, {});
+  await updated;
+  assert.equal(store.getState().showTravelTimes, false);
+});
