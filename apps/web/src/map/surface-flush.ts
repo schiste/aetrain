@@ -1,4 +1,4 @@
-import { scaleForZoom } from "./camera-model.ts";
+import { sceneTransform } from "./scene-transform.ts";
 import { HOT_RENDER_INFO_INTERVAL_MS, HOT_RENDER_METRIC_INTERVAL_MS } from "./surface-constants.ts";
 import type { SurfaceContext } from "./surface-context.ts";
 import { diagnostics } from "./surface-diagnostics.ts";
@@ -20,40 +20,34 @@ export function isHotRenderReason(reason: string): boolean {
   return reason === "planner-state" || reason === "wheel-zoom" || reason === "pointer-pan";
 }
 
-// All five layers share the same Mercator transform. Move the last paint
-// together during a gesture and rebuild it at settle, resize, or when the
-// exposed strip would be too large. Controls stay fixed in the surface.
-function movePaint(ctx: SurfaceContext, frame: MapFrame, dirty: DirtyFlags): boolean {
-  const prior = ctx.paintedFrame;
-  const moving = ctx.isPanning || ctx.isZooming || ctx.flyAnimationId !== 0;
-  if (!moving && !ctx.transformed) return false;
-  const layers = [ctx.backgroundCanvas, ctx.networkCanvas, ctx.routeCanvas, ctx.cityCanvas, ctx.labelsLayer];
-  if (moving && prior && prior.size.x === frame.size.x && prior.size.y === frame.size.y) {
-    const ratio = scaleForZoom(frame.zoom) / scaleForZoom(prior.zoom);
-    const center = frame.projectWorld(prior.cameraWorld);
-    const x = center.x - frame.size.x / 2;
-    const y = center.y - frame.size.y / 2;
-    if (ratio > 0.8 && ratio < 1.65 && Math.abs(x) < frame.size.x * 0.2 && Math.abs(y) < frame.size.y * 0.2) {
-      const transform = `translate3d(${x}px,${y}px,0) scale(${ratio})`;
-      for (const layer of layers) layer.style.transform = transform;
-      ctx.transformed = true;
-      return true;
-    }
-  }
-  for (const layer of layers) layer.style.transform = "";
-  ctx.transformed = false;
-  dirty.network = dirty.routes = dirty.cities = dirty.labels = true;
-  return false;
-}
-
 export function flushRender(ctx: SurfaceContext): void {
   const dirty = ctx.pendingDirty;
   const reason = ctx.pendingReason || "render";
   ctx.pendingDirty = createDirtyFlags();
   ctx.pendingReason = null;
 
+  // Move the scene before getFrame touches canvas state or layout. A
+  // settled camera always paints all layers, including deferred tile edits.
+  if (ctx.flight) return;
+  const painted = ctx.paintedFrame;
+  if ((ctx.isPanning || ctx.isZooming) && painted &&
+      painted.size.x === ctx.currentSize.x && painted.size.y === ctx.currentSize.y) {
+    const { x, y, scale, transform } = sceneTransform(painted, ctx.camera);
+    // Rebase before the old paint leaves the viewport on long drags.
+    if (scale > 0.65 && scale < 3 &&
+        Math.abs(x) < painted.size.x * Math.max(0.3, scale / 2 - 0.25) &&
+        Math.abs(y) < painted.size.y * Math.max(0.3, scale / 2 - 0.25)) {
+      ctx.scene.style.transform = transform;
+      ctx.transformed = true;
+      return;
+    }
+  }
+  if (ctx.transformed) {
+    ctx.scene.style.transform = "";
+    ctx.transformed = false;
+    dirty.network = dirty.routes = dirty.cities = dirty.labels = true;
+  }
   const frame = getFrame(ctx);
-  if (movePaint(ctx, frame, dirty)) return;
   const prior = ctx.paintedFrame;
   ctx.paintedFrame = frame;
   const startedAt = now();

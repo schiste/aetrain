@@ -289,6 +289,7 @@ export interface InfrastructureLayer {
 }
 
 export interface CanvasMapSurface {
+  setStations(stations: PlannerStation[]): void;
   setOverview(layer: RailOverview): void;
   setInfrastructure(layer: InfrastructureLayer | null): void;
   /** `cityId` is the canonical city id. */

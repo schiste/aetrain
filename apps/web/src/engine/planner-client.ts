@@ -3,7 +3,8 @@ import {
   ingestRelayedEvent,
   summarizeError
 } from "../app-shell/diagnostics.ts";
-import { makeRouteKey } from "../data/route-keys.ts";
+import { snapshotBytes, snapshotInfo } from "../data/planner-snapshot.ts";
+import { makeRouteKey, parseRouteKey } from "../data/route-keys.ts";
 import { edgeChanges } from "./planner-hops.ts";
 import { createPlannerModel, createSearchIndex, searchCities } from "./planner-core.ts";
 import { createRequestDispatcher } from "./request-dispatcher.ts";
@@ -139,34 +140,58 @@ export function prewarmPlannerClient(): PrewarmedPlannerClient {
         prewarm_age_ms: elapsedSince(startedAt),
         city_count: cities.length
       });
-      const pairs = plannerArtifacts.routePairs;
-      if (import.meta.env?.MODE !== "production" || !pairs?.length) {
+      const snapshot = snapshotInfo.get(cities);
+      if (snapshot) performance.mark("aetrain-snapshot");
+      const pairs = snapshot ? undefined : plannerArtifacts.routePairs;
+      if (import.meta.env?.MODE !== "production" || (!snapshot && !pairs?.length)) {
         return attachPlannerClient(worker, cities, routeData, plannerArtifacts);
       }
       // The map and search can use validated pairs while WASM builds its
       // routing tables. Only journey calculations depend on that worker.
       const indexes = new Map(cities.map((city, i) => [city.id, i]));
-      if (indexes.size !== cities.length || pairs.some(pair => pair.from === pair.to ||
+      if (indexes.size !== cities.length || pairs?.some(pair => pair.from === pair.to ||
           !indexes.has(pair.from) || !indexes.has(pair.to))) {
         return attachPlannerClient(worker, cities, routeData, plannerArtifacts);
       }
+      let edges: PlannerEdge[] | undefined;
+      const buildEdges = () => plannerArtifacts.routePairs!.map(pair => ({
+        from: pair.from,
+        to: pair.to,
+        fromIndex: indexes.get(pair.from)!,
+        toIndex: indexes.get(pair.to)!,
+        key: makeRouteKey(pair.from, pair.to),
+        minutes: pair.minutes,
+        changes: typeof pair.changes === "number" ? edgeChanges(pair.changes) : undefined,
+        serviceClass: pair.serviceClass,
+        direct: pair.direct,
+        night: pair.night,
+        geometry: pair.geometry,
+        isStubGeometry: pair.isStubGeometry === true
+      }));
+      // Resolve only the routes touched by visible tiles. Numeric pair
+      // keys avoid creating a second graph of string IDs on the UI thread.
+      let minutes: Map<number, number> | undefined;
+      const lookup = (key: string) => {
+        const ids = parseRouteKey(key);
+        if (!ids || !snapshot) return;
+        const fromIndex = indexes.get(ids[0]), toIndex = indexes.get(ids[1]);
+        if (fromIndex === undefined || toIndex === undefined) return;
+        if (!minutes) {
+          minutes = new Map();
+          const rows = snapshot.edges;
+          for (let i = 0; i < rows.length; i += 6) {
+            minutes.set(rows[i]! * cities.length + rows[i + 1]!, rows[i + 2]!);
+          }
+        }
+        const duration = minutes.get(fromIndex * cities.length + toIndex);
+        if (duration === undefined) return;
+        return { key, from: ids[0], to: ids[1], fromIndex, toIndex, minutes: duration, isStubGeometry: true };
+      };
       const metadata: PlannerModelMetadata = {
         cities,
         cityMap: Object.fromEntries(cities.map(city => [city.id, city])),
-        edges: pairs.map(pair => ({
-          from: pair.from,
-          to: pair.to,
-          fromIndex: indexes.get(pair.from)!,
-          toIndex: indexes.get(pair.to)!,
-          key: makeRouteKey(pair.from, pair.to),
-          minutes: pair.minutes,
-          changes: typeof pair.changes === "number" ? edgeChanges(pair.changes) : undefined,
-          serviceClass: pair.serviceClass,
-          direct: pair.direct,
-          night: pair.night,
-          geometry: pair.geometry,
-          isStubGeometry: pair.isStubGeometry === true
-        })),
+        snapshot: snapshot && { connected: snapshot.connected, edgeCount: snapshot.edgeCount, lookup },
+        get edges() { return edges ??= buildEdges(); },
         invalidRouteKeys: []
       };
       let ready = false;
@@ -181,6 +206,7 @@ export function prewarmPlannerClient(): PrewarmedPlannerClient {
           metadata.invalidRouteKeys = client.metadata.invalidRouteKeys;
           localIndex = undefined;
           ready = true;
+          performance.mark("aetrain-routing-ready");
           return client;
         });
       return {
@@ -320,7 +346,7 @@ async function attachPlannerClient(
     dispatcher.reset();
   });
 
-  function request<T>(type: PlannerWorkerMessageType, payload: unknown): Promise<T> {
+  function request<T>(type: PlannerWorkerMessageType, payload: unknown, transfer: Transferable[] = []): Promise<T> {
     const requestId = `planner-${nextRequestId}`;
     nextRequestId += 1;
     const startedAt = now();
@@ -339,27 +365,28 @@ async function attachPlannerClient(
         type
       });
       dispatcher.enqueue(REQUEST_PRIORITY[type] ?? 1, () => {
-        worker.postMessage({ type, payload, requestId });
+        worker.postMessage({ type, payload, requestId }, transfer);
       });
     });
   }
 
-  const pairs = plannerArtifacts.routePairs;
+  const snapshot = snapshotBytes.get(cities);
+  snapshotBytes.delete(cities);
   const result = await request<PlannerModelMetadata | (Pick<PlannerModelMetadata, "engineKind" | "invalidRouteKeys"> & { reusePairs: true })>(
     PLANNER_WORKER_MESSAGE_TYPES.INITIALIZE,
-    {
+    snapshot ? { snapshot, reusePairs: !!prepared } : {
       cities,
       plannerArtifacts,
       reusePairs: !!prepared,
-      routeData: pairs?.length ? undefined : routeData
-    }
+      routeData: plannerArtifacts.routePairs?.length ? undefined : routeData
+    }, snapshot ? [snapshot] : []
   );
   const metadata = "reusePairs" in result
     ? Object.assign(prepared!, { engineKind: result.engineKind, invalidRouteKeys: result.invalidRouteKeys })
     : result;
   diagnostics.info("planner worker initialized", {
     city_count: metadata?.cities?.length || cities.length,
-    edge_count: metadata?.edges?.length || 0,
+    edge_count: metadata?.snapshot?.edgeCount || metadata?.edges?.length || 0,
     invalid_route_count: metadata?.invalidRouteKeys?.length || 0,
     engine_kind: metadata?.engineKind || "unknown"
   });

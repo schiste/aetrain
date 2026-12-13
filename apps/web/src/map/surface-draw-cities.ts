@@ -1,10 +1,9 @@
 import { pointInViewport } from "./render-model.ts";
-import { ARRIVAL_PULSE_DURATION_MS, ARRIVAL_PULSE_MAX_RADIUS_PX, ARRIVAL_PULSE_MIN_RADIUS_PX, STATION_DOT_RADIUS_PX, STATION_LAYER_FULL_ZOOM, STATION_LAYER_MIN_ZOOM } from "./surface-constants.ts";
+import { STATION_DOT_RADIUS_PX, STATION_LAYER_FULL_ZOOM, STATION_LAYER_MIN_ZOOM } from "./surface-constants.ts";
 import type { SurfaceContext } from "./surface-context.ts";
 import { clearCanvas, toCanvasColor } from "./surface-draw-utils.ts";
 import { drawRegistryPlaces, drawServicePlaces } from "./surface-places.ts";
 import type { MapFrame, MarkerStyle, VisibleCity } from "./surface-types.ts";
-import { now } from "./surface-util.ts";
 
 export function drawCities(ctx: SurfaceContext, frame: MapFrame, visibleCities: VisibleCity[]): void {
   clearCanvas(ctx.cityContext, ctx.cityCanvas);
@@ -22,7 +21,6 @@ export function drawCities(ctx: SurfaceContext, frame: MapFrame, visibleCities: 
     drawMarker(ctx, visibleCity, visibleCity.style);
   }
 
-  drawArrivalPulse(ctx, visibleCities);
   drawKeyboardFocusRing(ctx, visibleCities);
 }
 
@@ -72,29 +70,6 @@ export function drawKeyboardFocusRing(ctx: SurfaceContext, visibleCities: Visibl
   ctx.cityContext.arc(target.x, target.y, radius, 0, Math.PI * 2);
   ctx.cityContext.lineWidth = 2;
   ctx.cityContext.strokeStyle = "rgba(245, 158, 11, .95)";
-  ctx.cityContext.stroke();
-  ctx.cityContext.restore();
-}
-
-export function drawArrivalPulse(ctx: SurfaceContext, visibleCities: VisibleCity[]): void {
-  if (!ctx.arrivalPulse) return;
-  const elapsed = now() - ctx.arrivalPulse.startedAt;
-  if (elapsed >= ARRIVAL_PULSE_DURATION_MS) return;
-
-  const target = visibleCities.find((entry) => entry.city.id === ctx.arrivalPulse?.city);
-  if (!target) return;
-
-  const progress = Math.min(1, elapsed / ARRIVAL_PULSE_DURATION_MS);
-  const eased = 1 - (1 - progress) ** 3;
-  const radius =
-    ARRIVAL_PULSE_MIN_RADIUS_PX + (ARRIVAL_PULSE_MAX_RADIUS_PX - ARRIVAL_PULSE_MIN_RADIUS_PX) * eased;
-  const opacity = 1 - progress;
-
-  ctx.cityContext.save();
-  ctx.cityContext.beginPath();
-  ctx.cityContext.arc(target.x, target.y, radius, 0, Math.PI * 2);
-  ctx.cityContext.lineWidth = 2;
-  ctx.cityContext.strokeStyle = `rgba(245, 158, 11, ${(opacity * 0.85).toFixed(3)})`;
   ctx.cityContext.stroke();
   ctx.cityContext.restore();
 }

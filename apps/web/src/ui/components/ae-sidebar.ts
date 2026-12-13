@@ -17,7 +17,7 @@ import "./ae-trip-timeline.ts";
 
 import { defineComponent } from "../runtime/component.ts";
 import { html } from "../runtime/html.ts";
-import { tryUseAppContext } from "../runtime/context.ts";
+import { peekAppContext, tryUseAppContext } from "../runtime/context.ts";
 import { effect } from "../runtime/signal.ts";
 import { searchActive, sheetState, toggleSheetByUser, type SheetState } from "../runtime/sheet-state.ts";
 
@@ -79,19 +79,21 @@ defineComponent("ae-sidebar", (host) => {
 
   return {
     render() {
-      const ctx = tryUseAppContext();
+      // The effects above update labels. Subscribing here would replace the
+      // focused search field when the planner finishes loading.
+      const ctx = peekAppContext();
 
       const onClear = (event: Event) => {
         event.preventDefault();
-        ctx?.onClearTrip();
+        peekAppContext()?.onClearTrip();
       };
       const onCopy = (event: Event) => {
         event.preventDefault();
-        void ctx?.onShareTrip();
+        void peekAppContext()?.onShareTrip();
       };
       const onShareLink = (event: Event) => {
         event.preventDefault();
-        void ctx?.onShareLink();
+        void peekAppContext()?.onShareLink();
       };
       const onToggleSheet = (event: Event) => {
         event.preventDefault();

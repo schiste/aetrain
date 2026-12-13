@@ -10,7 +10,6 @@ export function createCanvas(className: string, parent: HTMLElement): HTMLCanvas
   canvas.style.left = "0";
   canvas.style.top = "0";
   canvas.style.pointerEvents = "none";
-  canvas.style.willChange = "transform";
   parent.appendChild(canvas);
   return canvas;
 }

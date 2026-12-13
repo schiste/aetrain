@@ -103,6 +103,11 @@ export interface PlannerTripPlan {
 export type PlannerEngineKind = "wasm" | "js-fallback";
 
 export interface PlannerModelMetadata {
+  snapshot?: {
+    connected: Set<string>;
+    edgeCount: number;
+    lookup(key: string): PlannerEdge | undefined;
+  };
   cities: PlannerCity[];
   /** City lookup keyed by canonical city id. */
   cityMap: Record<string, PlannerCity>;

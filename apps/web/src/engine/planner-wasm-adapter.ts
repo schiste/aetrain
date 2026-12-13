@@ -148,10 +148,19 @@ export async function createWasmPlannerModel(
   // the WASM view to surface any extra invalid keys (self-loops the JS path
   // would silently drop, for example).
   const edges: PlannerEdge[] = [];
-  const adjacency: PlannerAdjacencyEntry[][] = Array.from(
-    { length: cities.length },
-    () => []
-  );
+  // WASM routes directly on its graph. Build the JS adjacency view only
+  // for legacy readers and geometry updates that need it.
+  let adjacencyView: PlannerAdjacencyEntry[][] | undefined;
+  function adjacency() {
+    if (adjacencyView) return adjacencyView;
+    const rows: PlannerAdjacencyEntry[][] = Array.from({ length: cities.length }, () => []);
+    for (const edge of edges) {
+      const common = { t: edge.minutes, changes: edge.changes, isStubGeometry: edge.isStubGeometry };
+      rows[edge.fromIndex]!.push({ ...common, toIndex: edge.toIndex, geometry: edge.geometry });
+      rows[edge.toIndex]!.push({ ...common, toIndex: edge.fromIndex, geometry: reverseGeometry(edge.geometry) });
+    }
+    return adjacencyView = rows;
+  }
   const edgeGeometryIndex = new Map<string, GeoPoint[]>();
 
   for (const derived of derivedEdges) {
@@ -163,27 +172,6 @@ export async function createWasmPlannerModel(
       continue;
     }
 
-    const fromAdj = adjacency[fromIndex];
-    const toAdj = adjacency[toIndex];
-    if (!fromAdj || !toAdj) {
-      continue;
-    }
-
-    const reversed = reverseGeometry(derived.geometry);
-    fromAdj.push({
-      toIndex,
-      t: derived.minutes,
-      changes: derived.changes,
-      geometry: derived.geometry,
-      isStubGeometry: derived.isStubGeometry
-    });
-    toAdj.push({
-      toIndex: fromIndex,
-      t: derived.minutes,
-      changes: derived.changes,
-      geometry: reversed,
-      isStubGeometry: derived.isStubGeometry
-    });
     edges.push({
       from: derived.from,
       fromIndex,
@@ -202,6 +190,7 @@ export async function createWasmPlannerModel(
     if (derived.geometry && derived.geometry.length > 0) {
       // Index the geometry both ways so path stitching does not care which
       // direction the path traversal walked the edge in.
+      const reversed = reverseGeometry(derived.geometry);
       edgeGeometryIndex.set(geometryKey(derived.from, derived.to), derived.geometry);
       if (reversed) {
         edgeGeometryIndex.set(geometryKey(derived.to, derived.from), reversed);
@@ -219,17 +208,17 @@ export async function createWasmPlannerModel(
     new Set([...invalidFromInput, ...wasmInvalidKeys])
   );
 
-  const searchIndex = createSearchIndex(cities, options.searchIndex);
-  const hopResolver = createHopResolver(edges);
+  let searchIndex: PlannerSearchIndexEntry[] | undefined;
+  let hopResolver: ReturnType<typeof createHopResolver> | undefined;
 
   const model: PlannerModel = {
     cities,
     cityMap,
     edges,
     invalidRouteKeys,
-    adjacency,
+    get adjacency() { return adjacency(); },
     cityIndexById,
-    searchIndex,
+    get searchIndex() { return searchIndex ??= createSearchIndex(cities, options.searchIndex); },
     dijkstra,
     dijkstraAll,
     findInterestingStops,
@@ -290,7 +279,7 @@ export async function createWasmPlannerModel(
       cost: result.cost ?? result.time,
       changes: result.changes ?? 0,
       legChanges: result.legChanges ?? [],
-      hops: hopResolver.resolve(result.path, transferPenaltyMin),
+      hops: (hopResolver ??= createHopResolver(edges)).resolve(result.path, transferPenaltyMin),
       geometry: stitchPathGeometry(result.path)
     };
     diagnostics.debug("wasm dijkstra: ok", {
@@ -487,8 +476,8 @@ export async function createWasmPlannerModel(
     // directly. Use the canonical edge geometry as the source of truth.
     for (const edge of touchedEdges) {
       if (!edge.geometry) continue;
-      const fromAdj = adjacency[edge.fromIndex];
-      const toAdj = adjacency[edge.toIndex];
+      const fromAdj = adjacency()[edge.fromIndex];
+      const toAdj = adjacency()[edge.toIndex];
       if (fromAdj) {
         for (const entry of fromAdj) {
           if (entry.toIndex === edge.toIndex) {
@@ -550,14 +539,14 @@ export async function createWasmPlannerModel(
       if (reversed) {
         edgeGeometryIndex.set(geometryKey(edge.to, edge.from), reversed);
       }
-      for (const entry of adjacency[edge.fromIndex] ?? []) {
+      for (const entry of adjacency()[edge.fromIndex] ?? []) {
         if (entry.toIndex === edge.toIndex) {
           entry.geometry = stub;
           entry.isStubGeometry = true;
           break;
         }
       }
-      for (const entry of adjacency[edge.toIndex] ?? []) {
+      for (const entry of adjacency()[edge.toIndex] ?? []) {
         if (entry.toIndex === edge.fromIndex) {
           entry.geometry = reversed;
           entry.isStubGeometry = true;

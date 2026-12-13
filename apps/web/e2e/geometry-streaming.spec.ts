@@ -7,7 +7,7 @@ import { expect, test } from "@playwright/test";
 const TILE_URL = /\/datasets\/[^/]+\/edge-geometries\/z\d+-x\d+-y\d+\.l(\d)\.json$/;
 
 test.describe("geometry tile streaming", () => {
-  test("boot view streams coarse tiles and applies them to the planner", async ({ page }) => {
+  test("continental view streams coarse tiles and applies them to the map", async ({ page }) => {
     const tileLevels: number[] = [];
     page.on("response", (response) => {
       const match = TILE_URL.exec(response.url());
@@ -18,12 +18,12 @@ test.describe("geometry tile streaming", () => {
 
     // Pin the Lyon-Paris corridor via the trip so tiles are needed regardless of
     // the viewport (the mobile viewport can sit outside the small fixture region).
-    await page.goto("/#v2;t=lyon-fr-q456,paris-fr-q90");
+    // Auto-fit can legitimately choose regional LOD 1 for a two-city trip.
+    // Pin the zoom below the fixture's 6.5 threshold on both screen sizes.
+    await page.goto("/#v2;t=lyon-fr-q456,paris-fr-q90;ui.map=4%2F47%2F4");
     await expect(page.locator("#fi-txt")).toContainText(/cities shown/i, { timeout: 30_000 });
 
     await expect.poll(() => tileLevels.length, { timeout: 15_000 }).toBeGreaterThan(0);
-    // The initial view fits the network (the small fixture region fits at a
-    // regional zoom), so coarse LODs are wanted but never full detail (l0).
     expect(tileLevels.every((level) => level >= 1)).toBe(true);
     expect(tileLevels).toContain(2);
 

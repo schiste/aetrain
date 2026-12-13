@@ -30,14 +30,9 @@ export function disposeSurface(ctx: SurfaceContext): void {
   ctx.zoomSettleTimeoutId = 0;
   ctx.panSettleTimeoutId = 0;
 
-  for (const key of ["scheduledFrameId", "flyAnimationId", "arrivalPulseRafId"] as const) {
-    if (ctx[key]) {
-      window.cancelAnimationFrame(ctx[key]);
-      ctx[key] = 0;
-    }
-  }
-  ctx.arrivalPulse = null;
-  ctx.pendingArrivalPulseFor = null;
+  window.cancelAnimationFrame(ctx.scheduledFrameId);
+  ctx.flight?.animation.cancel();
+  ctx.arrivalRing?.remove();
   ctx.pointerState = null;
 
   ctx.viewChangeListeners.clear();

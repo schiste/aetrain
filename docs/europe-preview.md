@@ -265,3 +265,21 @@ journey. If the dataset version differs or the overview fails to load,
 the map falls back to viewport streaming. For a full-scale mobile check,
 build production and run `E2E_REGIONAL=1 npm run e2e -- regional.spec.ts --project=mobile-chromium`
 with the local release and schedule archives present.
+
+### Planner startup and frame pacing
+
+Run `cd apps/web && node scripts/planner-snapshot.mjs` with Node 24+
+after a release or changes to the regional network or interest scores.
+Commit both `public/planner-snapshot.json` and `public/planner-stations.json`.
+Generation checks cities, search entries, route pairs and station references
+against the release adapter. A different live dataset version switches the
+client back to the release loader. Station markers load above zoom 8.4.
+
+Run `HEADED=1 BROWSER_CHANNEL=chrome node scripts/frame-pacing.mjs URL`
+from `apps/web` against a production build with a working data origin.
+Use a fresh profile on the target display, repeat the run and record network
+conditions. The script enters Paris during startup, records when results
+reach an animation frame and when routing initializes, then compares idle,
+pan, pinch and wheel intervals. At 120 Hz a frame takes 8.33 ms. The count
+above 12.5 ms flags intervals longer than one and a half refresh periods.
+Browser callback timing alone cannot establish physical display cadence.
