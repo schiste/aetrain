@@ -226,7 +226,7 @@ export function createPlannerStore({
       derive_version: version,
       segment_count: state.segments.length,
       suggestion_count: state.suggestions.length,
-      reachable_count: Object.keys(state.distFromLast || {}).length
+      reachable_count: Object.keys(state.distFromLast).length
     });
     return true;
   }
@@ -390,8 +390,8 @@ export function createPlannerStore({
       await syncTripState();
 
       if (snapshot?.legMin !== undefined || snapshot?.legMax !== undefined) {
-        state.legMin = clampInteger(snapshot?.legMin, 0, state.legDynMax);
-        state.legMax = clampInteger(snapshot?.legMax ?? state.legDynMax, 0, state.legDynMax);
+        state.legMin = clampInteger(snapshot.legMin, 0, state.legDynMax);
+        state.legMax = clampInteger(snapshot.legMax ?? state.legDynMax, 0, state.legDynMax);
         if (state.legMin > state.legMax) {
           [state.legMin, state.legMax] = [state.legMax, state.legMin];
         }
@@ -602,6 +602,6 @@ function summarizePlannerState(state: PlannerState): Record<string, unknown> {
     search_result_count: state.searchResults.length,
     segment_count: state.segments.length,
     suggestion_count: state.suggestions.length,
-    reachable_count: Object.keys(state.distFromLast || {}).length
+    reachable_count: Object.keys(state.distFromLast).length
   };
 }

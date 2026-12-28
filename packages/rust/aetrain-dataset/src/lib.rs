@@ -397,7 +397,7 @@ impl RuntimeGraph {
     }
 
     pub fn validate(&self, city_count: usize) -> Result<(), RuntimeGraphError> {
-        let expected_offset_count = city_count + 1;
+        let expected_offset_count = city_count.saturating_add(1);
         if self.edge_offsets.len() != expected_offset_count {
             return Err(RuntimeGraphError::OffsetCountMismatch {
                 expected: expected_offset_count,
@@ -416,14 +416,15 @@ impl RuntimeGraph {
             });
         }
 
-        let first_offset = self.edge_offsets.first().copied().unwrap_or_default();
+        // A valid CSR offset array has one sentinel even for a graph with no cities.
+        let first_offset = self.edge_offsets[0];
         if first_offset != 0 {
             return Err(RuntimeGraphError::FirstOffsetNonZero {
                 actual: first_offset,
             });
         }
 
-        let final_offset = self.edge_offsets.last().copied().unwrap_or_default() as usize;
+        let final_offset = self.edge_offsets[city_count] as usize;
         if final_offset != self.edge_targets.len() {
             return Err(RuntimeGraphError::FinalOffsetMismatch {
                 expected: self.edge_targets.len(),

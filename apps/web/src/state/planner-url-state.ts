@@ -180,7 +180,7 @@ export function writePlannerUrlHash({
   }
   segments.push(`ll=${plannerState.legMin}-${plannerState.legMax}`);
 
-  if (plannerState.searchQuery?.trim()) {
+  if (plannerState.searchQuery.trim()) {
     segments.push(`ui.q=${encodeComponent(plannerState.searchQuery.trim())}`);
   }
 
