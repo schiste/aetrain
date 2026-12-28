@@ -1,3 +1,5 @@
+import { required } from "../lib/required.ts";
+import { parseSaved, type Saved } from "./saved.ts";
 import { journeyStarters } from "./starters.ts";
 import { cityInterest } from "./interest.ts";
 import { html } from "../ui/runtime/html.ts";
@@ -8,8 +10,8 @@ import seed from "./places.json";
 import fallbackUrl from "./guide.json?url";
 import { articleUrl, loadGuide } from "./catalog.ts";
 import { resolveDataset } from "../data/runtime-data.ts";
-import { type Ride, local, iso } from "./timetable.ts";
-import { tabs, link, legPicker, select, type Tab, type Plan, type Saved } from "./controls.ts";
+import { type RideOption, lastRide, local, iso } from "./timetable.ts";
+import { tabs, link, legPicker, select, type Tab, type Plan } from "./controls.ts";
 import { schedule, tickets } from "./travel.ts";
 import "./panel.css";
 
@@ -29,7 +31,7 @@ let memory: Saved = { saved: [], rides: {}, quotes: {}, pass: "", currency: "EUR
 function read() {
   try {
     const raw = localStorage.getItem(key);
-    if (raw) memory = JSON.parse(raw);
+    if (raw) memory = parseSaved(raw) ?? memory;
   } catch {
     /* Still usable for this visit. */
   }
@@ -38,7 +40,7 @@ function read() {
 export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: string, focusId?: string, tool?: Tab) {
   const data = read(),
     saved = new Set(data.saved);
-  const city = (id: string) => ctx.graph.cityMap[id]!;
+  const city = (id: string) => required(ctx.graph.cityMap[id], "trip city");
   const name = (id: string) => city(id).name;
   const trip = [...ctx.store.getState().trip];
   let sights: Sight[] = seed;
@@ -102,7 +104,7 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
     try {
       localStorage.setItem(key, JSON.stringify(data));
     } catch {
-      dialog.querySelector("output")!.textContent = "Saved for this visit only.";
+      required(dialog.querySelector("output"), "journey status").textContent = "Saved for this visit only.";
     }
   }
   dialog.replaceChildren(
@@ -116,7 +118,7 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
       <output role="status"></output>
       <section tabindex="-1"></section>`
   );
-  const body = dialog.querySelector("section")!;
+  const body = required(dialog.querySelector("section"), "journey panel");
   function go(next: Tab, index = p.at) {
     p.worker?.terminate();
     tab = next;
@@ -182,11 +184,12 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
   }
   function needTrip() {
     const { cities, pairs } = journeyStarters(ctx.cities);
+    const first = trip[0];
     const trains = tab === "Trains";
     const places = tab === "Places";
     return html`<h3>${trip.length ? "Choose a destination" : trains ? "Find a train" : places ? "Explore a city" : "Where will you start?"}</h3>
-      <p>${trip.length
-          ? "Explore train journeys from " + name(trip[0]!) + ", or search the map for your next stop."
+      <p>${first !== undefined
+          ? "Explore train journeys from " + name(first) + ", or search the map for your next stop."
           : places ? "Add a stop to see nearby sights and detours."
           : trains ? "Add a departure and destination to check train times."
           : "Pick a city to see how far you can travel by rail."}</p>
@@ -202,8 +205,8 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
       </div>`;
   }
   function explore() {
-    if (!trip.length) return needTrip();
-    const origin = trip.at(-1)!;
+    const origin = trip.at(-1);
+    if (origin === undefined) return needTrip();
     const times = ctx.store.getState().distFromLast;
     const nonStop = new Map<string, number>();
     for (const e of ctx.graph.edges)
@@ -308,12 +311,15 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
     const state = ctx.store.getState();
     const planned = trip.slice(1).map((_, i) => data.rides[p.leg(i)]);
     const count = planned.filter(Boolean).length;
+    const departure = planned[0]?.[0].depart;
+    const arrival = planned.at(-1)?.at(-1)?.arrive;
+    const previousOrder = undo;
     return html`<h3>${trip.length} stops</h3>
       <p>
         ${count} of ${planned.length} legs
-        scheduled${count === planned.length
+        scheduled${count === planned.length && departure !== undefined && arrival !== undefined
           ? " · " +
-            duration(Math.round((planned.at(-1)!.at(-1)!.arrive - planned[0]![0]!.depart) / 60000)) +
+            duration(Math.round((arrival - departure) / 60000)) +
             " including stays"
           : ""}
       </p>
@@ -338,7 +344,7 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
             </button>
           </article>`
         : null}
-      ${undo ? html`<button onclick=${() => apply(undo!)}>Undo reordering</button>` : null}
+      ${previousOrder ? html`<button onclick=${() => apply(previousOrder)}>Undo reordering</button>` : null}
       <p>
         ${trip.length < 4
           ? "Add two intermediate stops to compare stop orders."
@@ -354,10 +360,10 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
           rides = data.rides[p.leg(i)];
         return html`<article>
           <div class="jr-row">
-            <strong>${name(trip[i]!)} → ${name(id)}</strong
+            <strong>${name(required(trip[i], "departure city"))} → ${name(id)}</strong
             ><b
               >${rides
-                ? duration(Math.round((rides.at(-1)!.arrive - rides[0]!.depart) / 60000))
+                ? duration(Math.round((lastRide(rides).arrive - rides[0].depart) / 60000))
                 : segment
                   ? "≈ " + duration(segment.time)
                   : "No route"}</b
@@ -379,9 +385,9 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
         </article>`;
       })}<button onclick=${search}>+ Add destination</button>`;
   }
-  function summary(rides: Ride[]) {
-    const a = rides[0]!,
-      b = rides.at(-1)!;
+  function summary(rides: RideOption) {
+    const a = rides[0],
+      b = lastRide(rides);
     return html`<p>
       ${local(a.depart, a.from[3])} → ${local(b.arrive, b.to[3])} ·
       ${rides.map((r) => r.operator + " " + r.train).join(" / ")}
@@ -408,6 +414,7 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
   }
   function sight(s: Nearby) {
     const fit = sightScore(s, theme, saved);
+    const article = articleUrl(s);
     return html`<div class="jr-sight">
       <div class="jr-row">
         <strong>${s.title}</strong>
@@ -435,7 +442,7 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
         ${fit.interest}/20 · Saved ${fit.bookmark}/20
       </details>
       <div class="jr-row">
-        ${articleUrl(s) ? link(articleUrl(s)!, "Wikipedia") : null}${link(
+        ${article ? link(article, "Wikipedia") : null}${link(
           "https://www.wikidata.org/wiki/" + s.qid,
           "Wikidata"
         )}
@@ -452,9 +459,9 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
     </div>`;
   }
   function places() {
-    if (!trip.length) return needTrip();
-    const a = trip[p.at]!,
-      b = trip[p.at + 1];
+    const a = trip[p.at];
+    if (a === undefined) return needTrip();
+    const b = trip[p.at + 1];
     const base = b && loaded ? travel(a, b) : 0;
     const seen = new Set<string>();
     const first = focusId && trip.includes(focusId) ? focusId : a;
@@ -547,7 +554,9 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
           duration(maxExtra),
           [30, 60, 120, 240, 480].map(duration),
           (v) => {
-            maxExtra = [30, 60, 120, 240, 480].find((n) => duration(n) === v)!;
+            const minutes = [30, 60, 120, 240, 480].find((n) => duration(n) === v);
+            if (minutes === undefined) return;
+            maxExtra = minutes;
             draw();
           }
         )}

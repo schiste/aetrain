@@ -1,10 +1,13 @@
 import { html } from "../ui/runtime/html.ts";
 import type { AppContext } from "../ui/runtime/context.ts";
-import type { Ride } from "./timetable.ts";
-import type { Quote } from "./budget.ts";
+import { required } from "../lib/required.ts";
+import type { Saved } from "./saved.ts";
 export const tabs = ["Explore", "Route", "Trains", "Tickets", "Places"] as const;
 export type Tab = (typeof tabs)[number];
-export const value = (e: Event) => (e.target as HTMLInputElement).value;
+export function value(e: Event) {
+  if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return e.target.value;
+  throw new Error("Expected journey input or select");
+}
 export const link = (url: string, text: string) =>
   /^https:\/\/[^/]/i.test(url)
     ? html`<a href=${url} target="_blank" rel="noopener noreferrer">${text} ↗</a>`
@@ -15,13 +18,6 @@ export function select(label: string, current: string, items: string[], change: 
       ${items.map((item) => html`<option ?selected=${item === current}>${item}</option>`)}
     </select></label
   >`;
-}
-export interface Saved {
-  saved: string[];
-  rides: Record<string, Ride[]>;
-  quotes: Record<string, Quote>;
-  pass: string;
-  currency: string;
 }
 export interface Plan {
   ctx: AppContext;
@@ -40,6 +36,6 @@ export interface Plan {
 }
 export function legPicker(p: Plan, tab: Tab = "Places") {
   if (p.trip.length < 2) return null;
-  const legs = p.trip.slice(1).map((id, i) => i + 1 + ". " + p.name(p.trip[i]!) + " → " + p.name(id));
-  return select("Journey leg", legs[p.at]!, legs, (v) => p.go(tab, legs.indexOf(v)));
+  const legs = p.trip.slice(1).map((id, i) => i + 1 + ". " + p.name(required(p.trip[i], "departure city")) + " → " + p.name(id));
+  return select("Journey leg", required(legs[p.at], "selected leg"), legs, (v) => p.go(tab, legs.indexOf(v)));
 }

@@ -1,16 +1,19 @@
+import { required } from "../lib/required.ts";
 import { dataBaseUrl } from "../config/env.ts";
 import { html } from "../ui/runtime/html.ts";
 import { formatMinutes as duration } from "../engine/planner-core.ts";
 import { configuredDataRoot } from "../data/dataset-location.ts";
 import { renderBookingUrl } from "../data/itinerary.ts";
-import { compare } from "./budget.ts";
-import { DAY, iso, local, type Result, type Ride } from "./timetable.ts";
+import { cents, compare, type Cents } from "./budget.ts";
+import { DAY, iso, local, lastRide, type Ride, type RideOption } from "./timetable.ts";
+import { isReply } from "./timetable-contracts.ts";
 import { legPicker, link, select, value, type Plan } from "./controls.ts";
 
-const elapsed = (rides: Ride[]) => Math.round((rides.at(-1)!.arrive - rides[0]!.depart) / 60000);
-const overnight = (rides: Ride[]) =>
-  local(rides[0]!.depart, rides[0]!.from[3]).slice(0, 10) !==
-  local(rides.at(-1)!.arrive, rides.at(-1)!.to[3]).slice(0, 10);
+const elapsed = (rides: RideOption) => Math.round((lastRide(rides).arrive - rides[0].depart) / 60000);
+function overnight(rides: RideOption) {
+  const last = lastRide(rides);
+  return local(rides[0].depart, rides[0].from[3]).slice(0, 10) !== local(last.arrive, last.to[3]).slice(0, 10);
+}
 const agencies = (rides: Ride[]) => [...new Set(rides.map((r) => r.operator))].join(" + ");
 
 function trainDetails(rides: Ride[]) {
@@ -19,7 +22,7 @@ function trainDetails(rides: Ride[]) {
       html`<div class="jr-sight">
         ${i
           ? html`<small
-              >Change here · ${duration(Math.round((r.depart - rides[i - 1]!.arrive) / 60000))} between
+              >Change here · ${duration(Math.round((r.depart - required(rides[i - 1], "previous train").arrive) / 60000))} between
               trains</small
             >`
           : null}
@@ -32,8 +35,8 @@ function trainDetails(rides: Ride[]) {
 
 export function schedule(p: Plan, body: HTMLElement) {
   const { trip, at, data } = p;
-  const from = trip[at]!,
-    to = trip[at + 1]!;
+  const from = required(trip[at], "departure city"),
+    to = required(trip[at + 1], "arrival city");
   const previous = data.rides[p.leg(at - 1)]?.at(-1);
   const days = p.ctx.store.getState().daysInCity?.[from] ?? 0;
   const earliest = previous ? local(previous.arrive + (days ? 0 : 15 * 60000), previous.to[3]) : "";
@@ -51,7 +54,7 @@ export function schedule(p: Plan, body: HTMLElement) {
   function find(e: Event) {
     e.preventDefault();
     p.worker?.terminate();
-    const results = body.querySelector<HTMLElement>(".jr-results")!;
+    const results = required(body.querySelector<HTMLElement>(".jr-results"), "train results panel");
     results.textContent = "Checking calendars…";
     const worker = new Worker(new URL("../workers/journey.worker.ts", import.meta.url), {
       type: "module"
@@ -74,16 +77,14 @@ export function schedule(p: Plan, body: HTMLElement) {
       unavailable("Timetable unavailable for this dataset. Try again or check operator links under Tickets.");
     }
     worker.onerror = fail;
-    worker.onmessage = (
-      event: MessageEvent<{ error?: boolean; result?: Result; progress?: number; total?: number }>
-    ) => {
-      if (event.data.error) return fail();
-      if (event.data.progress) {
+    worker.onmessage = (event: MessageEvent<unknown>) => {
+      if (!isReply(event.data) || "error" in event.data) return fail();
+      if ("progress" in event.data) {
         results.textContent = "Checking timetables · " + event.data.progress + " / " + event.data.total;
         return;
       }
       worker.terminate();
-      const { options, covered, start, end } = event.data.result!;
+      const { options, covered, start, end } = event.data.result;
       if (p.date < start || p.date > end) {
         results.textContent = "Choose a date between " + start + " and " + end + ".";
         return;
@@ -95,8 +96,8 @@ export function schedule(p: Plan, body: HTMLElement) {
       const possible = options.filter(
         (o) =>
           !previous ||
-          (o[0]!.depart >= previous.arrive + 15 * 60000 &&
-            local(o[0]!.depart, o[0]!.from[3]).slice(0, 10) >= after)
+          (o[0].depart >= previous.arrive + 15 * 60000 &&
+            local(o[0].depart, o[0].from[3]).slice(0, 10) >= after)
       );
       if (!possible.length) {
         unavailable("No matching departure in the available schedules. Try an earlier time, a different day or a journey with a change.");
@@ -112,13 +113,13 @@ export function schedule(p: Plan, body: HTMLElement) {
             (operator === "Any" || agencies(o) === operator) && (order !== "Overnight" || overnight(o))
         );
         if (order === "Fastest") rows.sort((a, b) => elapsed(a) - elapsed(b));
-        if (order === "Departure") rows.sort((a, b) => a[0]!.depart - b[0]!.depart);
+        if (order === "Departure") rows.sort((a, b) => a[0].depart - b[0].depart);
         if (order === "Fewest changes") rows.sort((a, b) => a.length - b.length);
         list.replaceChildren(
           html`<p>${rows.length} options · station local times</p>
             ${rows.slice(0, limit).map((o) => {
-              const first = o[0]!,
-                last = o.at(-1)!;
+              const first = o[0],
+                last = lastRide(o);
               const cross = previous && previous.to[1] !== first.from[1];
               return html`<article>
                 <div class="jr-row">
@@ -283,10 +284,10 @@ function amount(label: string, initial: string, change: (v: string) => void) {
       step="0.01"
       placeholder="Unknown"
       .value=${initial}
-      oninput=${(e: Event) => change((e.target as HTMLInputElement).validity.valid ? value(e) : "")}
+      oninput=${(e: Event) => change(e.target instanceof HTMLInputElement && e.target.validity.valid ? value(e) : "")}
   /></label>`;
 }
-const money = (n: number, currency: string) =>
+const money = (n: Cents, currency: string) =>
   new Intl.NumberFormat("en-GB", { style: "currency", currency }).format(n / 100);
 export function tickets(p: Plan) {
   const { data, trip } = p;
@@ -312,7 +313,7 @@ export function tickets(p: Plan) {
                   ? "Same cost"
                   : (difference > 0 ? "Pass" : "Tickets") +
                     " cheaper by " +
-                    money(Math.abs(difference), data.currency)}
+                    money(cents(Math.abs(difference)), data.currency)}
               </p>`}`
     );
   }
@@ -339,8 +340,8 @@ export function tickets(p: Plan) {
     </div>
     ${totals}
     ${quotes.map((q, i) => {
-      const from = trip[i]!,
-        to = trip[i + 1]!;
+      const from = required(trip[i], "departure city"),
+        to = required(trip[i + 1], "arrival city");
       const rides = data.rides[p.leg(i)];
       const links = new Map<string, string>();
       const index = p.ctx.itinerary();
