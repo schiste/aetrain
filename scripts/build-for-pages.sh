@@ -37,10 +37,11 @@ log "building routing wasm via scripts/build-wasm.sh"
 bash "${SCRIPT_DIR}/build-wasm.sh"
 
 # ---- 2. web app build -------------------------------------------------------
-log "building apps/web (data root: ${VITE_DATA_BASE_URL:-from apps/web/.env.production})"
+log "building apps/web"
 cd apps/web
 npm ci
 npm run build
+node scripts/check-env.mjs --dist
 
 # Guard: the deploy must not ship a dataset; data lives on R2.
 if [[ -d dist/data/production || -d dist/data/fixture ]]; then

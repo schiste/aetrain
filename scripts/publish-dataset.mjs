@@ -49,6 +49,7 @@ import { brotliCompressSync, constants as zlibConstants } from "node:zlib";
 
 const execFileAsync = promisify(execFile);
 
+const installedWrangler = process.env.AETRAIN_WRANGLER === "wrangler";
 const DEFAULT_PUBLIC_URL = "https://pub-8807a773ee174142b7b6f969cc5e3581.r2.dev";
 const IMMUTABLE_CACHE = "public, max-age=31536000, immutable";
 const POINTER_CACHE = "public, max-age=60, must-revalidate";
@@ -86,6 +87,10 @@ function parseArgs(argv) {
     }
   }
   if (!args.input) throw new Error("--input <layout root> is required");
+  const root = URL.parse(args.publicUrl);
+  if (!root || !["http:", "https:"].includes(root.protocol) || root.username || root.password || root.search || root.hash) {
+    throw new Error("Expected a public HTTP(S) dataset root without credentials, query or fragment");
+  }
   args.publicUrl = args.publicUrl.replace(/\/+$/, "");
   return args;
 }
@@ -168,14 +173,18 @@ async function wranglerPut(bucket, key, file, contentType, cacheControl, encodin
   for (let attempt = 1; ; attempt += 1) {
     try {
       // Prefer an installed CLI for bulk uploads. Avoid resolving npm for each shard.
-      if (process.env.AETRAIN_WRANGLER === "wrangler") {
+      if (installedWrangler) {
         await execFileAsync("wrangler", args.slice(1), { maxBuffer: 16 * 1024 * 1024 });
       } else {
         await execFileAsync("npx", args, { maxBuffer: 16 * 1024 * 1024 });
       }
       return;
     } catch (error) {
-      if (attempt >= 3) throw new Error(`upload of ${key} failed: ${error.stderr || error.message}`);
+      if (attempt >= 3) {
+        // Wrangler stderr may contain request credentials. Keep the original
+        // exception for callers but only print the safe message at the CLI.
+        throw new Error(`upload of ${key} failed after ${attempt} attempts (exit ${error.code ?? "unknown"})`, { cause: error });
+      }
     }
   }
 }
