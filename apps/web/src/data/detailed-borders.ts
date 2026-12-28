@@ -1,13 +1,10 @@
-// Reuse the pipeline's higher-resolution coastline at railway scale. The
-// compact fixture stays unchanged for hermetic browser tests.
-import raw from "../../../../data/reference/europe-countries.geojson?raw";
+import countries from "../../../../data/reference/europe-countries.geojson?packed";
 import type { RawBorderRecord } from "../map/landmass-model.ts";
+import { unpackRing } from "./border-codec.ts";
 import { countryLabel } from "./country-label.ts";
 
-type Feature = { properties: { cc: string }; geometry: { coordinates: number[][][][] } };
-const { features } = JSON.parse(raw) as { features: Feature[] };
-export const borderData: RawBorderRecord[] = features.map(({ properties, geometry }) => ({
-  n: countryLabel(properties.cc),
+export const borderData: RawBorderRecord[] = countries.map(([code, polygons]) => ({
+  n: countryLabel(code),
   t: "M",
-  c: geometry.coordinates
+  c: polygons.map(polygon => polygon.map(unpackRing))
 }));

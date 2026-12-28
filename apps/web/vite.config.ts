@@ -1,4 +1,5 @@
-import { cpSync } from "node:fs";
+import { cpSync, readFileSync } from "node:fs";
+import { packBorders } from "./src/data/border-codec.ts";
 import { resolve } from "node:path";
 import { defineConfig, type Plugin } from "vite";
 
@@ -9,6 +10,20 @@ import { defineConfig, type Plugin } from "vite";
 // (port 4317) and is intentionally left untouched.
 const DEV_PORT = 2403;
 const PREVIEW_PORT = 2413;
+
+// Only pack the app's private map chunk. Keep the shared GeoJSON file intact.
+const packedBorders: Plugin = {
+  name: "aetrain:packed-borders",
+  enforce: "pre",
+  load(id) {
+    if (!id.endsWith(".geojson?packed")) return;
+    const file = id.slice(0, -"?packed".length);
+    this.addWatchFile(file);
+    const packed = packBorders(JSON.parse(readFileSync(file, "utf8")));
+    // Keep a single JSON literal so the browser need not compile 84k numbers.
+    return `export default JSON.parse(${JSON.stringify(JSON.stringify(packed))})`;
+  }
+};
 
 // Avoid copying the entire local production dataset only to delete it
 // after every build. The fixture belongs only in hermetic browser tests.
@@ -42,7 +57,7 @@ export default defineConfig(({ mode, command }) => ({
     publicDir: resolve(import.meta.dirname, "../../data/build/europe-preview/public")
   } : {}),
   build: { copyPublicDir: false },
-  plugins: [copyWebAssets(mode)],
+  plugins: [packedBorders, copyWebAssets(mode)],
   server: {
     port: DEV_PORT
   },
