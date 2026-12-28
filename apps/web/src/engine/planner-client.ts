@@ -1,3 +1,4 @@
+import { productionData } from "../config/env.ts";
 import {
   createDiagnostics,
   ingestRelayedEvent,
@@ -143,7 +144,7 @@ export function prewarmPlannerClient(): PrewarmedPlannerClient {
       const snapshot = snapshotInfo.get(cities);
       if (snapshot) performance.mark("aetrain-snapshot");
       const pairs = snapshot ? undefined : plannerArtifacts.routePairs;
-      if (import.meta.env?.MODE !== "production" || (!snapshot && !pairs?.length)) {
+      if (!productionData || (!snapshot && !pairs?.length)) {
         return attachPlannerClient(worker, cities, routeData, plannerArtifacts);
       }
       // The map and search can use validated pairs while WASM builds its

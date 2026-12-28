@@ -3,6 +3,7 @@
 // <- decoded geometry. Kept out of src/ui so the data layer owns the logic and
 // the shell only calls `startGeometryStreaming`.
 
+import { productionData } from "../config/env.ts";
 import { createDiagnostics, summarizeError } from "../app-shell/diagnostics.ts";
 import {
   createGeometryStreamer,
@@ -106,7 +107,7 @@ export function startGeometryStreaming(args: GeometryStreamingArgs): () => void 
   let overview = false;
   const controller = new AbortController();
   async function loadOverview() {
-    if (import.meta.env.MODE === "production") {
+    if (productionData) {
       try {
         const { datasetVersion } = await resolveDataset();
         const response = await fetch("/rail-overview.json", {

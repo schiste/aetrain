@@ -1,3 +1,4 @@
+import { productionData } from "../config/env.ts";
 import { collect, DAY, iso, type Query, type Result, type Shard } from "../journey/timetable.ts";
 
 interface Index {
@@ -14,7 +15,7 @@ async function load<T>(url: string): Promise<T> {
 async function search(q: Query): Promise<Result> {
   const [base, regional] = await Promise.all([
     load<Index>(q.base + "index.json").catch(() => null),
-    import.meta.env.MODE === "production" ? load<Index>("/regional/index.json").catch(() => null) : null
+    productionData ? load<Index>("/regional/index.json").catch(() => null) : null
   ]);
   if (!base && !regional) throw new Error("Missing schedules");
   const index: Index = { files: [], cities: Object.create(null), start: "", days: 0 };
