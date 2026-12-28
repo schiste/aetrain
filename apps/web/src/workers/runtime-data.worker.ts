@@ -62,15 +62,12 @@ self.addEventListener("message", async (event: MessageEvent<unknown>) => {
     return;
   }
 
-  if (message.type === "load-service-patterns") {
-    await handleLoadServices(message);
-    return;
-  }
-
   if (message.type === "load-runtime-places") {
     await handleLoadRuntimePlaces(message);
     return;
   }
+
+  await handleLoadServices(message);
 });
 
 async function handleLoadDataset(message: IncomingMessage): Promise<void> {
@@ -277,7 +274,7 @@ async function handleLoadRuntimePlaces(
   diagnostics.info("received runtime data worker place request", {
     request_id: requestId,
     layer_id: layerId ?? null,
-    manifest_file: manifestFile ?? null,
+    manifest_file: manifestFile,
     base_path_count: basePaths.length,
     already_loaded_count: seenChunkFiles?.size ?? 0,
     streaming: stream

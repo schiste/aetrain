@@ -94,7 +94,10 @@ self.addEventListener("message", async (event: MessageEvent<unknown>) => {
       // complete graph back when every edge survived in input order.
       const pairs = indexed ? undefined : plannerArtifacts?.routePairs;
       const sameOrder = indexed || (pairs && model.edges.length === pairs.length &&
-        model.edges.every((edge, i) => edge.from === pairs[i]?.from && edge.to === pairs[i]?.to));
+        model.edges.every((edge, i) => {
+          const pair = pairs[i];
+          return pair && edge.from === pair.from && edge.to === pair.to;
+        }));
       if (payload.reusePairs && sameOrder) {
         postSuccess(message.requestId, {
           reusePairs: true,
@@ -113,11 +116,9 @@ self.addEventListener("message", async (event: MessageEvent<unknown>) => {
       return;
     }
 
-    if (message.type === PLANNER_WORKER_MESSAGE_TYPES.DERIVE_TRIP) {
-      if (!model) {
-        throw new Error("Planner worker is not initialized");
-      }
+    if (!model) throw new Error("Planner worker is not initialized");
 
+    if (message.type === PLANNER_WORKER_MESSAGE_TYPES.DERIVE_TRIP) {
       const { trip } = message.payload;
       const derived = model.deriveTripPlan(trip);
       diagnostics.info("planner worker derived trip plan", {
@@ -133,19 +134,12 @@ self.addEventListener("message", async (event: MessageEvent<unknown>) => {
     }
 
     if (message.type === PLANNER_WORKER_MESSAGE_TYPES.SET_TRANSFER_PENALTY) {
-      if (!model) {
-        throw new Error("Planner worker is not initialized");
-      }
       model.setTransferPenalty(message.payload.minutes);
       postSuccess(message.requestId, { minutes: model.transferPenaltyMin });
       return;
     }
 
     if (message.type === PLANNER_WORKER_MESSAGE_TYPES.AUGMENT_GEOMETRY) {
-      if (!model) {
-        throw new Error("Planner worker is not initialized");
-      }
-
       const { rawEdgeGeometries } = message.payload;
       const touchedEdges = model.augmentGeometry(rawEdgeGeometries);
       diagnostics.info("planner worker augmented geometry", {
@@ -168,10 +162,6 @@ self.addEventListener("message", async (event: MessageEvent<unknown>) => {
     }
 
     if (message.type === PLANNER_WORKER_MESSAGE_TYPES.RELEASE_GEOMETRY) {
-      if (!model) {
-        throw new Error("Planner worker is not initialized");
-      }
-
       const { pairs } = message.payload;
       const touchedEdges = model.releaseGeometry(pairs);
       diagnostics.info("planner worker released geometry", {
@@ -184,24 +174,17 @@ self.addEventListener("message", async (event: MessageEvent<unknown>) => {
       return;
     }
 
-    if (message.type === PLANNER_WORKER_MESSAGE_TYPES.SEARCH_CITIES) {
-      if (!model) {
-        throw new Error("Planner worker is not initialized");
-      }
-
-      const { query, limit } = message.payload;
-      const results = model.searchCities(query, limit);
-      diagnostics.info("planner worker searched cities", {
-        request_id: message.requestId,
-        engine_kind: activeEngineKind,
-        query,
-        result_count: results.length,
-        limit,
-        duration_ms: elapsedSince(startedAt)
-      });
-      postSuccess(message.requestId, results);
-      return;
-    }
+    const { query, limit } = message.payload;
+    const results = model.searchCities(query, limit);
+    diagnostics.info("planner worker searched cities", {
+      request_id: message.requestId,
+      engine_kind: activeEngineKind,
+      query,
+      result_count: results.length,
+      limit,
+      duration_ms: elapsedSince(startedAt)
+    });
+    postSuccess(message.requestId, results);
   } catch (error) {
     const { requestId } = replyAddress(event.data);
     diagnostics.error("planner worker failed", {
@@ -238,7 +221,7 @@ async function buildModel(
   } catch (error) {
     diagnostics.warn("wasm planner unavailable, falling back to inline JS engine", {
       city_count: cities.length,
-      route_count: Object.keys(routeData || {}).length,
+      route_count: Object.keys(routeData).length,
       error: summarizeError(error)
     });
     const fallback = createPlannerModel(cities, routeData, plannerArtifacts);

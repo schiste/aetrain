@@ -144,7 +144,7 @@ function buildPlannerGraph(
       );
     }
   } else {
-    for (const [routeKey, travelMinutes] of Object.entries(routeData || {})) {
+    for (const [routeKey, travelMinutes] of Object.entries(routeData)) {
       const endpoints = parseRouteKey(routeKey);
       if (!endpoints) {
         invalidRouteKeys.push(routeKey);

@@ -262,6 +262,19 @@ const REQUEST_PRIORITY: Record<PlannerWorkerMessageType, number> = {
   [PLANNER_WORKER_MESSAGE_TYPES.RELEASE_GEOMETRY]: 2
 };
 
+// Diagnostics share the channel. Reject malformed replies only when they
+// identify a pending request, so the dispatcher can release its slot.
+function plannerReply(value: unknown): PlannerWorkerResponse | null {
+  if (!value || typeof value !== "object" || "__aetrain_diag" in value ||
+      !("requestId" in value) || typeof value.requestId !== "string") return null;
+  const { requestId } = value;
+  if ("ok" in value && value.ok === true && "payload" in value && value.payload != null) {
+    return { requestId, ok: true, payload: value.payload };
+  }
+  const error = "error" in value ? value.error : new Error("Invalid planner worker response");
+  return { requestId, ok: false, error: summarizeError(error) };
+}
+
 async function attachPlannerClient(
   worker: Worker,
   cities: PlannerCity[],
@@ -273,17 +286,9 @@ async function attachPlannerClient(
   const dispatcher = createRequestDispatcher();
   let nextRequestId = 0;
 
-  worker.addEventListener("message", (event: MessageEvent<PlannerWorkerResponse>) => {
-    const message = event.data;
-    if (!message || typeof message !== "object") {
-      return;
-    }
-    // Diag relay envelopes are caught by a sibling listener installed
-    // when the worker is spawned; bail here so we don't treat them as
-    // protocol messages.
-    if ((message as { __aetrain_diag?: unknown }).__aetrain_diag) {
-      return;
-    }
+  worker.addEventListener("message", (event: MessageEvent<unknown>) => {
+    const message = plannerReply(event.data);
+    if (!message) return;
     const resolver = pending.get(message.requestId);
     if (!resolver) {
       return;
@@ -346,7 +351,7 @@ async function attachPlannerClient(
         startedAt,
         type
       });
-      dispatcher.enqueue(REQUEST_PRIORITY[type] ?? 1, () => {
+      dispatcher.enqueue(REQUEST_PRIORITY[type], () => {
         worker.postMessage({ type, payload, requestId }, transfer);
       });
     });
@@ -367,10 +372,10 @@ async function attachPlannerClient(
     ? Object.assign(required(prepared, "prepared worker metadata"), { engineKind: result.engineKind, invalidRouteKeys: result.invalidRouteKeys })
     : result;
   diagnostics.info("planner worker initialized", {
-    city_count: metadata?.cities?.length || cities.length,
-    edge_count: metadata?.snapshot?.edgeCount || metadata?.edges?.length || 0,
-    invalid_route_count: metadata?.invalidRouteKeys?.length || 0,
-    engine_kind: metadata?.engineKind || "unknown"
+    city_count: metadata.cities.length,
+    edge_count: metadata.snapshot?.edgeCount ?? metadata.edges.length,
+    invalid_route_count: metadata.invalidRouteKeys.length,
+    engine_kind: metadata.engineKind ?? "unknown"
   });
 
   // Keep the edge objects already shared with the renderer. A tile changes
@@ -407,7 +412,7 @@ async function attachPlannerClient(
         PLANNER_WORKER_MESSAGE_TYPES.RELEASE_GEOMETRY,
         { pairs }
       );
-      return mergeEdges(result?.edges, true);
+      return mergeEdges(result.edges, true);
     },
     async setTransferPenalty({ minutes }: { minutes: number }): Promise<void> {
       await request<{ minutes: number }>(
@@ -420,7 +425,7 @@ async function attachPlannerClient(
         PLANNER_WORKER_MESSAGE_TYPES.AUGMENT_GEOMETRY,
         { rawEdgeGeometries }
       );
-      return mergeEdges(result?.edges);
+      return mergeEdges(result.edges);
     }
   };
 }

@@ -597,7 +597,7 @@ function deriveEdges(
       });
     }
   } else {
-    for (const [routeKey, travelMinutes] of Object.entries(routeData || {})) {
+    for (const [routeKey, travelMinutes] of Object.entries(routeData)) {
       const endpoints = parseRouteKey(routeKey);
       if (!endpoints) {
         invalidFromInput.push(routeKey);
