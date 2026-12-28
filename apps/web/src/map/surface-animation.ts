@@ -18,7 +18,8 @@ export function animateCameraTo(ctx: SurfaceContext, target: MapView, arrivalCit
   const outside = end && (end.scale < 0.65 ||
     Math.abs(end.x) > ctx.currentSize.x * end.scale / 2 ||
     Math.abs(end.y) > ctx.currentSize.y * end.scale / 2);
-  if (!painted || outside || !ctx.scene.animate || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+  if (!painted || outside || typeof ctx.scene.animate !== "function" ||
+      (typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches)) {
     ctx.camera = endCamera;
     ctx.semanticZoom = endCamera.zoom;
     invalidateView(ctx, "reduced-motion");

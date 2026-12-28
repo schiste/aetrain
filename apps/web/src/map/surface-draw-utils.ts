@@ -81,7 +81,7 @@ export function traceWorldRing(
   ring: WorldPoint[],
   frame: MapFrame
 ): void {
-  if (!ring || ring.length < 3) {
+  if (ring.length < 3) {
     return;
   }
 

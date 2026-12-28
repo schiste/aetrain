@@ -15,12 +15,12 @@ export function buildLandmassPolygons(
   const polygons: LandmassPolygon[] = [];
 
   for (const record of borderData || []) {
-    if (record?.t === "P") {
+    if (record.t === "P") {
       polygons.push(normalizePolygon(record.c));
       continue;
     }
 
-    if (record?.t === "M") {
+    if (record.t === "M") {
       const multi = Array.isArray(record.c) ? (record.c as unknown[]) : [];
       for (const polygon of multi) {
         polygons.push(normalizePolygon(polygon));

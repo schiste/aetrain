@@ -232,7 +232,7 @@ export function createSurfaceContext(options: CreateCanvasMapSurfaceOptions): Su
       : buildLandmassPolygons(
           (borderData ?? []).filter(
             (record) =>
-              typeof record?.n === "string" &&
+              typeof record.n === "string" &&
               !coveredCountrySet.has(record.n.trim().toLowerCase())
           )
         ).map((polygon) =>

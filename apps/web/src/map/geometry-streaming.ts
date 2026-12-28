@@ -96,17 +96,18 @@ export function startGeometryStreaming(args: GeometryStreamingArgs): () => void 
 
   let overview = false;
   const controller = new AbortController();
+  const stopped = () => controller.signal.aborted;
   async function loadOverview() {
     if (productionData) {
       try {
         const { datasetVersion } = await resolveDataset();
-        if (!datasetVersion || controller.signal.aborted) return;
+        if (!datasetVersion || stopped()) return;
         const response = await fetch("/rail-overview.json", {
           signal: AbortSignal.any([controller.signal, AbortSignal.timeout(6000)])
         });
         if (!response.ok) throw new Error("Missing rail overview");
         const data: unknown = await response.json();
-        if (controller.signal.aborted) return;
+        if (stopped()) return;
         const { scale, tiles } = railOverview(data, datasetVersion);
         mapSurface.setOverview({
           scale,
