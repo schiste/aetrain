@@ -1,6 +1,6 @@
 // Run against a production preview with access to the release artifacts.
 // Headless rAF cadence measures browser scheduling, not panel presentation.
-import { chromium } from "playwright";
+import { chromium } from "@playwright/test";
 import { strict as assert } from "node:assert";
 
 const browser = await chromium.launch({ headless: !process.env.HEADED, channel: process.env.BROWSER_CHANNEL });

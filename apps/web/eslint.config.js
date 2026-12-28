@@ -17,6 +17,9 @@ export default tseslint.config(
     linterOptions: { reportUnusedDisableDirectives: "off" },
     rules: {
       "@aetrain/no-html-injection": "error",
+      "no-restricted-imports": ["error", {
+        paths: ["lodash", "moment", "axios", "uuid", "rimraf", "glob"]
+      }],
       "@typescript-eslint/no-unused-vars": ["error", { argsIgnorePattern: "^_", varsIgnorePattern: "^_" }]
     }
   },
