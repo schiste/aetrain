@@ -82,15 +82,35 @@ pub(crate) fn write_edge_enrichment_artifacts(
 pub fn enrich_web_artifact_dir(data_dir: &Path, manifest_dir: &Path) -> Result<EnrichmentStats> {
     use aetrain_domain::TravelEdge;
 
+    // Enrichment also accepts minimal manifests without export metadata.
+    #[derive(Deserialize)]
+    struct Services {
+        chunks: Vec<Chunk>,
+        total_pattern_count: Option<usize>,
+    }
+    #[derive(Deserialize)]
+    struct Chunk {
+        file: String,
+        pattern_count: Option<usize>,
+    }
+
     let edges: Vec<TravelEdge> = read_json(&data_dir.join("edges.json"))?;
-    let manifest: serde_json::Value = read_json(&data_dir.join("services.manifest.json"))?;
-    let mut patterns = Vec::<ServicePatternRecord>::new();
-    for chunk in manifest["chunks"].as_array().cloned().unwrap_or_default() {
-        let file = chunk["file"]
-            .as_str()
-            .context("services manifest chunk without file")?;
-        let mut chunk_patterns: Vec<ServicePatternRecord> = read_json(&data_dir.join(file))?;
-        patterns.append(&mut chunk_patterns);
+    let manifest: Services = read_json(&data_dir.join("services.manifest.json"))?;
+    let mut patterns = Vec::new();
+    for chunk in manifest.chunks {
+        patterns.extend(read_chunk::<ServicePatternRecord>(
+            data_dir,
+            &chunk.file,
+            chunk.pattern_count,
+        )?);
+    }
+    if let Some(total) = manifest.total_pattern_count
+        && total != patterns.len()
+    {
+        bail!(
+            "services manifest declares {total} patterns but chunks contain {}",
+            patterns.len()
+        );
     }
     let (rules, booking) = load_enrichment_manifests(manifest_dir)?;
     let output = enrich_edges(&edges, &patterns, &rules, &booking);

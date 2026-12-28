@@ -159,8 +159,10 @@ fn rail_endpoints(
     let mut result = HashMap::new();
     let mut scores = HashMap::new();
     let manifest: ChunkedServicePatternManifest = read_json(&flat.join("services.manifest.json"))?;
+    let mut loaded = 0;
     for chunk in manifest.chunks {
-        let patterns: Vec<Pattern> = read_json(&flat.join(chunk.file))?;
+        let patterns: Vec<Pattern> = read_chunk(flat, &chunk.file, Some(chunk.pattern_count))?;
+        loaded += patterns.len();
         for pattern in patterns {
             if pattern.mode != ServicePatternMode::Rail {
                 continue;
@@ -193,6 +195,12 @@ fn rail_endpoints(
                 }
             }
         }
+    }
+    if loaded != manifest.total_pattern_count {
+        bail!(
+            "services manifest declares {} patterns but chunks contain {loaded}",
+            manifest.total_pattern_count
+        );
     }
     Ok(result)
 }

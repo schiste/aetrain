@@ -50,20 +50,13 @@ pub(super) fn read_canonical_edge_geometries(canonical_dir: &Path) -> Result<Edg
     }
 
     let manifest: ChunkedEdgeGeometryManifest = read_json(&manifest_path)?;
-    let mut geometries = Vec::with_capacity(manifest.total_geometry_count);
+    let mut geometries = Vec::new();
     for chunk in &manifest.chunks {
-        let chunk_path = canonical_dir.join(&chunk.file);
-        let mut chunk_geometries = read_json::<Vec<EdgeGeometryRecord>>(&chunk_path)
-            .with_context(|| format!("failed to load edge geometry chunk {}", chunk.file))?;
-        if chunk_geometries.len() != chunk.geometry_count {
-            bail!(
-                "edge geometry chunk {} has {} records but manifest declares {}",
-                chunk.file,
-                chunk_geometries.len(),
-                chunk.geometry_count
-            );
-        }
-        geometries.append(&mut chunk_geometries);
+        geometries.extend(read_chunk::<EdgeGeometryRecord>(
+            canonical_dir,
+            &chunk.file,
+            Some(chunk.geometry_count),
+        )?);
     }
     if geometries.len() != manifest.total_geometry_count {
         bail!(

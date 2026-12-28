@@ -27,11 +27,115 @@ pub(super) fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T> {
         .with_context(|| format!("failed to parse JSON from {}", path.display()))
 }
 
+/// Manifest entries are dataset-relative, including after resolving symlinks.
+/// Only decoded rows determine the allocation size.
+pub(super) fn read_chunk<T: DeserializeOwned>(
+    dir: &Path,
+    file: &str,
+    expected: Option<usize>,
+) -> Result<Vec<T>> {
+    use std::path::Component;
+
+    if !Path::new(file)
+        .components()
+        .all(|part| matches!(part, Component::Normal(_) | Component::CurDir))
+    {
+        bail!("invalid relative chunk path {file}");
+    }
+    let path = dir
+        .join(file)
+        .canonicalize()
+        .with_context(|| format!("failed to resolve chunk {file}"))?;
+    if !path.starts_with(dir.canonicalize()?) || !path.is_file() {
+        bail!("chunk {file} must be a file within the dataset");
+    }
+    let records: Vec<T> = read_json(&path)?;
+    if let Some(count) = expected
+        && count != records.len()
+    {
+        bail!(
+            "chunk {file} has {} records but manifest declares {count}",
+            records.len()
+        );
+    }
+    Ok(records)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::pipeline::test_support::*;
     use aetrain_dataset::{ServicePatternMode, ServicePatternRecord};
+
+    #[test]
+    fn chunk_input_rejects_bad_services_before_rewriting_edges() -> Result<()> {
+        let dir = crate::test_util::unique_temp_path("aetrain-services-input");
+        fs::create_dir_all(dir.join("services"))?;
+        fs::write(dir.join("edges.json"), "[ ]\n")?;
+        fs::write(dir.join("services/a.json"), "[]")?;
+        let manifest = dir.join("services.manifest.json");
+        for invalid in [
+            r#"{}"#,
+            r#"{"chunks":{}}"#,
+            r#"{"chunks":[{"file":"services/a.json","pattern_count":1}]}"#,
+            r#"{"chunks":[],"total_pattern_count":1}"#,
+        ] {
+            fs::write(&manifest, invalid)?;
+            assert!(enrich_web_artifact_dir(&dir, &dir).is_err(), "{invalid}");
+            assert_eq!(fs::read_to_string(dir.join("edges.json"))?, "[ ]\n");
+            assert!(!dir.join("edge-details.json").exists());
+        }
+        // Keep accepting minimal manifests with only relative filenames.
+        fs::write(&manifest, r#"{"chunks":[{"file":"./services/a.json"}]}"#)?;
+        enrich_web_artifact_dir(&dir, &dir)?;
+        assert!(dir.join("edge-details.json").is_file());
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn chunk_input_rejects_external_service_paths() -> Result<()> {
+        let root = crate::test_util::unique_temp_path("aetrain-services-path");
+        let dir = root.join("dataset");
+        fs::create_dir_all(&dir)?;
+        fs::write(dir.join("edges.json"), "[]")?;
+        let outside = root.join("outside.json");
+        fs::write(&outside, "[]")?;
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, dir.join("link.json"))?;
+        for file in [
+            Path::new("../outside.json"),
+            outside.as_path(),
+            #[cfg(unix)]
+            Path::new("link.json"),
+        ] {
+            write_json(
+                &dir.join("services.manifest.json"),
+                &serde_json::json!({"chunks":[{"file":file}]}),
+            )?;
+            assert!(enrich_web_artifact_dir(&dir, &dir).is_err(), "{file:?}");
+        }
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn chunk_input_never_allocates_from_declared_geometry_count() -> Result<()> {
+        let dir = crate::test_util::unique_temp_path("aetrain-geometry-count");
+        fs::create_dir_all(&dir)?;
+        write_json(
+            &dir.join("edge-geometries.manifest.json"),
+            &ChunkedEdgeGeometryManifest {
+                version: 1,
+                total_geometry_count: usize::MAX,
+                chunk_target_bytes: 4096,
+                chunks: Vec::new(),
+            },
+        )?;
+        assert!(read_canonical_edge_geometries(&dir).is_err());
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
 
     #[test]
     fn chunked_place_layer_export_writes_manifest_and_chunks() {
