@@ -113,7 +113,7 @@ export function network(graph: PlannerModelMetadata) {
 }
 
 type Travel = (from: string, to: string) => number;
-export function total(trip: string[], travel: Travel) {
+function total(trip: string[], travel: Travel) {
   return trip.slice(1).reduce((sum, to, i) => sum + travel(trip[i]!, to), 0);
 }
 

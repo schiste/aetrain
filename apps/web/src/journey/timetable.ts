@@ -1,4 +1,4 @@
-export type Stop = [city: string, station: string, name: string, timezone: string, zone: string];
+type Stop = [city: string, station: string, name: string, timezone: string, zone: string];
 type Fare = [route: string, origin: string, destination: string, price: string, currency: string];
 export interface Shard {
   stops: Stop[];

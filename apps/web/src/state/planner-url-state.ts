@@ -23,7 +23,7 @@ export interface PlannerUrlMapView {
   lon: number;
 }
 
-export type PlannerUrlVersion = typeof URL_STATE_VERSION | typeof LEGACY_URL_STATE_VERSION;
+type PlannerUrlVersion = typeof URL_STATE_VERSION | typeof LEGACY_URL_STATE_VERSION;
 
 export interface ParsedPlannerUrlState {
   /** Hash format version the input was written in. */
@@ -306,7 +306,7 @@ export function resolvePlannerUrlTrip(
 }
 
 /** Clamps to an integer in 0..MAX_DAYS_IN_CITY; anything unparseable is 0 (unset). */
-export function normalizeDays(value: unknown): number {
+function normalizeDays(value: unknown): number {
   const parsed = typeof value === "number" ? Math.trunc(value) : Number.NaN;
   if (!Number.isFinite(parsed) || parsed < 0) {
     return 0;

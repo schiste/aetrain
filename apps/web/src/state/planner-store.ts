@@ -65,8 +65,8 @@ export interface PlannerStoreSnapshot {
   mapView?: { zoom: number; lat: number; lon: number } | null;
 }
 
-export type PlannerStateListener = (state: PlannerState) => void;
-export type PlannerStatusListener = (text: string) => void;
+type PlannerStateListener = (state: PlannerState) => void;
+type PlannerStatusListener = (text: string) => void;
 
 export interface PlannerStoreOptions {
   cities: PlannerCity[];
