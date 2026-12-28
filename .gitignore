@@ -44,6 +44,8 @@ apps/web/test-results/
 apps/web/playwright-report/
 apps/web/blob-report/
 data/cache/
+*.aetrain-writer.lock
+*.aetrain.tmp
 data/build/
 .playwright-mcp/
 output/playwright/
