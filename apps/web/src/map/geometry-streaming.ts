@@ -10,7 +10,7 @@ import {
   tileBudgetForDevice,
   type GeometryStreamer
 } from "../data/geometry-streamer.ts";
-import { railOverview } from "../data/map-assets.ts";
+import { loadRailOverview } from "../data/map-loader.ts";
 import type { BoundingBox } from "../data/geometry-tiles.ts";
 import { DETAIL_ZOOM } from "./surface-constants.ts";
 import type { RailOverview } from "./surface-types.ts";
@@ -102,13 +102,10 @@ export function startGeometryStreaming(args: GeometryStreamingArgs): () => void 
       try {
         const { datasetVersion } = await resolveDataset();
         if (!datasetVersion || stopped()) return;
-        const response = await fetch("/rail-overview.json", {
-          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(6000)])
-        });
-        if (!response.ok) throw new Error("Missing rail overview");
-        const data: unknown = await response.json();
+        const { scale, tiles } = await loadRailOverview(
+          datasetVersion, AbortSignal.any([controller.signal, AbortSignal.timeout(6000)])
+        );
         if (stopped()) return;
-        const { scale, tiles } = railOverview(data, datasetVersion);
         mapSurface.setOverview({
           scale,
           tiles: tiles.map(tile => ({ ...tile, path: new Path2D(tile.path) }))
