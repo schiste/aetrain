@@ -12,12 +12,6 @@ export const PLANNER_WORKER_MESSAGE_TYPES = Object.freeze({
 export type PlannerWorkerMessageType =
   (typeof PLANNER_WORKER_MESSAGE_TYPES)[keyof typeof PLANNER_WORKER_MESSAGE_TYPES];
 
-export interface PlannerWorkerRequest<TPayload = unknown> {
-  type: PlannerWorkerMessageType;
-  requestId: string;
-  payload: TPayload;
-}
-
 export type PlannerWorkerResponse<TPayload = unknown> =
   | {
       ok: true;

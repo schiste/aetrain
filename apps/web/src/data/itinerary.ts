@@ -6,7 +6,6 @@
 // with no side artifacts a leg still has its duration, class and night flag,
 // and anything that is unknown is reported as unknown, never guessed.
 
-import { EDGE_SERVICE_CLASSES } from "../types/planner-dataset.ts";
 import type {
   RawBookingProvider,
   RawBookingProvidersArtifact,
@@ -34,10 +33,6 @@ export function serviceClassLabel(serviceClass: string): string {
   }
   const spaced = serviceClass.replaceAll("_", " ").trim();
   return spaced.charAt(0).toUpperCase() + spaced.slice(1);
-}
-
-export function isKnownServiceClass(value: string): boolean {
-  return (EDGE_SERVICE_CLASSES as readonly string[]).includes(value);
 }
 
 // ---- edge details index -----------------------------------------------------
@@ -215,7 +210,7 @@ export function renderBookingUrl(provider: RawBookingProvider, query: BookingQue
 
 // ---- leg view model ---------------------------------------------------------
 
-export interface LegBooking {
+interface LegBooking {
   providerId: string;
   providerName: string;
   href: string;

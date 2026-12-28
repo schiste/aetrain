@@ -6,7 +6,7 @@
 // The runtime carries a single canonical dataset; the source-switch UX
 // (and the POC fallback) was removed in favour of a hard error state when
 // the production load fails.
-export type PlannerDataSourceId = "production";
+type PlannerDataSourceId = "production";
 
 export interface PlannerCity {
   /**
@@ -67,7 +67,7 @@ export interface RoutePair {
    * means unknown (treated as 0 by routing).
    */
   changes?: number;
-  /** Product class (`high_speed`, `intercity`, ..., `regional`); see EDGE_SERVICE_CLASSES. */
+  /** Product class (`high_speed`, `intercity`, ..., `regional`). */
   serviceClass?: string;
   /** Fastest representative journey is a sleeper / night service. */
   night?: boolean;
@@ -143,7 +143,7 @@ export interface RawCityLocation {
   lon: number;
 }
 
-export interface RawCityRailTerminalAnchor {
+interface RawCityRailTerminalAnchor {
   station_id?: string | null;
   display_name?: string | null;
   station_location?: RawCityLocation | null;
@@ -152,7 +152,7 @@ export interface RawCityRailTerminalAnchor {
   edge_endpoint_use_count: number;
 }
 
-export interface RawCityRailProfile {
+interface RawCityRailProfile {
   city_id: string;
   map_location: RawCityLocation;
   anchor_strategy: string;
@@ -191,18 +191,6 @@ export interface RawEdge {
   direct?: boolean | null;
   [key: string]: unknown;
 }
-
-/** Product classes the edge model may carry (snake_case, see aetrain-domain). */
-export const EDGE_SERVICE_CLASSES = [
-  "high_speed",
-  "intercity",
-  "inter_regional",
-  "regional",
-  "suburban",
-  "sleeper",
-  "ferry"
-] as const;
-export type EdgeServiceClass = (typeof EDGE_SERVICE_CLASSES)[number];
 
 export interface RawEdgeOperator {
   name: string;
@@ -245,7 +233,7 @@ export interface RawBookingProvidersArtifact {
   providers: RawBookingProvider[];
 }
 
-export interface RawStation {
+interface RawStation {
   station_id: string;
   city_index: number;
   display_name: string;
@@ -285,72 +273,6 @@ export interface RawEdgeGeometry {
 
 export interface RawEdgeGeometries {
   geometries: RawEdgeGeometry[];
-}
-
-export type RawServicePatternMode = "rail" | "replacement_bus";
-
-export interface RawServicePatternStop {
-  stop_index: number;
-  stop_sequence: number;
-  source_stop_id: string;
-  station_key: string;
-  station_id?: string | null;
-  city_id?: string | null;
-  display_name: string;
-  lat_e5: number;
-  lon_e5: number;
-  arrival_seconds?: number | null;
-  departure_seconds?: number | null;
-}
-
-export interface RawServicePattern {
-  pattern_id: string;
-  source_id: string;
-  route_id: string;
-  route_type: number;
-  mode: RawServicePatternMode;
-  replacement_bus: boolean;
-  trip_count: number;
-  sample_trip_ids: string[];
-  service_ids: string[];
-  headsigns: string[];
-  service_date_count: number;
-  first_service_date?: string | null;
-  last_service_date?: string | null;
-  stop_count: number;
-  mapped_city_count: number;
-  direct_journey_pair_count: number;
-  stops: RawServicePatternStop[];
-}
-
-export interface RawServicePatternArtifact {
-  schema_version: number;
-  patterns: RawServicePattern[];
-}
-
-export type RawRuntimePlaceRole = "rail_city" | "replacement_bus_stop" | "registry_place";
-
-export interface RawRuntimePlace {
-  place_id: string;
-  role: RawRuntimePlaceRole;
-  display_name: string;
-  country_code?: string | null;
-  lat_e5: number;
-  lon_e5: number;
-  linked_city_id?: string | null;
-  linked_city_index?: number | null;
-  linked_station_id?: string | null;
-  wikidata_qid?: string | null;
-  population?: number | null;
-  source_ids?: string[];
-  source_stop_ids?: string[];
-  service_pattern_count: number;
-}
-
-export interface RawRuntimePlaceLayerArtifact {
-  schema_version: number;
-  layer_id: string;
-  places: RawRuntimePlace[];
 }
 
 export interface ProductionArtifactBundle {

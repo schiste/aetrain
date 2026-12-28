@@ -69,15 +69,6 @@ interface DeriveTripContext {
   ): PlannerSuggestion[];
 }
 
-export function escapeHtml(value: unknown): string {
-  return String(value)
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
-}
-
 export function formatMinutes(minutes: number | null | undefined): string {
   if (minutes !== 0 && !minutes) {
     return "—";
@@ -91,14 +82,6 @@ export function formatMinutes(minutes: number | null | undefined): string {
   }
 
   return `${remainder}min`;
-}
-
-export function formatPopulation(population: number): string {
-  if (population >= 1_000_000) {
-    return `${(population / 1_000_000).toFixed(1)}M`;
-  }
-
-  return `${Math.round(population / 1_000)}k`;
 }
 
 export function haversine(a: GeoPoint, b: GeoPoint): number {
@@ -115,7 +98,7 @@ export function haversine(a: GeoPoint, b: GeoPoint): number {
   return radiusKm * 2 * Math.atan2(Math.sqrt(x), Math.sqrt(1 - x));
 }
 
-export function buildPlannerGraph(
+function buildPlannerGraph(
   cities: PlannerCity[],
   routeData: PlannerRouteData,
   options: PlannerArtifacts = {}
@@ -235,7 +218,7 @@ export function buildPlannerGraph(
   }
 }
 
-export function deriveTripPlan(
+function deriveTripPlan(
   model: DeriveTripContext,
   trip: string[]
 ): PlannerTripPlan {

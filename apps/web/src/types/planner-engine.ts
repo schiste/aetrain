@@ -5,11 +5,8 @@
 
 import type {
   GeoPoint,
-  PlannerArtifacts,
   PlannerCity,
-  PlannerRouteData,
-  RawEdgeGeometries,
-  SearchIndexEntry
+  RawEdgeGeometries
 } from "./planner-dataset.ts";
 
 export interface PlannerEdge {
@@ -188,12 +185,3 @@ export interface PlannerEngine {
    */
   releaseGeometry?(pairs: Array<[string, string]>): Promise<PlannerEdge[]>;
 }
-
-// Convenience re-exports so consumers can pull dataset shapes from one place.
-export type {
-  GeoPoint,
-  PlannerArtifacts,
-  PlannerCity,
-  PlannerRouteData,
-  SearchIndexEntry
-};
