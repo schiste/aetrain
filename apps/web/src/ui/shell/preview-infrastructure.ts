@@ -1,4 +1,4 @@
-import { trackMap } from "../../data/map-assets.ts";
+import { loadTrackMap } from "../../data/atlas-loader.ts";
 import type { CanvasMapSurface, MapViewportBounds } from "../../map/surface-types.ts";
 
 // Initial views concentrate on the European network within the landmass extent.
@@ -33,9 +33,7 @@ export function trackMaps(host: HTMLElement, map: CanvasMapSurface) {
       close.hidden = false;
       close.textContent = "Loading tracks… ×";
       try {
-        const response = await fetch(`/infrastructure/${code}.json`, { signal: controller.signal });
-        if (!response.ok) throw new Error("Missing infrastructure");
-        const { path, scale } = trackMap(await response.json());
+        const { path, scale } = await loadTrackMap(code, controller.signal);
         if (controller.signal.aborted) return;
         map.setInfrastructure({ path: new Path2D(path), scale });
         map.fitBounds(bounds, { animate: false });

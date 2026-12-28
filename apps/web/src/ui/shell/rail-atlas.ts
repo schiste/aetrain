@@ -5,9 +5,9 @@ import { mercatorProject } from "../../map/camera-model.ts";
 import manifest from "./atlas-index.json";
 import { countryLabel } from "../../data/country-label.ts";
 import type { CanvasMapSurface } from "../../map/surface-types.ts";
-import { atlasIndex, atlasStations, atlasTiles, type Box, type Tile } from "../../data/map-assets.ts";
+import { loadAtlasPath, loadAtlasStations, loadAtlasTiles } from "../../data/atlas-loader.ts";
+import { atlasIndex, type Box, type Tile } from "../../data/map-assets.ts";
 
-const root = "/rail-atlas/";
 const operators: Record<string, string> = {
   GB: "https://www.nationalrail.co.uk/",
   IE: "https://www.irishrail.ie/",
@@ -58,10 +58,9 @@ export function railAtlas(host: HTMLElement, map: CanvasMapSurface) {
   function loadStations() {
     if (loading || stations.peek()) return;
     loading = true;
-    void fetch(root + "stations.json", { signal })
-      .then(async (response) => {
-        if (!response.ok || stopped()) return;
-        const data = atlasStations(await response.json());
+    void loadAtlasStations(signal)
+      .then((data) => {
+        if (stopped()) return;
         const names = Object.entries(data).flatMap(([code, rows]) => {
           const country = code === "FR-COR" ? "Corsica" : countryLabel(code);
           return rows.map(([name, lon, lat]) => ({
@@ -86,19 +85,18 @@ export function railAtlas(host: HTMLElement, map: CanvasMapSurface) {
   let generation = 0;
   let lastKey = "";
   let enabled = true;
-  function load<T>(store: Map<string, Promise<T>>, file: string, read: (response: Response) => Promise<T>) {
-    const cached = store.get(file);
+  function load<T>(
+    store: Map<string, Promise<T>>,
+    key: string,
+    read: (key: string, signal: AbortSignal) => Promise<T>
+  ) {
+    const cached = store.get(key);
     if (cached) return cached;
-    const task = fetch(root + file, { signal })
-      .then((response) => {
-        if (!response.ok) throw new Error(file);
-        return read(response);
-      })
-      .catch((error) => {
-        store.delete(file);
-        throw error;
-      });
-    store.set(file, task);
+    const task = read(key, signal).catch((error) => {
+      store.delete(key);
+      throw error;
+    });
+    store.set(key, task);
     return task;
   }
   async function update() {
@@ -112,11 +110,7 @@ export function railAtlas(host: HTMLElement, map: CanvasMapSurface) {
       await Promise.all(
         regions
           .filter(([, box]) => visible(box))
-          .map(([code]) =>
-            load(cache, code + ".json", async (response) => atlasTiles(await response.json())).catch(
-              () => []
-            )
-          )
+          .map(([code]) => load(cache, code, loadAtlasTiles).catch(() => []))
       )
     )
       .flat()
@@ -134,7 +128,7 @@ export function railAtlas(host: HTMLElement, map: CanvasMapSurface) {
     if (key === lastKey) return;
     const paths = await Promise.all(
       tiles.map((tile) =>
-        detailed ? load(details, tile[4], (response) => response.text()).catch(() => tile[5]) : tile[5]
+        detailed ? load(details, tile[4], loadAtlasPath).catch(() => tile[5]) : tile[5]
       )
     );
     if (stopped() || id !== generation) return;
