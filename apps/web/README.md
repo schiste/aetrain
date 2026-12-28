@@ -1,92 +1,47 @@
-# Web App
+# Aetrain web app
 
-This directory now contains two things:
+## Running locally
 
-- the modularized web app entry used for local development
-- (the original single-file prototype has been removed)
-
-## What it is
-
-The current app is the existing HTML proof of concept split into modules:
-dataset, planner logic, and UI/map wiring. That keeps the current behavior
-working while making it possible to replace embedded data and browser-only
-logic incrementally with generated datasets, workers, and shared Rust code.
-
-The intended browser boundary is now explicit:
-
-- `src/data/` is the runtime dataset gateway
-- `src/engine/` is the planner gateway
-- `src/state/` is the trip/filter orchestration layer
-- `src/map/` is the rendering and map-interaction surface
-- `src/legacy/` is a temporary consumer of those boundaries, not the owner of
-  them
-
-Long-term intent:
-
-- the browser shell stays thin
-- the renderer becomes custom and performance-oriented
-- routing, parsing, and heavy graph logic move behind worker + wasm boundaries
-- verbose structured diagnostics remain available across boot, data, engine,
-  state, URL sync, and rendering
-
-Current performance-oriented web model:
-
-- planner graph build, routing, and search happen behind the planner gateway in
-  a worker-first flow
-- production datasets may carry planner-ready artifacts such as prepared route
-  pairs and search indexes
-- the map surface renders through scheduled canvas layers with viewport culling,
-  label budgets, and cached projected inputs
-- URL state is readable but committed off the immediate render hot path
-
-## Current layout
-
-- `src/legacy/`: modularized transition app built from the original prototype
-- `src/app-shell/`: browser bootstrap and composition boundary
-- `src/ui/`: non-map user interface
-- `src/map/`: renderer-facing map layer
-- `src/engine/`: web-side bridge to shared core logic
-- `src/state/`: URL and UI state orchestration
-- `src/data/`: runtime dataset loading and adaptation
-- `src/workers/`: worker entry points
-- `src/main.js`: current browser entrypoint
-- `public/data/`: generated static dataset target
-- `prototype/`: preserved original single-file prototype
-
-## Running it locally
-
-To run the current app locally, any static file server will work. For example:
+From the repository root, use Node 22.18+ and run the following commands.
+The first build installs the Rust/WASM tools if needed and generates the
+bindings for both TypeScript and Vite. Allow a few minutes on a cold cache.
 
 ```sh
-python3 -m http.server --directory apps/web 8080
+bash scripts/build-wasm.sh
+cd apps/web
+npm ci
+npm run dev -- --mode e2e
 ```
 
-Then open <http://localhost:8080/>.
+Open <http://localhost:2403/>. This mode uses the small checked-in dataset in
+`public/data/fixture/`. For a full local dataset, run
+`tools/pipeline/run-stage1.sh` from the repository root and use `npm run dev`
+from this directory. The default development mode reads `public/data/production/`.
 
-The original one-file prototype remains available at
-<http://localhost:8080/prototype/>.
+## Checks
+
+From this directory after the setup above, run these checks.
+
+```sh
+npm run check:dead
+npm run check:assets
+npm run typecheck
+npm test
+npm run lint
+npm run build:e2e
+npx playwright install chromium
+npm run e2e -- --grep-invert "visual regression"
+```
+
+## Where to start
+
+- `index.html` loads `src/main.ts`. The app shell registers the service worker and mounts the UI.
+- `src/ui/` contains the shell, custom elements and reactive runtime.
+- `src/journey/` contains the journey editor, place guide and itinerary tools.
+- `src/map/` draws and handles interactions on the canvas map.
+- `src/data/` loads, checks and adapts versioned static datasets.
+- `src/engine/` and `src/workers/` connect routing, WASM and background loading.
+- `src/state/` coordinates trip state, filters and shareable URLs.
 
 For browser diagnostics, inspect `window.__AETRAIN_DIAGNOSTICS__` in the
-console. It keeps a rolling event buffer and helper methods such as `dump()`,
-`table()`, and `clear()`.
-
-## Limits right now
-
-- The app still uses embedded prototype data under `src/legacy/data.js`.
-- Shared Rust logic is scaffolded in the repo but not yet bound into the web app.
-- The current map surface is now a dedicated Leaflet-plus-canvas module, but it
-  is still transitional and browser-only.
-- The final city graph, manifest ingestion, worker boundary, and URL codec are
-  being moved into shared Rust crates and thin browser adapters.
-
-## Why this directory exists
-
-`apps/web/` remains the long-term home of the web surface. Right now it hosts
-the cleaned-up transition app and the archived prototype side by side so the
-existing product behavior can keep evolving without staying trapped in one
-HTML file. The eventual goal is a high-performance browser app with:
-
-- generated runtime artifacts
-- worker-based route computation
-- a custom renderer for dense city and network layers
-- minimal browser-side business logic
+console or append `?debug=1` before the URL fragment to show developer controls.

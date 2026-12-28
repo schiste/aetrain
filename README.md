@@ -30,20 +30,18 @@ web renderer, worker boundary, and runtime dataset contracts harden.
 
 ## Quick start
 
+Use Node 22.18+ and the pinned Rust toolchain. From the repository root,
+start the planner with the checked-in fixture dataset.
+
 ```sh
-# Run the shared Rust workspace checks
-cargo test
-
-# Fetch or refresh the Stage 1 sources, build the selected target, and sync
-# the runtime debug projection into the web app
-tools/pipeline/run-stage1.sh
-
-# Run the web app locally (Vite dev server)
-cd apps/web && npm install && npm run dev
-
-# Web checks: type-check, unit tests, and ESLint
-cd apps/web && npm run typecheck && npm test && npm run lint
+bash scripts/build-wasm.sh
+cd apps/web
+npm ci
+npm run dev -- --mode e2e
 ```
+
+Open <http://localhost:2403/>. See the [web guide](apps/web/README.md)
+for full dataset setup and checks.
 
 The web app is split into modules (`apps/web/src/`), with the routing engine
 running as WebAssembly in a worker. The Stage 1 pipeline manages:

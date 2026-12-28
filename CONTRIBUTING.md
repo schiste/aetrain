@@ -5,21 +5,11 @@ contributing. For the social side, see [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md
 
 ## Getting set up
 
-The repository is in transition from a single-file prototype to a structured
-multi-app workspace.
+For a local web app with the checked-in fixture, follow the
+[web quick start](apps/web/README.md#running-locally). It includes the
+routing WASM build required by Vite and TypeScript.
 
-To run the shared Rust checks:
-
-```sh
-cargo test
-```
-
-To browse the legacy prototype locally:
-
-```sh
-python3 -m http.server --directory apps/web 8080
-# open http://localhost:8080/prototype/
-```
+Run `cargo test --workspace` at the repository root for the shared Rust checks.
 
 If you're touching `tools/docx_to_md.py` or its compatibility shim, no
 dependencies are needed — it's stdlib-only Python 3.
