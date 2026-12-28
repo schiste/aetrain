@@ -329,7 +329,8 @@ function resolveConsoleLevel(): DiagnosticsLevel {
       return fromQuery as DiagnosticsLevel;
     }
   } catch {
-    // ignore — non-browser environments without a usable location
+    // Diagnostics are still initializing. Never log the query or recurse.
+    console.debug("Diagnostics URL unavailable, checking local preferences");
   }
 
   const inBrowser =
@@ -346,7 +347,7 @@ function resolveConsoleLevel(): DiagnosticsLevel {
       return fromStorage as DiagnosticsLevel;
     }
   } catch {
-    // ignore — storage may be disabled
+    return DEFAULT_CONSOLE_LEVEL;
   }
 
   return DEFAULT_CONSOLE_LEVEL;

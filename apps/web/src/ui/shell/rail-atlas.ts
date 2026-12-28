@@ -1,3 +1,4 @@
+import { createDiagnostics, summarizeError } from "../../app-shell/diagnostics.ts";
 import { signal as createSignal } from "../runtime/signal.ts";
 import { normalizeForCoverage } from "../runtime/coverage.ts";
 import type { MappedStation } from "../runtime/context.ts";
@@ -8,6 +9,7 @@ import type { CanvasMapSurface } from "../../map/surface-types.ts";
 import { loadAtlasPath, loadAtlasStations, loadAtlasTiles } from "../../data/atlas-loader.ts";
 import { atlasIndex, type Box, type Tile } from "../../data/map-assets.ts";
 
+const diagnostics = createDiagnostics("web/atlas");
 const operators: Record<string, string> = {
   GB: "https://www.nationalrail.co.uk/",
   IE: "https://www.irishrail.ie/",
@@ -55,6 +57,12 @@ export function railAtlas(host: HTMLElement, map: CanvasMapSurface) {
   const stations = createSignal<(MappedStation & { key: string })[] | null>(null);
   let loading = false;
   let selected: MappedStation | undefined;
+  function report(layer: string, error: unknown) {
+    if (!stopped()) diagnostics.warn("Atlas layer unavailable", { layer, error: summarizeError(error) });
+  }
+  function refresh() {
+    void update().catch(error => report("viewport", error));
+  }
   function loadStations() {
     if (loading || stations.peek()) return;
     loading = true;
@@ -74,10 +82,10 @@ export function railAtlas(host: HTMLElement, map: CanvasMapSurface) {
         if (!stopped()) {
           stations.set(names);
           lastKey = "";
-          void update();
+          refresh();
         }
       })
-      .catch(() => undefined)
+      .catch(error => report("stations", error))
       .finally(() => {
         loading = false;
       });
@@ -110,7 +118,10 @@ export function railAtlas(host: HTMLElement, map: CanvasMapSurface) {
       await Promise.all(
         regions
           .filter(([, box]) => visible(box))
-          .map(([code]) => load(cache, code, loadAtlasTiles).catch(() => []))
+          .map(([code]) => load(cache, code, loadAtlasTiles).catch(error => {
+            report("tiles", error);
+            return [];
+          }))
       )
     )
       .flat()
@@ -128,7 +139,10 @@ export function railAtlas(host: HTMLElement, map: CanvasMapSurface) {
     if (key === lastKey) return;
     const paths = await Promise.all(
       tiles.map((tile) =>
-        detailed ? load(details, tile[4], loadAtlasPath).catch(() => tile[5]) : tile[5]
+        detailed ? load(details, tile[4], loadAtlasPath).catch(error => {
+          report("detail", error);
+          return tile[5];
+        }) : tile[5]
       )
     );
     if (stopped() || id !== generation) return;
@@ -178,7 +192,7 @@ export function railAtlas(host: HTMLElement, map: CanvasMapSurface) {
       if (href) link.href = href;
     }
     lastKey = "";
-    void update();
+    refresh();
   }
   host.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && selected) inspect();
@@ -195,11 +209,11 @@ export function railAtlas(host: HTMLElement, map: CanvasMapSurface) {
       map.setInfrastructure(null);
       lastKey = "";
     }
-    void update();
+    refresh();
   }
   toggle.onclick = () => setEnabled(!enabled);
   host.querySelector("#map-legend")?.replaceChildren(toggle);
-  const unsubscribe = map.subscribeViewChange(() => void update());
+  const unsubscribe = map.subscribeViewChange(refresh);
   setEnabled(true);
   return {
     search(query: string, country?: string) {

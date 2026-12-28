@@ -6,7 +6,7 @@
 //   • drives the side-effect itself (mount/unmount the HUD, push the
 //     console level to the diagnostics store) without forcing a reload
 
-import { createDiagnostics } from "../../app-shell/diagnostics.ts";
+import { createDiagnostics, summarizeError } from "../../app-shell/diagnostics.ts";
 import type { PlannerEngineKind } from "../../types/planner-engine.ts";
 import type { DiagnosticsLevel } from "../../types/diagnostics.ts";
 import { currentDebugMode } from "../runtime/debug-mode.ts";
@@ -21,6 +21,14 @@ const DIAG_LEVEL_STORAGE_KEY = "aetrain-diagnostics-console-level";
 const ENGINE_KIND_STORAGE_HINT = "aetrain-engine-kind";
 
 const DIAG_LEVELS: readonly DiagnosticsLevel[] = ["debug", "info", "warn", "error", "silent"];
+
+function storePreference(key: string, value: string) {
+  try {
+    globalThis.localStorage.setItem(key, value);
+  } catch (error) {
+    diagnostics.warn("Debug preference applies to this tab only", { key, error: summarizeError(error) });
+  }
+}
 
 const hudActive = signal<boolean>(initialHudState());
 const diagLevel = signal<DiagnosticsLevel>(initialDiagLevel());
@@ -40,6 +48,8 @@ effect(() => {
       hudUnmount = mod.mountPerfHud(document.body);
       diagnostics.info("perf hud mounted via toggle");
     }).catch((error: unknown) => {
+      hudActive.set(false);
+      storePreference(PERF_HUD_STORAGE_KEY, "0");
       diagnostics.warn("failed to mount perf hud", {
         error: error instanceof Error ? error.message : String(error)
       });
@@ -69,11 +79,7 @@ const engineHintInterval = !currentDebugMode().controls ? 0 : globalThis.setInte
   const detected = detectEngineKindFromDiagnostics();
   if (detected && detected !== engineKind()) {
     engineKind.set(detected);
-    try {
-      globalThis.localStorage.setItem(ENGINE_KIND_STORAGE_HINT, detected);
-    } catch {
-      // ignore — storage may be disabled
-    }
+    storePreference(ENGINE_KIND_STORAGE_HINT, detected);
   }
 }, 1_000);
 
@@ -87,11 +93,7 @@ defineComponent("ae-debug-toggles", () => ({
       event.preventDefault();
       const next = !hud;
       hudActive.set(next);
-      try {
-        globalThis.localStorage.setItem(PERF_HUD_STORAGE_KEY, next ? "1" : "0");
-      } catch {
-        // ignore — storage may be disabled
-      }
+      storePreference(PERF_HUD_STORAGE_KEY, next ? "1" : "0");
     };
 
     const onCycleLevel = (event: Event) => {
@@ -99,11 +101,7 @@ defineComponent("ae-debug-toggles", () => ({
       const index = DIAG_LEVELS.indexOf(level);
       const next = DIAG_LEVELS[(index + 1) % DIAG_LEVELS.length] ?? "info";
       diagLevel.set(next);
-      try {
-        globalThis.localStorage.setItem(DIAG_LEVEL_STORAGE_KEY, next);
-      } catch {
-        // ignore
-      }
+      storePreference(DIAG_LEVEL_STORAGE_KEY, next);
     };
 
     return html`
@@ -187,8 +185,8 @@ function readEngineHint(): PlannerEngineKind | "…" {
     if (isEngineKind(stored)) {
       return stored;
     }
-  } catch {
-    // ignore
+  } catch (error) {
+    diagnostics.debug("Engine hint unavailable", { error: summarizeError(error) });
   }
   return detectEngineKindFromDiagnostics() ?? "…";
 }
