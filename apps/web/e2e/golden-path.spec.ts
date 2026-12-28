@@ -60,3 +60,21 @@ test.describe("aetrain golden path", () => {
     await expect(page.locator("#aetrain-perf-hud")).toContainText(/boot /);
   });
 });
+
+test("reconnecting the same planner starts a usable new shell", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  await page.goto("/");
+  await expect(page.locator("#fi-txt")).toContainText(/cities shown/i);
+  await page.locator("ae-app").evaluate(host => {
+    const parent = host.parentElement;
+    if (!parent) throw new Error("Missing planner container");
+    host.remove();
+    parent.append(host);
+  });
+  await expect(page.locator("#fi-txt")).toContainText(/cities shown/i);
+  await page.locator("#sinput").fill("Lyon");
+  await page.locator("#sr .sri").first().click();
+  await expect(page.locator("#tl .ts")).toHaveCount(1);
+  expect(errors).toEqual([]);
+});

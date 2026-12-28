@@ -14,7 +14,6 @@ import { loadAtlas, loadBorders, loadPreviewTracks } from "../../config/map.ts";
 import { productionData, europePreview } from "../../config/env.ts";
 import { createDiagnostics, summarizeError } from "../../app-shell/diagnostics.ts";
 import { notifyServiceWorkerDatasetVersion } from "../../app-shell/service-worker.ts";
-import type { RawBorderRecord } from "../../map/landmass-model.ts";
 import type { ItineraryIndex } from "../../data/itinerary.ts";
 import {
   loadItineraryIndex,
@@ -40,7 +39,6 @@ import { interestIsMeaningful } from "../runtime/city-facts.ts";
 import { coveredCountriesOf } from "../runtime/coverage.ts";
 import { isDebugControlsVisible } from "../runtime/debug-mode.ts";
 import { buildShareText, describeDataset, formatCityCount } from "../runtime/trip-copy.ts";
-import type { PlannerDataset } from "../../types/planner-dataset.ts";
 
 import "../components/ae-sidebar.ts";
 import "../components/ae-debug-toggles.ts";
@@ -51,7 +49,8 @@ import "../components/ae-undo-toast.ts";
 import "../attribution/ae-attribution.ts";
 import { endSearchSession, sheetState } from "../runtime/sheet-state.ts";
 import { snapshotInfo } from "../../data/planner-snapshot.ts";
-import { setAppContext, type AppContext } from "../runtime/context.ts";
+import { ShellLifecycle } from "./shell-lifecycle.ts";
+import { peekAppContext, setAppContext, type AppContext } from "../runtime/context.ts";
 import { beginMapLoading, updateMapLoadingLabel } from "./map-loading.ts";
 import { signal, type Signal } from "../runtime/signal.ts";
 import {
@@ -64,36 +63,29 @@ import { html } from "../runtime/html.ts";
 
 const diagnostics = createDiagnostics("web/ui/app");
 
-interface ShellResources {
-  context: AppContext;
-  dispose(): void;
-}
-
-let activeShell: ShellResources | null = null;
-let bootInFlight: Promise<ShellResources | null> | null = null;
-
 defineComponent("ae-app", (host) => {
-  let initialized = false;
+  const lifecycle = new ShellLifecycle();
   return {
     render() {
-      if (!initialized) {
-        initialized = true;
+      if (lifecycle.phase === "idle") {
+        const owner = lifecycle.connect();
         ensureShellMarkup(host);
-        void boot(host).catch((error: unknown) => {
-          diagnostics.error("ae-app boot failed", { error: summarizeError(error) });
-        });
+        void boot(host, owner).then(
+          () => lifecycle.complete(owner, "active"),
+          (error: unknown) => {
+            if (!lifecycle.complete(owner, "failed")) return;
+            diagnostics.error("ae-app boot failed", { error: summarizeError(error) });
+            renderLoadError(host, error);
+          }
+        );
       }
-      // We render the static shell exactly once and let the inner custom
-      // elements drive their own re-renders. Returning null after the
-      // first render means the host's children are never rebuilt by the
-      // shell's render pass — only by the sidebar/map themselves.
       return null;
     },
     dispose() {
       diagnostics.info("ae-app disposing");
-      activeShell?.dispose();
-      activeShell = null;
-      setAppContext(null);
+      lifecycle.disconnect();
+      // Reconnecting must mount fresh controls with their own listeners.
+      host.replaceChildren();
     }
   };
 });
@@ -144,20 +136,16 @@ function ensureShellMarkup(host: HTMLElement): void {
   );
 }
 
-async function boot(host: HTMLElement): Promise<ShellResources | null> {
-  if (activeShell) {
-    return activeShell;
-  }
-  if (bootInFlight) {
-    return bootInFlight;
-  }
-
-  bootInFlight = (async () => {
+async function boot(host: HTMLElement, owner: AbortSignal): Promise<void> {
+  const endBootLoading = beginMapLoading("Loading map…");
+  const stopped = () => owner.aborted;
+  const release = (dispose: () => void) => {
+    if (stopped()) dispose();
+    else owner.addEventListener("abort", dispose, { once: true });
+  };
+  release(endBootLoading);
+  try {
     diagnostics.info("booting ae-app shell");
-    // Surface the map loader from the first frame: this begins before the
-    // dataset fetch and ends once the surface has rendered (below). The
-    // <ae-map-loader> overlay reads this via the shared mapLoadingState.
-    const endBootLoading = beginMapLoading("Loading map…");
     const statusText = signal("Loading dataset…");
     const visibility = signal({ shown: 0, total: 0, reachable: 0 });
     const stateSignal = signal<PlannerState>(createSeedState());
@@ -176,28 +164,11 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
     // would otherwise be serialised. The worker sits idle until INITIALIZE
     // arrives below.
     const prewarmedPlanner = prewarmPlannerClient();
-    const atlasModule = loadAtlas();
-
-    let dataset: PlannerDataset;
-    let borderData: RawBorderRecord[];
-    try {
-      [dataset, { borderData }] = await Promise.all([
-        loadPlannerDataset(),
-        loadBorders()
-      ]);
-    } catch (error) {
-      // No POC fallback to silently degrade to. Release the pre-warmed
-      // worker, render a hard error state in place of the shell, and stop.
-      prewarmedPlanner.abort();
-      diagnostics.error("failed to load planner dataset", {
-        error: summarizeError(error)
-      });
-      // renderLoadError wipes the shell (and the loader element with it),
-      // but drain the ref-count anyway so the signal stays truthful.
-      endBootLoading();
-      renderLoadError(host, error);
-      return null;
-    }
+    release(() => prewarmedPlanner.abort());
+    const [dataset, { borderData }, atlasModule, preview] = await Promise.all([
+      loadPlannerDataset(), loadBorders(), loadAtlas(), loadPreviewTracks()
+    ]);
+    if (stopped()) return;
 
     const coveredCountries = coveredCountriesOf(dataset.cities);
     datasetMeta.set(
@@ -228,6 +199,7 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
         dataset.plannerArtifacts
       );
     } catch (error) {
+      if (stopped()) return;
       diagnostics.warn(
         "pre-warmed worker initialize failed, falling back to fresh client",
         { error: summarizeError(error) }
@@ -238,6 +210,11 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
         dataset.plannerArtifacts
       );
     }
+    if (stopped()) {
+      planner.close();
+      return;
+    }
+    release(() => planner.close());
     const graph = planner.metadata;
     if (graph.invalidRouteKeys.length > 0) {
       host.dataset.invalidRouteCount = String(graph.invalidRouteKeys.length);
@@ -312,13 +289,11 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
       }, 6000);
     }
 
-    const atlas = atlasModule
-      ? (await atlasModule).railAtlas(host, mapSurface)
-      : null;
-    const preview = loadPreviewTracks();
-    const trackMaps = preview
-      ? (await preview).trackMaps(host, mapSurface)
-      : null;
+    release(() => mapSurface.dispose());
+    const atlas = atlasModule?.railAtlas(host, mapSurface);
+    if (atlas) release(() => atlas.dispose());
+    const trackMaps = preview?.trackMaps(host, mapSurface);
+    if (trackMaps) release(() => trackMaps.dispose());
     const context: AppContext = {
       fitTrip: () => fitPlannerView(mapSurface, dataset.cities, plannerStore.getState().trip, graph.cityMap),
       showInfrastructure: trackMaps?.show ?? atlas?.show,
@@ -477,6 +452,9 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
       }
     };
 
+    release(() => {
+      if (peekAppContext() === context) setAppContext(null);
+    });
     setAppContext(context);
     const filtersButton = required(host.querySelector<HTMLButtonElement>("#citycount"), "city count button");
     filtersButton.onclick = () => {
@@ -507,13 +485,17 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
       const trip = plannerStore.getState().trip;
       if (trip.length > 1) fitPlannerView(mapSurface, dataset.cities, trip, graph.cityMap);
     };
-    sheetLayout.addEventListener("change", refitTrip);
+    sheetLayout.addEventListener("change", refitTrip, { signal: owner });
+    release(() => {
+      fitButton.onclick = null;
+      filtersButton.onclick = null;
+    });
 
     // Re-render every time the store's effective state changes so the map
     // surface re-derives (the store also calls onRenderStatsChange via
     // mapSurface.render). The legacy app called updateRenderedVisibility()
     // directly inside onStateChange — we mirror that here.
-    plannerStore.subscribe(() => {
+    const stopRender = plannerStore.subscribe(() => {
       syncFitButton();
       mapSurface.render(plannerStore.getState());
       // Itinerary details are only needed once a leg exists; fetch them the
@@ -521,13 +503,14 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
       if (!itineraryRequested && plannerStore.getState().trip.length >= 2) {
         itineraryRequested = true;
         void loadItineraryIndex().then((index) => {
-          if (index) {
+          if (index && !stopped()) {
             itinerary.set(index);
           }
         });
       }
     });
 
+    release(stopRender);
     const urlBinding = bindPlannerUrlState({
       plannerStore,
       mapSurface,
@@ -536,11 +519,13 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
     });
     const urlHadMapView = parsePlannerUrlHash(window.location.hash)?.mapView != null;
     await urlBinding.hydrate();
+    if (stopped()) return;
     diagnostics.info("url state hydrated");
     if (!urlHadMapView) {
       fitPlannerView(mapSurface, dataset.cities, plannerStore.getState().trip, graph.cityMap);
     }
     const stopUrlSync = urlBinding.start();
+    release(stopUrlSync);
 
     plannerStore.initialize();
     // Push initial state into the signal so child components see real
@@ -561,12 +546,14 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
     const stopStations = dataset.meta && snapshotInfo.has(dataset.cities)
       ? streamSnapshotStations(mapSurface, dataset.cities, dataset.meta.dataset_version)
       : undefined;
+    if (stopStations) release(stopStations);
     const stopGeometryRefetch = startGeometryStreaming({
       planner,
       plannerStore,
       mapSurface,
       loading: { begin: beginMapLoading, updateLabel: updateMapLoadingLabel }
     });
+    release(stopGeometryRefetch);
     // Hot upgrade: stream the lazy place layers alongside the geometry.
     // Service-places reveal progressively as their supporting rail geometry
     // lands (the surface keys reveal off loaded edges); registry-places are a
@@ -574,6 +561,7 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
     // the layers are optional. See project_place_layers_unconsumed.
     void scheduleRuntimePlaceLoad({
       meta: dataset.meta,
+      owner,
       mapSurface
     });
     // Auto-adjust the population filter to match the current zoom
@@ -594,6 +582,7 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
     applyAutoPopFromZoom();
     const stopAutoPop = mapSurface.subscribeViewChange(applyAutoPopFromZoom);
 
+    release(stopAutoPop);
     const onBeforeUnload = () => {
       diagnostics.info("ae-app beforeunload cleanup");
       stopStations?.();
@@ -602,40 +591,14 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
       planner.close();
       stopUrlSync();
     };
-    window.addEventListener("beforeunload", onBeforeUnload);
-
-    const resources: ShellResources = {
-      context,
-      dispose(): void {
-        diagnostics.info("ae-app shell disposing");
-        sheetLayout.removeEventListener("change", refitTrip);
-        window.removeEventListener("beforeunload", onBeforeUnload);
-        stopStations?.();
-        stopGeometryRefetch();
-        stopAutoPop();
-        stopUrlSync();
-        planner.close();
-        // Removes the map's wheel/pointer/keyboard/resize/DPR listeners,
-        // observers, rAF loops and timers, and drops view-change subscribers.
-        fitButton.onclick = null;
-        filtersButton.onclick = null;
-        trackMaps?.dispose();
-        atlas?.dispose();
-        mapSurface.dispose();
-      }
-    };
-    activeShell = resources;
-    return resources;
-  })();
-
-  try {
-    return await bootInFlight;
+    window.addEventListener("beforeunload", onBeforeUnload, { signal: owner });
   } finally {
-    bootInFlight = null;
+    endBootLoading();
   }
 }
 
 interface RuntimePlaceLoadArgs {
+  owner: AbortSignal;
   meta: import("../../types/planner-dataset.ts").RuntimeArtifactMeta | undefined;
   mapSurface: {
     /** Append a streamed batch of service-places; the surface accumulates
@@ -673,6 +636,7 @@ function readStringMetaField(
  * and a fetch failure degrades to cities-only.
  */
 async function scheduleRuntimePlaceLoad({
+  owner,
   meta,
   mapSurface
 }: RuntimePlaceLoadArgs): Promise<void> {
@@ -692,6 +656,7 @@ async function scheduleRuntimePlaceLoad({
         layerId: "service-places",
         seenChunkFiles,
         onChunk: (chunk) => {
+          if (owner.aborted) return;
           seenChunkFiles.add(chunk.chunkFile);
           mapSurface.setServicePlaceChunk(chunk.places);
         }
@@ -720,6 +685,7 @@ async function scheduleRuntimePlaceLoad({
         // result and filter it in one pass.
       })
         .then((result) => {
+          if (owner.aborted) return;
           const standalone = result.places.filter((place) => place.linkedCityId == null);
           mapSurface.setRegistryPlaces(standalone);
           diagnostics.info("registry-places layer loaded", {
