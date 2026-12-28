@@ -65,11 +65,10 @@
   backdrop-filter: blur(3px);
 }
 @media (max-width: 800px) {
-  .map-tools { top: 8px; left: 8px; max-width: calc(100vw - 16px); flex-direction: column; }
+  .map-tools { top: 8px; left: 8px; max-width: calc(100vw - 16px); }
   .journey-nav button { padding: 0 9px; font-size: 14px; gap: 5px; white-space: nowrap; }
 }
 @media (max-width: 410px) {
-  .journey-nav button { font-size: 14px; padding: 0 9px; }
   .journey-nav svg { width: 16px; }
 }
 @media (max-width: 370px) {

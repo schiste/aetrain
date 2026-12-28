@@ -17,7 +17,6 @@
   --ae-border: #1e293b;
   --ae-border-soft: #232b42;
   --ae-accent: #f59e0b;
-  --ae-accent-deep: #b45309;
   --ae-danger: #ff8294;
   --ae-success: #45d5ad;
   --ae-suggest: #a6afff;
@@ -30,7 +29,7 @@
 
 html, body { width: 100%; height: 100%; overflow: hidden; }
 * { margin: 0; padding: 0; box-sizing: border-box; }
-body { background: var(--ae-bg); color: var(--ae-fg); font-family: var(--ae-font-display); overflow: hidden; }
+body { background: var(--ae-bg); color: var(--ae-fg); font-family: var(--ae-font-display); }
 
 /* Default focus-visible style for any element that doesn't define one
    of its own — guarantees keyboard users always see where they are.
@@ -746,7 +745,6 @@ ae-help { display: contents; }
   #sr { left: 1rem; right: 1rem; }
 }
 @media (max-width: 800px) {
-  body { overflow: hidden; }
   /* On narrow viewports the sidebar becomes a bottom sheet: the map
      takes the full background; the sidebar floats at the bottom with
      two height states gated by data-sheet-state ("expanded" | "peek").
@@ -784,24 +782,19 @@ ae-help { display: contents; }
   #side[data-searching="true"] :is(.actions, ae-trip-list, ae-trip-timeline) { display: none; }
   .filters { scroll-margin-top: 6px; }
   #app[data-sheet-state="expanded"] .map-hud { max-height: calc(36dvh - 40px); }
-  .sh .wordmark { display: none; }
-  .sh { display: none; }
+  .sh, .sh .wordmark { display: none; }
   ae-search { position: static; }
   #side[data-sheet-state="peek"] .side-main { overflow: hidden; }
   #side[data-sheet-state="peek"] ae-filters,
   #side[data-sheet-state="peek"] ae-stats,
-  #side[data-sheet-state="peek"] ae-trip-list,
-  #side[data-sheet-state="peek"] .sh { display: none; }
-  /* While searching in the expanded sheet, drop the header, stats and
-     filters so the results list has the room. */
-  #side[data-searching="true"] .sh,
+  #side[data-sheet-state="peek"] ae-trip-list { display: none; }
+  /* Hide stats and filters to make room for search results. */
   #side[data-searching="true"] ae-stats,
   #side[data-searching="true"] ae-filters { display: none; }
   /* Results flow inside the sheet (and scroll with it) instead of being an
      absolutely positioned popup that the sheet's overflow would clip. */
   .sb { position: static; }
   #sr, .sr-note { position: static; margin-top: 6px; border: 1px solid var(--ae-border); border-radius: var(--ae-radius-md); max-height: none; overflow: visible; }
-  .sri { min-height: 44px; }
   .sheet-handle {
     display: flex; align-items: center; width: 100%; gap: 12px;
     height: 46px; background: transparent; border: none; cursor: pointer;
@@ -814,7 +807,6 @@ ae-help { display: contents; }
   .sheet-handle .grip { flex: none; width: 9px; height: 9px; border: solid var(--ae-accent); border-width: 2px 2px 0 0; transform: rotate(-45deg); }
   .sheet-handle[aria-expanded="true"] .grip { transform: rotate(135deg); }
   .sheet-handle:focus-visible { outline-offset: -3px; }
-  .stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   /* Map readouts sit bottom-left, just above the sheet, leaving the right
      edge (zoom buttons) and the attribution line below clear. */
   .map-hud {
