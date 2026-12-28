@@ -9,6 +9,8 @@
 // hydrated before the planner store emits its first change so the trip
 // snapshot survives reloads.
 
+import { loadAtlas, loadBorders, loadPreviewTracks } from "../../config/map.ts";
+import { productionData, europePreview } from "../../config/env.ts";
 import { createDiagnostics, summarizeError } from "../../app-shell/diagnostics.ts";
 import { notifyServiceWorkerDatasetVersion } from "../../app-shell/service-worker.ts";
 import type { RawBorderRecord } from "../../map/landmass-model.ts";
@@ -173,16 +175,14 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
     // would otherwise be serialised. The worker sits idle until INITIALIZE
     // arrives below.
     const prewarmedPlanner = prewarmPlannerClient();
-    const atlasModule = import.meta.env.MODE === "production" ? import("./rail-atlas.ts") : null;
+    const atlasModule = loadAtlas();
 
     let dataset: PlannerDataset;
     let borderData: RawBorderRecord[];
     try {
       [dataset, { borderData }] = await Promise.all([
         loadPlannerDataset(),
-        import.meta.env.MODE === "production"
-          ? import("../../data/detailed-borders.ts")
-          : import("../../data/landmass-borders.ts")
+        loadBorders()
       ]);
     } catch (error) {
       // No POC fallback to silently degrade to. Release the pre-warmed
@@ -200,7 +200,7 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
 
     const coveredCountries = coveredCountriesOf(dataset.cities);
     datasetMeta.set(
-      import.meta.env.MODE === "europe"
+      europePreview
         ? `Preview · ${coveredCountries.length} countries · Some tracks are missing. Check times with the operator.`
         : describeDataset({
             countryCount: coveredCountries.length,
@@ -294,7 +294,7 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
           reachable: stats.reachable
         });
         const ccText = document.getElementById("cc-text");
-        const countLabel = !stats.shown && import.meta.env.MODE === "production"
+        const countLabel = !stats.shown && productionData
           ? "No trip stops in view · Filters"
           : formatCityCount(stats.shown);
         if (ccText && ccText.textContent !== countLabel) ccText.textContent = countLabel;
@@ -314,8 +314,9 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
     const atlas = atlasModule
       ? (await atlasModule).railAtlas(host, mapSurface)
       : null;
-    const trackMaps = import.meta.env.MODE === "europe"
-      ? (await import("./preview-infrastructure.ts")).trackMaps(host, mapSurface)
+    const preview = loadPreviewTracks();
+    const trackMaps = preview
+      ? (await preview).trackMaps(host, mapSurface)
       : null;
     const context: AppContext = {
       fitTrip: () => fitPlannerView(mapSurface, dataset.cities, plannerStore.getState().trip, graph.cityMap),

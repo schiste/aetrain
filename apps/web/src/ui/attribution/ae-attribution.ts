@@ -7,6 +7,7 @@
 // wipes its own children on init. The component reads no signals, so it
 // renders exactly once and the open dialog is never torn down by a re-render.
 
+import { productionData, europePreview } from "../../config/env.ts";
 import { defineComponent } from "../runtime/component.ts";
 import { html } from "../runtime/html.ts";
 import { DATA_SOURCES } from "./sources.ts";
@@ -97,13 +98,13 @@ defineComponent("ae-attribution", (host) => {
             <div class="ae-attr-body">
               <p class="ae-attr-intro">Aetrain combines open data from the providers below. Each remains subject to its own licence; follow the links for the full terms.</p>
               <ul class="ae-attr-list">${DATA_SOURCES.map(sourceItem)}</ul>
-              ${import.meta.env.MODE === "europe" ? html`
+              ${europePreview ? html`
                 <h3>Local preview</h3>
                 <p>Additional timetables are under review. Coverage and dates vary by operator.
                   <a href="/preview-sources.json" target="_blank" rel="noopener noreferrer">Preview providers and licence notes</a>
                 </p>
               ` : null}
-              ${import.meta.env.MODE === "production" ? html`
+              ${productionData ? html`
                 <h3>Additional rail data</h3>
                 <p>Additional tracks and mapped stations use © OpenStreetMap contributors via Geofabrik.
                   Tracks may include freight or heritage lines. These layers are available under ODbL 1.0.
