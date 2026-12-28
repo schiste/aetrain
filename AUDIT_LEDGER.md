@@ -12,7 +12,7 @@ Baseline `schiste/aetrain@60f2a74` (main). Each row runs A discovery and design,
 | 2 | 14 Architectural boundaries | Red | ✓ | ✓ | ✓ | ✓ |
 | 3 | 1 State machines | Red | ✓ | ✓ | ✓ | ✓ |
 | 3 | 7 Error handling | Green | ✓ | ✓ | ✓ | ✓ |
-| 3 | 8 Concurrency | Red | | | | |
+| 3 | 8 Concurrency | Red | ✓ | ✓ | ✓ | ✓ |
 | 3 | 9 Business rules and semantic drift | Red | | | | |
 | 4 | 2 Resource cleanup | Yellow | | | | |
 | 4 | 3 I/O dependencies | Yellow | | | | |
@@ -359,3 +359,29 @@ Syntax checks found 18 silent web handlers in 1.22 s and 11 ignored Rust operati
 
 513 Rust tests, workspace Clippy, formatting, 56 web test files, both TypeScript projects, ESLint, all source gates, production smoke and both build budgets passed. A stalled-peer regression test and the three artifact suites passed after the inline fix. Reviewed partial chunk application, rollback against newer state, abort handling, credential isolation and diagnostics. The first mobile failure test found a bottom-sheet overlap. Moved the dismissible notice to the top on narrow screens.
 The rerun passed all 20 desktop and mobile cases including injected component and routing failures, dismissal and retry.
+
+## 8 · A · Concurrency manifest and design
+
+| Location | Risk and approved interface |
+| --- | --- |
+| packages/rust/aetrain-normalize/src/fetch.rs:376,396–453,742,859,944,1691 | Overlapping writers can lose registry and lock updates or reuse staging names. Acquire one advisory file lock per cache before reading state. Publish JSON by same-directory rename. Serialize updates to a shared source lock file across cache roots while merging the current version. |
+| apps/web/src/state/planner-store.ts:367,447–523 | Repeated async mutations can apply the same intent twice before rendering. Acquire an operation key synchronously before changing the array. Only identical ongoing operations are suppressed. Distinct actions retain versioned, latest-result semantics. |
+| src/ui/components/ae-journey.ts:51–68,104–115 | A late module import can mount in a reopened dialog. Bind completion and cleanup to the current launch and ignore stale results. |
+| src/journey/travel.ts:56–86,201, journey/panel.ts:155,203,666 | A terminated worker can still have queued events. Invalidate ownership before terminating, check identity before publishing, and guard insert completion after close. |
+| src/state/planner-store.ts:220–258,292–340, ui/shell/rail-atlas.ts:109–142 | Existing version and viewport generation checks already discard stale search, route and tile responses. Keep them. |
+
+Planner review (GPT-6) approved exclusive cache writer → scoped lock-file merge in that order, never acquiring a second cache lock. A new UI owner invalidates the previous one. Only the matching owner can publish or release. Suppressed duplicate edits return false through the existing Promise<boolean> API. Failed requests release their guard. No changes to schemas, public signatures, file formats, worker protocol or deliberate repeated visits after completion. No DB, payment, webhook or replica scheduler in this application.
+
+## 8 · B · Gate evidence
+
+The gate identified all eight unkeyed trip operations, the unguarded timetable reply and the unlocked registry read. A ten-writer fixture reproduced a failed rename before remediation. The clean TS check took 1.19 s and architecture check 0.30 s.
+
+## 8 · C · Changes
+
+- Added standard-library advisory writer locks, atomic registry publication and fresh merge of shared lock entries. Coordination files persist to avoid inode replacement and are ignored by Git. Simultaneous fetches targeting one cache now queue behind its writer. Readers see complete JSON snapshots.
+- Added per-store in-flight intent keys, guarded journey edits, cancelled superseded workers, filtered late results and scoped lazy dialog mounting to a single launch. A visible Cancel button works while the panel downloads.
+
+## 8 · D · Verification and review
+
+Ten concurrent inserts, reorders, toggles, removals, starters and clears each applied once. Reverse-ordered searches retained the latest result. Ten rounds of ten local CLI writers preserved both cache registries and one shared lock. Four desktop and mobile delayed-delivery checks passed. The import delay test blocks service workers so Playwright can hold the module request. Both TS projects, 56 web test files, lint, fixture budgets and the new gates passed. Reviewed retry after failed edits, overlap of distinct operations, lock acquisition order, read-only snapshot consistency and unchanged worker envelopes.
+Rust workspace formatting, 514 tests and Clippy with warnings denied passed.

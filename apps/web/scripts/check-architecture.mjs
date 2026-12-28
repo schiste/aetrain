@@ -33,3 +33,9 @@ for (const file of globSync("../../packages/rust/*/src/**/*.rs")) {
     }
   });
 }
+
+const cacheFile = "../../packages/rust/aetrain-normalize/src/fetch.rs";
+const cacheBody = readFileSync(cacheFile, "utf8").split("pub fn fetch_sources_with_options(")[1]?.split("pub fn resolve_cached_sources(")[0];
+if (cacheBody && !/lock_cache\(cache_root\)\?[\s\S]*load_source_state_registry\(cache_root\)/.test(cacheBody)) {
+  fail(cacheFile, 1, "Acquire the cache writer lock before reading shared source state");
+}

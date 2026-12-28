@@ -54,6 +54,15 @@ for (const file of globSync("src/**/*.ts")) {
         issue = "observe the queued chunk immediately, before another download can stall";
       }
     }
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)
+      && node.expression.text === "mutateTrip" && node.arguments.length < 2) {
+      issue = "async trip edits need an operation key before mutation";
+    }
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken
+      && ts.isPropertyAccessExpression(node.left) && node.left.name.text === "onmessage"
+      && file === "src/journey/travel.ts" && !/p\.worker\s*!==\s*worker/.test(node.right.getText(source))) {
+      issue = "reject late timetable replies from a replaced worker";
+    }
     if (issue) {
       const { line, character } = source.getLineAndCharacterOfPosition(node.getStart());
       console.error(`${file}:${line + 1}:${character + 1} ${issue}`);
