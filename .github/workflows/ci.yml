@@ -139,6 +139,9 @@ jobs:
       - name: Lint web imports and source
         run: npm run lint
 
+      - name: Check application type boundaries
+        run: node scripts/check-types.mjs
+
       - name: Type check
         run: npm run typecheck
 

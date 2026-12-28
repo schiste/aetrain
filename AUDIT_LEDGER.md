@@ -7,7 +7,7 @@ Baseline `schiste/aetrain@60f2a74` (main). Each row runs A discovery and design,
 | 1 | 4 Dead code, exports and orphan artifacts | Green | ✓ | ✓ | ✓ | ✓ |
 | 1 | 13 Bundle, dependencies and supply chain | Green | ✓ | ✓ | ✓ | ✓ |
 | 2 | 11 Configuration and secret isolation | Green | ✓ | ✓ | ✓ | ✓ |
-| 2 | 5 Type safety and input validation | Green | | | | |
+| 2 | 5 Type safety and input validation | Green | ✓ | ✓ | ✓ | ✓ |
 | 2 | 12 Redundant defensive checks | Green | | | | |
 | 2 | 14 Architectural boundaries | Red | | | | |
 | 3 | 1 State machines | Red | | | | |
@@ -151,3 +151,69 @@ Startup config, test harnesses, operator CLI inputs, public attribution/booking 
 ## 11 · D · Verification and review
 
 Rust normalize passed 369 tests, six CLI configuration checks, workspace Clippy and formatting. Both TS projects, lint, Knip, 47 Node files, 71 Playwright tests (15 skips), fixture and production builds, budgets and source and dist checks passed. Production dist scan took 0.30 s. Reviewed the diff for public contracts, races and error paths. No worker message, URL or dataset changes. Publish failures retain the original cause without echoing stderr. No live publish performed.
+
+## 5 · A · Type boundaries
+
+Both TS projects are strict with unchecked index access enabled. Treat loaded JSON as unknown. Maintain current wire types. Exclude generated attribution, WASM bindings, true runtime shape guards and test fixtures from application boundary scanning.
+
+| Location in apps/web/src | Risk | Proposed action |
+| --- | --- | --- |
+| data/runtime-data.ts:158, workers/planner.worker.ts:115, data/planner-snapshot.ts:16 | Blind snapshot decoding with unchecked IDs and indexes, typed array coercion. | Share one byte decoder and validate tuples, references and ranges before use. |
+| data/regional.ts:13, data/boot-artifact.ts:85, data/geometry-tiles.ts:214 | Generic JSON claim, mismatched columns and indexes. | Validate regional data, narrow indexed columns. |
+| workers/planner.worker.ts:103–245, workers/runtime-data.worker.ts:75, data/runtime-data.ts:351,424 | Worker messages use compile-time shapes only. | Narrow protocol and diagnostic envelopes. |
+| journey/panel.ts:32, journey/catalog.ts:61, workers/journey.worker.ts:13 | Storage, guide and schedule data can enter domain code unchecked. | Parse before state assignment and validate timetable and guide records. |
+| map/snapshot-stations.ts:18,23, map/geometry-streaming.ts:117–122, ui/shell/preview-infrastructure.ts:37, ui/shell/rail-atlas.ts:49,65,117 | Unknown station references, bounds, filenames and scale can reach rendering. | Validate asset records at ingress. |
+| ui/components/ae-debug-toggles.ts:181, ae-journey.ts:42,88, ae-undo-toast.ts:67 | Event detail and target casts. | Narrow events before updating the UI. |
+
+### Syntax inventory
+
+Each entry is relative to apps/web/src. Non-null assertions can admit missing values, double casts escape checking and raw parsing propagates any. Narrow nullable locals, check index invariants and parse unknown at the boundary.
+- `data/boot-artifact.ts` non-null 122, 126, 128, 129, 135, 143, 144, 151, 153
+- `data/city-names.ts` non-null 16
+- `data/geometry-streamer.ts` non-null 178
+- `data/geometry-tiles.ts` non-null 85, 97, 214, 215, 216, 221, 222, 225, 226
+- `data/planner-snapshot.ts` non-null 19, 31, 32, 33, 35, 45, 58, 59, 60, 61
+- `data/rail-shape.ts` non-null 9, 10
+- `data/runtime-data.ts` raw JSON 158 · double cast 351, 424
+- `engine/planner-client.ts` non-null 158, 161, 162, 184, 386
+- `engine/planner-hops.ts` non-null 78, 79, 85
+- `engine/planner-wasm-adapter.ts` non-null 157, 170, 171
+- `journey/controls.ts` non-null 43, 44
+- `journey/panel.ts` raw JSON 32 · non-null 41, 105, 119, 189, 206, 316, 341, 357, 360, 383, 384, 438, 456, 550
+- `journey/route.ts` non-null 29, 96, 97, 98, 99, 103, 104, 106, 108, 111, 117, 126, 128, 133, 147, 149, 150, 154
+- `journey/timetable.ts` non-null 60, 71, 77, 78, 80, 82, 84, 89, 95, 109, 133, 136, 148
+- `journey/travel.ts` non-null 10, 12, 13, 22, 35, 36, 54, 86, 98, 99, 115, 120, 121, 342, 343
+- `map/geometry-streaming.ts` non-null 52, 64, 71
+- `map/listener-registry.ts` double cast 44
+- `map/snapshot-stations.ts` non-null 23
+- `map/surface-animation.ts` non-null 67
+- `map/surface-draw-network.ts` non-null 29, 351, 352, 356, 357, 376
+- `map/surface-geometry.ts` non-null 76, 80, 88
+- `map/surface-labels.ts` non-null 14
+- `ui/components/ae-journey.ts` non-null 19, 21, 27, 49
+- `ui/components/ae-trip-list.ts` non-null 211, 218
+- `ui/runtime/component.ts` double cast 54
+- `ui/runtime/html.ts` double cast 148
+- `ui/runtime/signal.ts` double cast 55
+- `ui/shell/ae-app.ts` non-null 480, 491, 561
+- `ui/shell/rail-atlas.ts` double cast 49 · non-null 142, 245
+- `workers/journey.worker.ts` non-null 69, 70, 71
+- `workers/planner.worker.ts` raw JSON 115
+
+Rust aetrain-normalize/src/pipeline/edge_stage.rs:86–100 treats missing service chunks as an empty list and can overwrite real edges. Use a typed required array. chunked_export.rs:52–56 preallocates an unchecked count and preview_tracks.rs:161 reads unchecked filenames. Validate paths and avoid trusting declared capacity. Existing Rust domain IDs have newtypes. The guide already filters rows and undo events already narrow fields. Preserve these guards.
+
+## 5 · B · Gate evidence
+
+The TypeScript AST check enumerated 172 non-null assertions, 7 double casts and 3 raw JSON parses in application code in 1.4 s. Existing strict compiler flags remain active. ESLint enforces explicit-any, comment suppression and non-null rules on production source. Rust tests reproduced capacity overflow, acceptance of an empty manifest object and a parent-directory path before remediation.
+
+## 5 · C · Changes
+
+- Added runtime parsing for planner snapshots and messages, timetable indexes and shards, saved journeys, map data, regional data and diagnostic relays. Kept raw JSON decoding behind an unknown-returning adapter. Branded cents distinguish money from unscaled prices. Existing Rust domain ID newtypes and string IDs on the wire remain intact.
+- Narrowed optional selections and event targets and checked required table indexes. Kept placeholder geometries for legacy tiles after a compatibility test caught the stricter interpretation. The application gate reports zero findings (1.24 s). Test-only assertions and Node build-tool adapters are outside this gate.
+- Rust reads typed manifests, checks chunk counts, bounds paths to the dataset and avoids reserving capacity from unverified counts. Assumes stable local files during CLI reads. No changes to data formats.
+
+## 5 · D · Verification and review
+
+- 511 Rust tests, workspace Clippy and formatting passed. Verified 30,033 nodes, 100,808 edges, 239 timetable shards, 228 atlas tiles, 27,275 atlas stations, 643 overview tiles and 17,988 snapshot stations. Station parser verification used a mock city table. The production smoke check used a mocked pointer to the checked-in snapshot.
+- Reviewed worker request IDs, transfer buffers, rollback on rejected input, indexed routing, public data shape and CLI write ordering. No published exports, routes or wire formats changed. Malformed sources fail at the relevant adapter. Existing optional data fallbacks remain.
+- Both TypeScript projects, ESLint, fast source gates, 51 web test files, both builds, gzip checks and 71 Playwright tests passed with 15 project-specific skips.

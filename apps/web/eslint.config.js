@@ -27,6 +27,9 @@ export default tseslint.config(
     files: ["src/**/*.ts"],
     ignores: ["src/config/**", "src/**/*.test.ts"],
     rules: {
+      "@typescript-eslint/no-non-null-assertion": "error",
+      "@typescript-eslint/no-explicit-any": "error",
+      "@typescript-eslint/ban-ts-comment": "error",
       "no-restricted-syntax": ["error",
         {
           selector: "MemberExpression[object.name='process'][property.name='env'], MemberExpression[object.type='MetaProperty'][property.name='env']",
