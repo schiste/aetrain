@@ -27,9 +27,7 @@ interface ComponentLifecycle {
   dispose?: () => void;
 }
 
-export type ComponentFactory<T extends HTMLElement = HTMLElement> = (
-  host: T
-) => ComponentLifecycle;
+export type ComponentFactory = (host: HTMLElement) => ComponentLifecycle;
 
 interface ComponentInstance {
   stopEffect: () => void;
@@ -38,20 +36,19 @@ interface ComponentInstance {
 
 const COMPONENT_INSTANCES = new WeakMap<HTMLElement, ComponentInstance>();
 
-export function defineComponent<T extends HTMLElement = HTMLElement>(
+export function defineComponent(
   tag: string,
-  factory: ComponentFactory<T>
+  factory: ComponentFactory
 ): CustomElementConstructor {
-  if (customElements.get(tag)) {
-    return customElements.get(tag) as CustomElementConstructor;
-  }
+  const existing = customElements.get(tag);
+  if (existing) return existing;
 
   class Component extends HTMLElement {
     private __lifecycle: ComponentLifecycle | null = null;
 
     connectedCallback(): void {
       if (!this.__lifecycle) {
-        this.__lifecycle = factory(this as unknown as T);
+        this.__lifecycle = factory(this);
       }
       const lifecycle = this.__lifecycle;
       const stopEffect = effect(() => {

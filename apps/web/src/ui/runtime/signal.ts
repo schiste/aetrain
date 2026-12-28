@@ -14,6 +14,7 @@ export type ReadonlySignal<T> = (() => T) & { peek(): T };
 
 interface ActiveScope {
   add(producer: SubscriberSet): void;
+  run(): void;
 }
 
 type SubscriberSet = Set<ActiveScope>;
@@ -40,7 +41,7 @@ export function signal<T>(initial: T): Signal<T> {
     // Clone so handlers can resubscribe without confusing the iteration.
     for (const subscriber of [...subscribers]) {
       subscriber.add(subscribers); // no-op for retained scopes; keeps shape consistent
-      runScope(subscriber);
+      subscriber.run();
     }
   };
   accessor.update = (mutator: (current: T) => T) => {
@@ -49,13 +50,6 @@ export function signal<T>(initial: T): Signal<T> {
   accessor.peek = () => value;
 
   return accessor;
-}
-
-function runScope(scope: ActiveScope): void {
-  const runnable = scope as unknown as { __run?: () => void };
-  if (typeof runnable.__run === "function") {
-    runnable.__run();
-  }
 }
 
 export function computed<T>(compute: () => T): ReadonlySignal<T> {
@@ -89,7 +83,8 @@ export function effect(run: () => void): () => void {
   let stopped = false;
   const producers: SubscriberSet[] = [];
 
-  const scope: ActiveScope & { __run?: () => void } = {
+  const scope: ActiveScope = {
+    run: execute,
     add(producer: SubscriberSet) {
       if (!producers.includes(producer)) {
         producers.push(producer);
@@ -118,7 +113,6 @@ export function effect(run: () => void): () => void {
     }
   }
 
-  scope.__run = execute;
   execute();
 
   return () => {

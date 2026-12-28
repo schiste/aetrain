@@ -145,7 +145,9 @@ function bindAttribute(
 
   if (attrName.startsWith(".")) {
     const propName = attrName.slice(1);
-    (element as unknown as Record<string, unknown>)[propName] = value;
+    if (!Reflect.set(element, propName, value)) {
+      throw new TypeError(`Cannot set property ${propName}`);
+    }
     return;
   }
 

@@ -25,10 +25,10 @@ interface Entry {
 
 export interface ListenerRegistry {
   /** Attach a listener and remember it for `dispose()`. */
-  add<E extends Event>(
+  add(
     target: ListenerTarget,
     type: string,
-    listener: (event: E) => void,
+    listener: EventListener,
     options?: boolean | AddEventListenerOptions
   ): void;
   /** Number of listeners currently attached through this registry. */
@@ -41,9 +41,8 @@ export function createListenerRegistry(): ListenerRegistry {
   const entries: Entry[] = [];
   return {
     add(target, type, listener, options) {
-      const wrapped = listener as unknown as EventListener;
-      target.addEventListener(type, wrapped, options);
-      entries.push({ target, type, listener: wrapped, options });
+      target.addEventListener(type, listener, options);
+      entries.push({ target, type, listener, options });
     },
     get size() {
       return entries.length;

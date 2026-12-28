@@ -365,18 +365,24 @@ function onKeyDown(ctx: SurfaceContext, event: KeyboardEvent): void {
 /** Wire pointer / wheel / keyboard / zoom-button listeners through the registry. */
 export function attachInputListeners(ctx: SurfaceContext): void {
   const { listeners, surfaceRoot, mapRoot, zoomControls } = ctx;
-  listeners.add<WheelEvent>(surfaceRoot, "wheel", (event) => onWheel(ctx, event), {
-    passive: false
-  });
-  listeners.add<PointerEvent>(surfaceRoot, "pointerdown", (event) => onPointerDown(ctx, event));
-  listeners.add<PointerEvent>(surfaceRoot, "pointermove", (event) => onPointerMove(ctx, event));
-  listeners.add<PointerEvent>(surfaceRoot, "pointerup", (event) => onPointerUp(ctx, event));
-  listeners.add<PointerEvent>(surfaceRoot, "pointercancel", (event) => onPointerCancel(ctx, event));
-  listeners.add<PointerEvent>(surfaceRoot, "lostpointercapture", (event) => onPointerCancel(ctx, event));
+  listeners.add(surfaceRoot, "wheel", (event) => {
+    if (event instanceof WheelEvent) onWheel(ctx, event);
+  }, { passive: false });
+  const pointer = (handler: (ctx: SurfaceContext, event: PointerEvent) => void) =>
+    (event: Event) => {
+      if (event instanceof PointerEvent) handler(ctx, event);
+    };
+  listeners.add(surfaceRoot, "pointerdown", pointer(onPointerDown));
+  listeners.add(surfaceRoot, "pointermove", pointer(onPointerMove));
+  listeners.add(surfaceRoot, "pointerup", pointer(onPointerUp));
+  listeners.add(surfaceRoot, "pointercancel", pointer(onPointerCancel));
+  listeners.add(surfaceRoot, "lostpointercapture", pointer(onPointerCancel));
   listeners.add(surfaceRoot, "pointerleave", () => onPointerLeave(ctx));
   // Keyboard a11y: arrows to pan, +/- to zoom, Enter to select the
   // hovered city (the most recent pointer position is tracked).
-  listeners.add<KeyboardEvent>(mapRoot, "keydown", (event) => onKeyDown(ctx, event));
+  listeners.add(mapRoot, "keydown", (event) => {
+    if (event instanceof KeyboardEvent) onKeyDown(ctx, event);
+  });
   // When focus leaves the map (Tab to next control, click into the
   // sidebar, etc.), exit any in-flight keyboard-nav so the focus ring
   // doesn't linger on a city the user can no longer interact with.
