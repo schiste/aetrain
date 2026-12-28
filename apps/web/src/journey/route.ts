@@ -1,3 +1,4 @@
+import { required } from "../lib/required.ts";
 import { dijkstraAllIndexed, haversine } from "../engine/planner-core.ts";
 import type { PlannerCity } from "../types/planner-dataset.ts";
 import type { PlannerAdjacencyEntry, PlannerModelMetadata } from "../types/planner-engine.ts";
@@ -25,8 +26,9 @@ export function guide(cities: PlannerCity[], sights: Sight[]) {
   const key = (y: number, x: number) => y * 2048 + x;
   for (const s of sights) {
     const k = key(Math.floor(s.lat * 10), Math.floor(s.lon * 4));
-    if (!grid.has(k)) grid.set(k, []);
-    grid.get(k)!.push(s);
+    const cell = grid.get(k);
+    if (cell) cell.push(s);
+    else grid.set(k, [s]);
   }
   const byCity = new Map<string, Nearby[]>();
   for (const city of cities) {
@@ -93,44 +95,54 @@ export function network(graph: PlannerModelMetadata) {
   const ids = new Map(graph.cities.map((c, i) => [c.id, i]));
   const adj: PlannerAdjacencyEntry[][] = graph.cities.map(() => []);
   for (const edge of graph.edges) {
-    const a = ids.get(edge.from)!,
-      b = ids.get(edge.to)!;
-    adj[a]!.push({ toIndex: b, t: edge.minutes });
-    adj[b]!.push({ toIndex: a, t: edge.minutes });
+    const a = required(ids.get(edge.from), "edge origin");
+    const b = required(ids.get(edge.to), "edge destination");
+    required(adj[a], "origin adjacency").push({ toIndex: b, t: edge.minutes });
+    required(adj[b], "destination adjacency").push({ toIndex: a, t: edge.minutes });
   }
   const cache = new Map<number, Float64Array>();
   return (from: string, to: string) => {
-    const a = ids.get(from)!,
-      b = ids.get(to)!;
+    const a = ids.get(from);
+    const b = ids.get(to);
     if (a === undefined || b === undefined) return Infinity;
-    if (cache.has(b)) return cache.get(b)![a]!;
-    if (!cache.has(a)) {
-      if (cache.size >= 14) cache.delete(cache.keys().next().value!);
-      cache.set(a, dijkstraAllIndexed(adj, a, 0));
+    const reverse = cache.get(b);
+    if (reverse) return required(reverse[a], "reverse distance");
+    let distances = cache.get(a);
+    if (!distances) {
+      if (cache.size >= 14) {
+        const oldest = cache.keys().next();
+        if (!oldest.done) cache.delete(oldest.value);
+      }
+      distances = dijkstraAllIndexed(adj, a, 0);
+      cache.set(a, distances);
     }
-    return cache.get(a)![b]!;
+    return required(distances[b], "route distance");
   };
 }
 
 type Travel = (from: string, to: string) => number;
 function total(trip: string[], travel: Travel) {
-  return trip.slice(1).reduce((sum, to, i) => sum + travel(trip[i]!, to), 0);
+  return trip.slice(1).reduce((sum, to, i) => sum + travel(required(trip[i], "leg origin"), to), 0);
 }
 
 // Held–Karp with fixed endpoints. Keep each occurrence of a repeated city.
 export function optimize(trip: string[], travel: Travel) {
   const via = trip.slice(1, -1);
   if (via.length < 2 || via.length > 10) return null;
+  const origin = required(trip[0], "trip origin");
+  const destination = required(trip.at(-1), "trip destination");
   const memo = new Map<number, { time: number; next: number }>();
   function visit(i: number, mask: number): number {
-    if (!mask) return trip[i] === trip.at(-1) ? Infinity : travel(trip[i]!, trip.at(-1)!);
+    const current = required(trip[i], "trip stop");
+    if (!mask) return current === destination ? Infinity : travel(current, destination);
     const key = mask * 16 + i;
-    if (memo.has(key)) return memo.get(key)!.time;
+    const cached = memo.get(key);
+    if (cached) return cached.time;
     let time = Infinity,
       next = -1;
-    for (let n = 0; n < via.length; n++) {
-      if (!(mask & (1 << n)) || trip[i] === via[n]) continue;
-      const cost = travel(trip[i]!, via[n]!) + visit(n + 1, mask ^ (1 << n));
+    for (const [n, stop] of via.entries()) {
+      if (!(mask & (1 << n)) || current === stop) continue;
+      const cost = travel(current, stop) + visit(n + 1, mask ^ (1 << n));
       if (cost < time) {
         time = cost;
         next = n;
@@ -144,12 +156,12 @@ export function optimize(trip: string[], travel: Travel) {
   const time = visit(0, mask);
   const original = total(trip, travel);
   if (!Number.isFinite(original) || time >= original) return null;
-  const order = [trip[0]!];
+  const order = [origin];
   while (mask) {
-    const n = memo.get(mask * 16 + i)!.next;
-    order.push(via[n]!);
+    const n = required(memo.get(mask * 16 + i), "optimal route").next;
+    order.push(required(via[n], "intermediate stop"));
     mask ^= 1 << n;
     i = n + 1;
   }
-  return { order: [...order, trip.at(-1)!], saving: original - time };
+  return { order: [...order, destination], saving: original - time };
 }

@@ -30,7 +30,8 @@ test("checks agency calendar, London local time, pickup, zone price and duplicat
   results.scan(data, "a");
   results.scan(data, "b");
   assert.equal(results.finish().length, 1);
-  const ride = results.finish()[0]![0]!;
+  const ride = results.finish()[0]?.[0];
+  assert.ok(ride);
   assert.equal(ride.train, "2");
   assert.equal(local(ride.depart, ride.from[3]), "2026-12-12 06:45");
   assert.equal(ride.fare, "20 EUR");
@@ -81,8 +82,10 @@ test("verified catalogue, proximity and preference scoring", () => {
   const rows = guide(
     [{ id: "a", name: "Paris", lat: 48.86, lon: 2.35, country: "FR", interest: 1, pop: 1 }],
     places
-  ).get("a")!;
-  const tower = rows.find((s) => s.qid === "Q243")!;
+  ).get("a");
+  assert.ok(rows);
+  const tower = rows.find((s) => s.qid === "Q243");
+  assert.ok(tower);
   assert.ok((tower.editions ?? 0) > 0);
   assert.ok(
     sightScore(tower, tower.theme, new Set(["Q243"])).total > sightScore(tower, "All", new Set()).total
@@ -99,8 +102,9 @@ const sample = {
 test("automatic records use real Wikipedia titles and preserve hand-enriched QIDs", () => {
   const combined = decodeGuide(sample, places);
   assert.equal(combined.length, places.length + 1);
-  assert.equal(combined.find((s) => s.qid === "Q243")!.title, "Eiffel Tower");
-  const sight = combined.at(-1)!;
+  assert.equal(combined.find((s) => s.qid === "Q243")?.title, "Eiffel Tower");
+  const sight = combined.at(-1);
+  assert.ok(sight);
   assert.equal(sight.theme, "Architecture");
   assert.equal(articleUrl(sight), "https://en.wikipedia.org/wiki/Test_cathedral");
   assert.equal(articleUrl({ ...sight, article: "" }), null);
@@ -127,7 +131,8 @@ test("no upstream dependency at query time and degraded guide still works", asyn
 test("geographic index crosses grid boundaries and enforces the six kilometre cutoff", () => {
   const city = { id: "test", name: "Test", lat: 51, lon: 0.01, pop: 1, interest: 1, country: "GB" };
   const [s] = decodeGuide(sample, []);
-  const matches = guide([city], [s!, { ...s!, qid: "Q999", lat: 51.1 }]);
+  assert.ok(s);
+  const matches = guide([city], [s, { ...s, qid: "Q999", lat: 51.1 }]);
   assert.deepEqual(
     matches.get(city.id)?.map((s) => s.qid),
     ["Q123"]
@@ -140,5 +145,13 @@ test("Wikimedia interest rewards coverage, proximity and variety with capped con
   assert.equal(cityInterest([0,0,1,1,4,1]).total, 2);
   assert.equal(cityInterest([1,1000,0,0,0,0]).total, 3);
   assert.equal(cityInterest([1,75,20,4,20,1]).total, 10);
-  assert.equal(decodeGuide({Q179700:[[1,48,1,"Test",10,1]]},[])[0]!.kind, "Statue");
+  assert.equal(decodeGuide({Q179700:[[1,48,1,"Test",10,1]]},[])[0]?.kind, "Statue");
+});
+
+test("budget keeps exact cent totals and rejects malformed quotes", () => {
+  const quote = { currency: "EUR", ticket: "0.29", extra: "0.01" };
+  assert.equal(compare([quote], "0.28", "EUR").difference, 0);
+  for (const ticket of ["1.123", "NaN", "-1", "Infinity"]) {
+    assert.throws(() => compare([{ ...quote, ticket }], "0", "EUR"), RangeError);
+  }
 });

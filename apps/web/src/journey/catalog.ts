@@ -1,15 +1,16 @@
 import kinds from "./kinds.json" with { type: "json" };
 import categories from "./categories.json" with { type: "json" };
+import { record } from "./timetable-contracts.ts";
 import type { Sight } from "./route.ts";
 
 // The compact snapshot omits repeated URI prefixes, property names and duplicate article titles.
 export function decodeGuide(snapshot: unknown, curated: Sight[]): Sight[] {
-  if (!snapshot || typeof snapshot !== "object") throw new Error("Missing guide");
-  const grouped = snapshot as Record<string, unknown>;
+  if (!record(snapshot)) throw new Error("Missing guide");
+  const labels: Record<string, string> = kinds;
   const items = new Map(curated.map((s) => [s.qid, s]));
   let count = 0;
   for (const [kind, theme] of Object.entries(categories)) {
-    const rows = grouped[kind];
+    const rows = snapshot[kind];
     if (rows === undefined) continue;
     if (!Array.isArray(rows)) throw new Error("Invalid category");
     for (const row of rows) {
@@ -32,7 +33,7 @@ export function decodeGuide(snapshot: unknown, curated: Sight[]): Sight[] {
       }
       count++;
       const qid = "Q" + id;
-      const label = kinds[kind as keyof typeof kinds];
+      const label = labels[kind];
       const existing = items.get(qid);
       if (existing && !existing.kind) items.set(qid, { ...existing, kind: label });
       if (!existing)
