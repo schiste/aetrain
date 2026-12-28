@@ -1,3 +1,4 @@
+import { required } from "../lib/required.ts";
 import { mercatorProject, mercatorUnproject, type MapView } from "./camera-model.ts";
 import { clampCamera } from "./surface-camera.ts";
 import { ARRIVAL_PULSE_DURATION_MS, ARRIVAL_PULSE_MAX_RADIUS_PX, ARRIVAL_PULSE_MIN_RADIUS_PX } from "./surface-constants.ts";
@@ -64,7 +65,7 @@ export function animateCameraTo(ctx: SurfaceContext, target: MapView, arrivalCit
     ctx.flight = undefined;
     ctx.camera = endCamera;
     ctx.semanticZoom = endCamera.zoom;
-    ctx.scene.style.transform = keyframes[64]!.transform;
+    ctx.scene.style.transform = required(keyframes.at(-1), "final camera frame").transform;
     animation.cancel();
     invalidateView(ctx, "fly-to-settle");
     scheduleViewChangeNotification(ctx);

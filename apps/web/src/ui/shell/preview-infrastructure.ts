@@ -1,3 +1,4 @@
+import { trackMap } from "../../data/map-assets.ts";
 import type { CanvasMapSurface, MapViewportBounds } from "../../map/surface-types.ts";
 
 // Initial views concentrate on the European network within the landmass extent.
@@ -34,7 +35,7 @@ export function trackMaps(host: HTMLElement, map: CanvasMapSurface) {
       try {
         const response = await fetch(`/infrastructure/${code}.json`, { signal: controller.signal });
         if (!response.ok) throw new Error("Missing infrastructure");
-        const { path, scale } = await response.json();
+        const { path, scale } = trackMap(await response.json());
         if (controller.signal.aborted) return;
         map.setInfrastructure({ path: new Path2D(path), scale });
         map.fitBounds(bounds, { animate: false });

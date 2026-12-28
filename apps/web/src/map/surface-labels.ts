@@ -11,7 +11,9 @@ export function buildLabelCandidate(
   // The marker supplies geographic context. Keep full qualifiers in search and tooltips.
   const {name, country} = visibleCity.city;
   const suffix = " (" + country + ")";
-  const shortName = name.endsWith(suffix) ? name.slice(0, -suffix.length) : name.split(" (towards ")[0]!;
+  const qualifier = name.indexOf(" (towards ");
+  const shortName = name.endsWith(suffix) ? name.slice(0, -suffix.length)
+    : qualifier < 0 ? name : name.slice(0, qualifier);
   let text = shortName;
   if (visibleCity.inTrip) {
     className = "city-lbl trip-lbl";

@@ -23,10 +23,12 @@ const polygonBounds = new WeakMap<WorldPoint[], ReturnType<typeof computeEdgeWor
 
 function visibleLand(polygon: WorldPoint[][], frame: MapFrame): boolean {
   const ring = polygon[0];
-  if (!ring?.length) return false;
+  const first = ring?.[0];
+  const last = ring?.at(-1);
+  if (!ring || !first || !last) return false;
   let bounds = polygonBounds.get(ring);
   if (!bounds) {
-    bounds = computeEdgeWorldBbox(ring[0]!, ring[ring.length - 1]!, ring);
+    bounds = computeEdgeWorldBbox(first, last, ring);
     polygonBounds.set(ring, bounds);
   }
   return worldBboxIntersectsViewport(bounds, frame.viewportWorldBbox);
@@ -348,13 +350,15 @@ export function drawRoutes(ctx: SurfaceContext,
   for (const [index, segment] of segmentList.entries()) {
     if (!segment || segment.path.length < 2) continue;
     const visible: RouteSegmentRender[] = [];
-    const from = segment.path[0]!;
-    const to = segment.path[segment.path.length - 1]!;
+    const from = segment.path[0];
+    const to = segment.path[segment.path.length - 1];
+    if (from === undefined || to === undefined) continue;
     // Each hop gets its own canvas subpath and hit area. Concatenating
     // coordinates would draw a chord across gaps or between terminals.
     for (let i = 1; i < segment.path.length; i++) {
-      const a = segment.path[i - 1]!;
-      const b = segment.path[i]!;
+      const a = segment.path[i - 1];
+      const b = segment.path[i];
+      if (a === undefined || b === undefined) continue;
       const direct = ctx.edgesByRoute.get(makeRouteKey(a, b));
       const edge = direct && !direct.isStubGeometry
         ? direct
@@ -371,9 +375,10 @@ export function drawRoutes(ctx: SurfaceContext,
         midpoint: arcLengthMidpoint(points)
       });
     }
-    if (!visible.length) continue;
+    const badge = visible[Math.floor(visible.length / 2)];
+    if (!badge) continue;
     nextSegments.push(...visible);
-    badges.push(visible[Math.floor(visible.length / 2)]!);
+    badges.push(badge);
     ctx.routeContext.save();
     ctx.routeContext.beginPath();
     for (const hop of visible) tracePoints(ctx.routeContext, hop.points);

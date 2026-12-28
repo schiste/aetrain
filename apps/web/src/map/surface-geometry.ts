@@ -1,3 +1,4 @@
+import { required } from "../lib/required.ts";
 import type { PlannerCity } from "../types/planner-dataset.ts";
 import type { MapPoint, MapSize, WorldPoint } from "./camera-model.ts";
 import { lineIntersectsViewport, pointInViewport } from "./render-model.ts";
@@ -73,11 +74,11 @@ export function decimateWorldByGap(
     return points;
   }
   const gapSq = minWorldGap * minWorldGap;
-  const first = points[0]!;
+  const first = required(points[0], "first polyline point");
   const kept: WorldPoint[] = [first];
   let anchor = first;
   for (let index = 1; index < points.length - 1; index += 1) {
-    const point = points[index]!;
+    const point = required(points[index], "polyline point");
     const dx = point.x - anchor.x;
     const dy = point.y - anchor.y;
     if (dx * dx + dy * dy >= gapSq) {
@@ -85,7 +86,7 @@ export function decimateWorldByGap(
       anchor = point;
     }
   }
-  kept.push(points[points.length - 1]!);
+  kept.push(required(points[points.length - 1], "last polyline point"));
   // Never reduce a real curve to the line joining its stations.
   return kept.length === 2 ? points : kept;
 }
