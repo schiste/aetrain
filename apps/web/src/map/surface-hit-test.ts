@@ -1,13 +1,6 @@
 import type { MapPoint } from "./camera-model.ts";
 import type { SurfaceContext } from "./surface-context.ts";
-import type { RouteSegmentRender } from "./surface-types.ts";
-
-export interface StationHit extends MapPoint {
-  name: string;
-  detail: string;
-  cityId?: string;
-  select?: () => void;
-}
+import type { RouteSegmentRender, StationHit } from "./surface-types.ts";
 
 // Each canvas refreshes its own screen positions on draw. Never search the
 // country-wide station catalogue on pointermove.

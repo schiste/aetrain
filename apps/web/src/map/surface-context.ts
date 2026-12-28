@@ -1,4 +1,3 @@
-import type { StationHit } from "./surface-hit-test.ts";
 import type { PlannerPlace } from "../data/runtime-place-artifacts.ts";
 import type { PlannerCity } from "../types/planner-dataset.ts";
 import type { PlannerModelMetadata } from "../types/planner-engine.ts";
@@ -11,7 +10,7 @@ import { diagnostics } from "./surface-diagnostics.ts";
 import { createCanvas, createTooltipElement, createZoomControls, readSize } from "./surface-dom.ts";
 import { cityRenderPriority, computeEdgeWorldBbox, edgeRenderPriority, isStraightLineSuspect } from "./surface-geometry.ts";
 import { createDirtyFlags, createEmptyPlannerState, summarizePlannerRenderState } from "./surface-planner-state.ts";
-import type { RailOverview, InfrastructureLayer, CreateCanvasMapSurfaceOptions, DirtyFlags, MapFrame, MapPlannerState, PlannerStateSignature, PointerState, PreparedCity, PreparedEdge, PreparedStation, RenderPlanCache, RenderStats, RouteSegmentRender, ViewChangeListener, VisibleCity, ZoomControls } from "./surface-types.ts";
+import type { RailOverview, InfrastructureLayer, CreateCanvasMapSurfaceOptions, DirtyFlags, MapFrame, MapPlannerState, PlannerStateSignature, PointerState, PreparedCity, PreparedEdge, PreparedStation, RenderPlanCache, RenderStats, RouteSegmentRender, StationHit, ViewChangeListener, VisibleCity, ZoomControls } from "./surface-types.ts";
 
 /**
  * The explicit shared state of one map surface. Every extracted module takes

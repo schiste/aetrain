@@ -167,6 +167,13 @@ export interface PreparedCity {
   world: WorldPoint;
 }
 
+export interface StationHit extends MapPoint {
+  name: string;
+  detail: string;
+  cityId?: string;
+  select?: () => void;
+}
+
 export interface PreparedStation {
   station: PlannerStation;
   world: WorldPoint;
