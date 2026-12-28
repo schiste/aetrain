@@ -223,7 +223,27 @@ async function boot(host: HTMLElement, owner: AbortSignal): Promise<void> {
       });
     }
 
+    function showActionError(message: string) {
+      if (stopped()) return;
+      const output = host.querySelector("dialog[open] output");
+      if (output) {
+        output.textContent = message;
+        return;
+      }
+      host.querySelector(".ae-action-error")?.remove();
+      const notice = document.createElement("div");
+      notice.className = "ae-action-error";
+      notice.setAttribute("role", "alert");
+      const dismiss = document.createElement("button");
+      dismiss.type = "button";
+      dismiss.textContent = "Dismiss";
+      dismiss.onclick = () => notice.remove();
+      notice.append(message, dismiss);
+      host.append(notice);
+    }
+
     const plannerStore = createPlannerStore({
+      onError: showActionError,
       cities: dataset.cities,
       planner,
       onStateChange(next) {
@@ -387,7 +407,7 @@ async function boot(host: HTMLElement, owner: AbortSignal): Promise<void> {
           await copyText(text);
         } catch (error) {
           diagnostics.warn("copy summary failed", { error: summarizeError(error) });
-          announce("Could not copy automatically. Copy the link from the address bar instead.");
+          showActionError("Could not copy automatically. Copy the link from the address bar instead.");
           return;
         }
         flashLabel(copyButtonLabel, "Copied!", "Copy summary");
@@ -424,7 +444,7 @@ async function boot(host: HTMLElement, owner: AbortSignal): Promise<void> {
           await copyText(url);
         } catch (error) {
           diagnostics.warn("copy link failed", { error: summarizeError(error) });
-          announce("Could not copy automatically. Copy the link from the address bar instead.");
+          showActionError("Could not copy automatically. Copy the link from the address bar instead.");
           return;
         }
         flashLabel(shareButtonLabel, "Link copied!", "Share link");

@@ -8,6 +8,7 @@
 // existing #-id and CSS-class-based selectors (Playwright, the canvas
 // surface, the URL state binding) keep working. No Shadow DOM.
 
+import { createDiagnostics, summarizeError } from "../../app-shell/diagnostics.ts";
 import { effect } from "./signal.ts";
 
 interface ComponentLifecycle {
@@ -34,6 +35,24 @@ interface ComponentInstance {
   dispose?: () => void;
 }
 
+const diagnostics = createDiagnostics("web/ui/component");
+
+function showRenderFailure(host: HTMLElement, error: unknown) {
+  diagnostics.error("Component render failed", {
+    component: host.localName,
+    error: summarizeError(error)
+  });
+  const note = document.createElement("div");
+  note.className = "ae-section-error";
+  note.setAttribute("role", "alert");
+  const reload = document.createElement("button");
+  reload.type = "button";
+  reload.textContent = "Reload planner";
+  reload.onclick = () => window.location.reload();
+  note.append("This section couldn’t load. ", reload);
+  host.replaceChildren(note);
+}
+
 const COMPONENT_INSTANCES = new WeakMap<HTMLElement, ComponentInstance>();
 
 export function defineComponent(
@@ -47,18 +66,21 @@ export function defineComponent(
     private __lifecycle: ComponentLifecycle | null = null;
 
     connectedCallback(): void {
-      if (!this.__lifecycle) {
-        this.__lifecycle = factory(this);
+      try {
+        this.__lifecycle ??= factory(this);
+      } catch (error) {
+        showRenderFailure(this, error);
+        return;
       }
       const lifecycle = this.__lifecycle;
       const stopEffect = effect(() => {
-        const fragment = lifecycle.render();
-        if (fragment === null) {
-          return;
+        try {
+          const fragment = lifecycle.render();
+          if (fragment !== null) this.replaceChildren(fragment);
+        } catch (error) {
+          // A subscriber failure must not stop updates to sibling controls.
+          showRenderFailure(this, error);
         }
-        // Replace existing children atomically. Cheap because each render is
-        // a fresh fragment built from the cached template.
-        this.replaceChildren(fragment);
       });
 
       COMPONENT_INSTANCES.set(this, {

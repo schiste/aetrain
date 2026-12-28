@@ -231,3 +231,51 @@ test.describe("aetrain fault injection", () => {
 // test. The inline JS fallback in src/engine/planner-client.ts already
 // catches `worker.addEventListener("error", ...)` and rejects pending
 // requests; the equivalence corpus exercises the recovery shape.
+
+test("one failed component leaves trip planning usable", async ({ page }) => {
+  await page.addInitScript(() => {
+    const replace = Element.prototype.replaceChildren;
+    Element.prototype.replaceChildren = function (...nodes) {
+      if (this.localName === "ae-stats" && nodes[0] instanceof DocumentFragment) {
+        throw new Error("Injected stats render failure");
+      }
+      replace.apply(this, nodes);
+    };
+  });
+  await page.goto("/");
+  await expect(page.locator("#fi-txt")).toContainText(/cities shown/i);
+  await expect(page.locator("ae-stats [role=alert]")).toContainText("Reload planner");
+  await page.locator("#sinput").fill("Lyon");
+  await page.locator("#sr .sri").first().click();
+  await expect(page.locator("#tl .ts")).toHaveCount(1);
+});
+
+test("failed route calculation restores the trip and permits a retry", async ({ page }) => {
+  await page.addInitScript(() => {
+    const post = Worker.prototype.postMessage;
+    let rejectNext = true;
+    Worker.prototype.postMessage = function (message, options?: StructuredSerializeOptions | Transferable[]) {
+      if (rejectNext && message.type === "planner/derive-trip" && message.payload.trip.length) {
+        rejectNext = false;
+        const data = { requestId: message.requestId, ok: false, error: { message: "Injected routing failure" } };
+        queueMicrotask(() => this.dispatchEvent(new MessageEvent("message", { data })));
+        return;
+      }
+      if (Array.isArray(options)) post.call(this, message, { transfer: options });
+      else post.call(this, message, options);
+    };
+  });
+  await page.goto("/");
+  await expect(page.locator("#fi-txt")).toContainText(/cities shown/i);
+  const input = page.locator("#sinput");
+  await input.fill("Lyon");
+  await page.locator("#sr .sri").first().click();
+  const notice = page.locator(".ae-action-error");
+  await expect(notice).toContainText(/try again/i);
+  await expect(page.locator("#sv-s")).toHaveText("0");
+  await notice.getByRole("button", { name: "Dismiss" }).click();
+  await input.fill("Paris");
+  await page.locator("#sr .sri").first().click();
+  await expect(page.locator("#tl .ts .cn")).toContainText("Paris");
+  await expect(notice).toHaveCount(0);
+});

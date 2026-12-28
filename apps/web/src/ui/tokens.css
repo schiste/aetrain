@@ -1023,3 +1023,41 @@ ae-attribution { display: contents; }
   font-size: 23px;
   cursor: pointer;
 }
+
+/* A failed action never needs the filters drawer to be open. */
+.ae-action-error {
+  position: fixed;
+  inset: auto 0 calc(1rem + env(safe-area-inset-bottom, 0px));
+  z-index: 2100;
+  margin-inline: auto;
+  width: min(25rem, calc(100vw - 2rem));
+  padding: .5rem .75rem .5rem 1rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .75rem;
+  border-radius: .75rem;
+  background: #261b24;
+  color: #fff;
+  box-shadow: 0 6px 24px #0003;
+}
+.ae-action-error button {
+  min-height: 44px;
+  padding-inline: .5rem;
+  color: #ffd1d8;
+  font: inherit;
+  font-weight: 600;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+}
+.ae-section-error {
+  padding: .75rem;
+  color: var(--ae-danger);
+  background: var(--ae-bg);
+}
+@media (max-width: 800px) {
+  .ae-action-error {
+    inset-block: calc(.75rem + env(safe-area-inset-top, 0px)) auto;
+  }
+}
