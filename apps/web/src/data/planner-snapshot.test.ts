@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createHopResolver, createIndexedHopResolver } from "../engine/planner-hops.ts";
-import { decodeSnapshot, snapshotInfo } from "./planner-snapshot.ts";
+import { decodeSnapshot, parseSnapshot, snapshotInfo } from "./planner-snapshot.ts";
 
 const data: Parameters<typeof decodeSnapshot>[0] = {
   version: 1,
@@ -50,4 +50,19 @@ test("indexed hops preserve opposite directions, parallel services and change pe
     const path = ["w", "l", "w", "x"];
     assert.deepEqual(indexed.resolve(path, penalty), reference.resolve(path, penalty));
   }
+});
+
+
+test("reject malformed snapshot references before coercion to Uint32Array", () => {
+  const encode = (input: unknown) => new TextEncoder().encode(JSON.stringify(input)).buffer;
+  assert.equal(parseSnapshot(encode(data)).nodes.length, 3);
+  const cityIdRedirects = { old: "w" };
+  assert.deepEqual(parseSnapshot(encode({ ...data, cityIdRedirects })).cityIdRedirects, cityIdRedirects);
+  for (const patch of [
+    { edges: [-1, 0, 10, 0, 0, 0] },
+    { edges: [0, 3, 10, 0, 0, 0] },
+    { edges: [0, 1, 1.5, 0, 0, 0] },
+    { nodes: [data.nodes[0], data.nodes[0]] },
+    { countries: [] }, { meta: null }
+  ]) assert.throws(() => parseSnapshot(encode({ ...data, ...patch })));
 });

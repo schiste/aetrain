@@ -24,3 +24,7 @@ export function cityInterest([, links, count, themes, strongest, close]: Evidenc
     total: coverage + choice + variety + landmark + proximity
   };
 }
+
+export function isEvidence(value: unknown): value is Evidence {
+  return Array.isArray(value) && value.length === 6 && value.every(Number.isFinite);
+}
