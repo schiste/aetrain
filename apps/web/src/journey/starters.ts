@@ -1,7 +1,7 @@
 import type { PlannerCity } from "../types/planner-dataset.ts";
 
 // Resolve once for the current dataset so the examples never depend on fixed city IDs.
-const cache = new WeakMap<PlannerCity[], { cities: PlannerCity[]; pairs: PlannerCity[][] }>();
+const cache = new WeakMap<PlannerCity[], { cities: PlannerCity[]; pairs: [PlannerCity, PlannerCity][] }>();
 
 export function journeyStarters(cities: PlannerCity[]) {
   const cached = cache.get(cities);
@@ -18,7 +18,7 @@ export function journeyStarters(cities: PlannerCity[]) {
     cities: names.flatMap(lookup).slice(0, 5),
     pairs: [["London", "Paris"], ["Paris", "Lyon"], ["Amsterdam", "Berlin"]]
       .map(pair => pair.flatMap(lookup))
-      .filter(pair => pair.length === 2)
+      .filter((pair): pair is [PlannerCity, PlannerCity] => pair.length === 2)
   };
   cache.set(cities, result);
   return result;

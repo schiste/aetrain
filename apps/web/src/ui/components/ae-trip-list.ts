@@ -206,16 +206,16 @@ defineComponent("ae-trip-list", (host) => {
             </button>`)}
         </div>
         ${examples.length ? html`<h3>Try a route</h3>` : null}
-        ${examples.map(pair => html`
+        ${examples.map(([from, to]) => html`
           <button type="button" class="example-route"
-            aria-label=${"Plan " + pair[0]!.name + " to " + pair[1]!.name}
+            aria-label=${"Plan " + from.name + " to " + to.name}
             onclick=${async () => {
-              if (await ctx.store.startTrip(pair.map(c => c.id))) {
+              if (await ctx.store.startTrip([from.id, to.id])) {
                 sheetState.set("peek");
                 requestAnimationFrame(() => ctx.fitTrip?.());
               }
             }}>
-            ${pair[0]!.name}<i aria-hidden="true"></i>${pair[1]!.name}
+            ${from.name}<i aria-hidden="true"></i>${to.name}
           </button>`)}
       </div></div>`;
     }

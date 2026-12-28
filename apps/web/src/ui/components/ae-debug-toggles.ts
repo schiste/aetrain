@@ -7,6 +7,7 @@
 //     console level to the diagnostics store) without forcing a reload
 
 import { createDiagnostics } from "../../app-shell/diagnostics.ts";
+import type { PlannerEngineKind } from "../../types/planner-engine.ts";
 import type { DiagnosticsLevel } from "../../types/diagnostics.ts";
 import { currentDebugMode } from "../runtime/debug-mode.ts";
 import { defineComponent } from "../runtime/component.ts";
@@ -23,7 +24,7 @@ const DIAG_LEVELS: readonly DiagnosticsLevel[] = ["debug", "info", "warn", "erro
 
 const hudActive = signal<boolean>(initialHudState());
 const diagLevel = signal<DiagnosticsLevel>(initialDiagLevel());
-const engineKind = signal<string>(readEngineHint());
+const engineKind = signal(readEngineHint());
 
 let hudUnmount: (() => void) | null = null;
 
@@ -176,10 +177,14 @@ function initialDiagLevel(): DiagnosticsLevel {
   return "info";
 }
 
-function readEngineHint(): string {
+function isEngineKind(value: unknown): value is PlannerEngineKind {
+  return value === "wasm" || value === "js-fallback";
+}
+
+function readEngineHint(): PlannerEngineKind | "…" {
   try {
     const stored = globalThis.localStorage?.getItem(ENGINE_KIND_STORAGE_HINT);
-    if (stored) {
+    if (isEngineKind(stored)) {
       return stored;
     }
   } catch {
@@ -188,7 +193,7 @@ function readEngineHint(): string {
   return detectEngineKindFromDiagnostics() ?? "…";
 }
 
-function detectEngineKindFromDiagnostics(): string | null {
+function detectEngineKindFromDiagnostics(): PlannerEngineKind | null {
   const store = globalThis.__AETRAIN_DIAGNOSTICS__;
   if (!store) {
     return null;
@@ -202,7 +207,7 @@ function detectEngineKindFromDiagnostics(): string | null {
       continue;
     }
     const kind = event.data?.["engine_kind"];
-    if (typeof kind === "string") {
+    if (isEngineKind(kind)) {
       return kind;
     }
   }

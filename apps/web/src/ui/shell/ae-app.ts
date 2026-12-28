@@ -9,6 +9,7 @@
 // hydrated before the planner store emits its first change so the trip
 // snapshot survives reloads.
 
+import { required } from "../../lib/required.ts";
 import { loadAtlas, loadBorders, loadPreviewTracks } from "../../config/map.ts";
 import { productionData, europePreview } from "../../config/env.ts";
 import { createDiagnostics, summarizeError } from "../../app-shell/diagnostics.ts";
@@ -477,7 +478,7 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
     };
 
     setAppContext(context);
-    const filtersButton = host.querySelector<HTMLButtonElement>("#citycount")!;
+    const filtersButton = required(host.querySelector<HTMLButtonElement>("#citycount"), "city count button");
     filtersButton.onclick = () => {
       context.search.setOpen(false);
       endSearchSession();
@@ -488,7 +489,7 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
       filters.querySelector("summary")?.focus({ preventScroll: true });
       filters.scrollIntoView({ block: "nearest" });
     };
-    const fitButton = host.querySelector<HTMLButtonElement>("#fit-view")!;
+    const fitButton = required(host.querySelector<HTMLButtonElement>("#fit-view"), "fit view button");
     const syncFitButton = () => {
       const label = plannerStore.getState().trip.length > 1 ? "Fit trip on map" : "Show European rail network";
       if (fitButton.title === label) return;
@@ -557,8 +558,8 @@ async function boot(host: HTMLElement): Promise<ShellResources | null> {
     // tiles for the visible area (+ margin) and the trip stream in by distance
     // from the view center, at a LOD matched to the zoom, and are merged into
     // the map in place. Fast pans cancel stale fetches and an LRU caps memory.
-    const stopStations = snapshotInfo.has(dataset.cities)
-      ? streamSnapshotStations(mapSurface, dataset.cities, dataset.meta!.dataset_version)
+    const stopStations = dataset.meta && snapshotInfo.has(dataset.cities)
+      ? streamSnapshotStations(mapSurface, dataset.cities, dataset.meta.dataset_version)
       : undefined;
     const stopGeometryRefetch = startGeometryStreaming({
       planner,

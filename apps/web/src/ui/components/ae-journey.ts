@@ -1,3 +1,4 @@
+import { required } from "../../lib/required.ts";
 import { defineComponent } from "../runtime/component.ts";
 import { tryUseAppContext } from "../runtime/context.ts";
 import { effect } from "../runtime/signal.ts";
@@ -16,15 +17,15 @@ defineComponent("ae-journey", (host) => {
     const city = ctx.graph.cityMap[state.trip.at(-1) ?? ""];
     tools.hidden = !city;
     if (!city) return;
-    const toggle = tools.querySelector("button")!;
+    const toggle = required(tools.querySelector("button"), "travel time toggle");
     const label = "Travel time from " + city.name;
-    const caption = toggle.querySelector("span")!;
+    const caption = required(toggle.querySelector("span"), "travel time caption");
     if (caption.textContent !== label) {
       caption.textContent = label;
       toggle.title = "Show estimated travel times from " + city.name + " on the map";
     }
     toggle.setAttribute("aria-pressed", String(state.showTravelTimes !== false));
-    const select = tools.querySelector("select")!;
+    const select = required(tools.querySelector("select"), "travel time filter");
     const { legMin, legMax, legDynMax } = state;
     const key = [legMin, legMax, legDynMax].join(":");
     if (select.dataset.range === key) return;
@@ -39,14 +40,16 @@ defineComponent("ae-journey", (host) => {
   });
   let dispose: (() => void) | undefined;
   let launch: ((cityId?: string, tool?: "Trains" | "Places") => Promise<void>) | undefined;
-  const onPlaces = (event: Event) => void launch?.((event as CustomEvent<string>).detail);
+  const onPlaces = (event: Event) => {
+    if (event instanceof CustomEvent && typeof event.detail === "string") void launch?.(event.detail);
+  };
   host.addEventListener("show-places", onPlaces);
   return {
     render() {
       const ctx = tryUseAppContext();
       if (!ctx) return html``;
       launch = async (cityId, tool) => {
-        const dialog = host.querySelector("dialog")!;
+        const dialog = required(host.querySelector("dialog"), "journey dialog");
         dialog.showModal();
         try {
           const { mount } = await import("../../journey/panel.ts");
@@ -85,9 +88,11 @@ defineComponent("ae-journey", (host) => {
           </button>
           <select aria-label="Maximum travel time from current stop" title="Filter destinations by travel time"
             onchange=${(event: Event) => {
-              const value = (event.target as HTMLSelectElement).value;
+              if (!(event.currentTarget instanceof HTMLSelectElement)) return;
+              const value = event.currentTarget.value;
               if (value === "custom") return;
-              ctx.store.setLegRange({ min: 0, max: value === "all" ? ctx.store.getState().legDynMax : Number(value) });
+              const max = value === "all" ? ctx.store.getState().legDynMax : Number(value);
+              if (Number.isFinite(max) && max > 0) ctx.store.setLegRange({ min: 0, max });
             }}></select>
         </div></div>
         <button hidden class="jr-direct" onclick=${() => ctx.store.setDirectTimes()}>
