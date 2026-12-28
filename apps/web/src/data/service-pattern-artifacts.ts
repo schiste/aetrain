@@ -151,13 +151,11 @@ export async function fetchServicePatternArtifact(
               totalCount
             });
           });
+          await emitChain;
         }
         return payload;
       })
     );
-    if (onChunk) {
-      await emitChain;
-    }
 
     return {
       services: combineChunkedServicePatternArtifact(

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 import {
   adaptRuntimePlaces,
+  fetchRuntimePlaceArtifact,
   type RawRuntimePlace,
   type RawRuntimePlaceRole
 } from "./runtime-place-artifacts.ts";
@@ -82,4 +83,18 @@ test("adaptRuntimePlaces preserves a present city link", () => {
   assert.equal(place.linkedCityId, "city-troyes-fr");
   assert.equal(place.linkedCityIndex, 42);
   assert.equal(place.population, 61_652);
+});
+
+test("a failed place callback rejects even if another download stalls", { timeout: 2000 }, async () => {
+  const error = new Error("apply failed");
+  const chunks = [{ file: "early" }, { file: "stalled" }];
+  const work = fetchRuntimePlaceArtifact({
+    basePaths: ["/data/"],
+    fetchOptionalJsonWithFallback: async () => ({ basePath: "/data/", json: { chunks } }),
+    fetchJsonFromBasePath: async (_, name) => name === "early" ? [] : new Promise<never>(() => { /* intentionally stalled */ })
+  }, {
+    manifestFile: "manifest.json",
+    onChunk: async () => { throw error; }
+  });
+  await assert.rejects(work, error);
 });

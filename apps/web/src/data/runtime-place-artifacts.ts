@@ -189,13 +189,11 @@ export async function fetchRuntimePlaceArtifact(
             totalCount
           });
         });
+        await emitChain;
       }
       return places;
     })
   );
-  if (onChunk) {
-    await emitChain;
-  }
 
   for (const places of chunkPlaces) {
     allPlaces.push(...places);

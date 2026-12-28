@@ -177,14 +177,11 @@ export async function fetchEdgeGeometryArtifact(
               totalCount
             });
           });
+          await emitChain;
         }
         return payload;
       })
     );
-    if (onChunk) {
-      // Drain any straggling emit so all chunks are applied before we return.
-      await emitChain;
-    }
     return {
       geometries: combineChunkedEdgeGeometryArtifact(
         { ...manifest, chunks: visible },
