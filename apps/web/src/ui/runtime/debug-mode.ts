@@ -29,7 +29,7 @@ export function parseDebugMode(search: string): DebugModeFlags {
 }
 
 export function currentDebugMode(): DebugModeFlags {
-  return parseDebugMode(globalThis.location?.search ?? "");
+  return parseDebugMode(typeof location === "undefined" ? "" : location.search);
 }
 
 export function isDebugControlsVisible(): boolean {

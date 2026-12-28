@@ -207,7 +207,6 @@ function normalizeNodes(value: unknown): Node[] {
     return out;
   }
   if (
-    value &&
     typeof (value as Iterable<unknown>)[Symbol.iterator] === "function" &&
     typeof value !== "string"
   ) {

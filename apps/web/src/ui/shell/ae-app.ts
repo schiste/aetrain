@@ -806,7 +806,7 @@ function labelThreshold(zoom: number): LabelThresholdValue {
 }
 
 async function copyText(text: string): Promise<void> {
-  if (navigator.clipboard?.writeText) {
+  if (typeof navigator.clipboard !== "undefined" && typeof navigator.clipboard.writeText === "function") {
     await navigator.clipboard.writeText(text);
     return;
   }

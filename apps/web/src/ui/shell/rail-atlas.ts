@@ -50,6 +50,8 @@ export function railAtlas(host: HTMLElement, map: CanvasMapSurface) {
   const details = new Map<string, Promise<string>>();
   const controller = new AbortController();
   const { signal } = controller;
+  // Refresh after every await, including JSON decoding and detail requests.
+  const stopped = () => signal.aborted;
   const stations = createSignal<(MappedStation & { key: string })[] | null>(null);
   let loading = false;
   let selected: MappedStation | undefined;
@@ -58,7 +60,7 @@ export function railAtlas(host: HTMLElement, map: CanvasMapSurface) {
     loading = true;
     void fetch(root + "stations.json", { signal })
       .then(async (response) => {
-        if (!response.ok || signal.aborted) return;
+        if (!response.ok || stopped()) return;
         const data = atlasStations(await response.json());
         const names = Object.entries(data).flatMap(([code, rows]) => {
           const country = code === "FR-COR" ? "Corsica" : countryLabel(code);
@@ -70,7 +72,7 @@ export function railAtlas(host: HTMLElement, map: CanvasMapSurface) {
             key: normalizeForCoverage(name)
           }));
         });
-        if (!signal.aborted) {
+        if (!stopped()) {
           stations.set(names);
           lastKey = "";
           void update();
@@ -119,7 +121,7 @@ export function railAtlas(host: HTMLElement, map: CanvasMapSurface) {
     )
       .flat()
       .filter(visible);
-    if (signal.aborted || id !== generation) return;
+    if (stopped() || id !== generation) return;
     const detailed = zoom >= 8 && tiles.length <= 16;
     const markers =
       zoom >= 9
@@ -135,7 +137,7 @@ export function railAtlas(host: HTMLElement, map: CanvasMapSurface) {
         detailed ? load(details, tile[4], (response) => response.text()).catch(() => tile[5]) : tile[5]
       )
     );
-    if (signal.aborted || id !== generation) return;
+    if (stopped() || id !== generation) return;
     while (details.size > 24) {
       const oldest = details.keys().next();
       if (oldest.done) break;
