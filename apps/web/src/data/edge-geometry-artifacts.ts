@@ -142,7 +142,7 @@ export async function fetchEdgeGeometryArtifact(
   const manifestResult = await fetchOptionalJsonWithFallback(EDGE_GEOMETRY_MANIFEST_FILE);
   if (manifestResult?.json) {
     const manifest = manifestResult.json;
-    const allChunks = Array.isArray(manifest.chunks) ? manifest.chunks : [];
+    const allChunks = manifest.chunks;
     const visible = selectVisibleChunks(allChunks, viewport, seenChunkFiles);
     diagnostics?.info("loading chunked edge geometry artifact", {
       base_path: manifestResult.basePath,
@@ -209,11 +209,7 @@ export function combineChunkedEdgeGeometryArtifact(
   chunkPayloads: readonly unknown[],
   options: { skipTotalCheck?: boolean } = {}
 ): RawEdgeGeometries {
-  if (!manifest || typeof manifest !== "object") {
-    throw new Error("Edge geometry manifest must be an object");
-  }
-
-  const chunks = Array.isArray(manifest.chunks) ? manifest.chunks : [];
+  const chunks = manifest.chunks;
   if (chunks.length !== chunkPayloads.length) {
     throw new Error("Edge geometry chunk payload count does not match manifest");
   }

@@ -26,10 +26,14 @@ function inRange(value: unknown, min: number, max: number): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= min && value <= max;
 }
 
+function isSnapshotObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 // Validate before native typed arrays can coerce invalid or negative indexes.
 function assertSnapshot(value: unknown): asserts value is Snapshot {
-  if (!value || typeof value !== "object") throw new Error("Missing planner snapshot");
-  const { version, meta, cityIdRedirects, countries, classes, nodes, edges } = value as Partial<Snapshot>;
+  if (!isSnapshotObject(value)) throw new Error("Missing planner snapshot");
+  const { version, meta, cityIdRedirects, countries, classes, nodes, edges } = value;
   if (version !== 1 || !strings(countries) || !strings(classes) ||
       !Array.isArray(nodes) || !nodes.length || !Array.isArray(edges) || !edges.length || edges.length % 6) {
     throw new Error("Invalid planner snapshot");

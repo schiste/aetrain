@@ -52,6 +52,13 @@ export interface TileManifest {
   total_geometry_count?: number;
 }
 
+function isChunkLod(value: unknown): value is TileChunkLod {
+  return typeof value === "object" && value !== null &&
+    "file" in value && typeof value.file === "string" && value.file.length > 0 &&
+    "level" in value && Number.isSafeInteger(value.level) &&
+    "bytes" in value && typeof value.bytes === "number" && Number.isSafeInteger(value.bytes) && value.bytes >= 0;
+}
+
 /** True for a manifest that carries spatial tiles with LODs (version >= 2). */
 export function isTileManifest(manifest: unknown): manifest is TileManifest {
   if (!manifest || typeof manifest !== "object") {
@@ -71,8 +78,7 @@ export function isTileManifest(manifest: unknown): manifest is TileManifest {
     if (!c?.bbox || typeof c.file !== "string" || !c.file || !Array.isArray(c.lods) || !c.lods.length) return false;
     const { west, south, east, north } = c.bbox;
     return [west, south, east, north].every(Number.isFinite) && west <= east && south <= north &&
-      c.lods.every(lod => lod && typeof lod.file === "string" && lod.file.length > 0 &&
-        Number.isSafeInteger(lod.level) && Number.isSafeInteger(lod.bytes) && lod.bytes >= 0);
+      c.lods.every(isChunkLod);
   });
 }
 

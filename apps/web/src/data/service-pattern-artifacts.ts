@@ -110,7 +110,7 @@ export async function fetchServicePatternArtifact(
   const manifestResult = await fetchOptionalJsonWithFallback(SERVICE_PATTERN_MANIFEST_FILE);
   if (manifestResult?.json) {
     const manifest = manifestResult.json;
-    const allChunks = Array.isArray(manifest.chunks) ? manifest.chunks : [];
+    const allChunks = manifest.chunks;
     const pending = selectPendingServiceChunks(allChunks, seenChunkFiles);
     diagnostics?.info("loading chunked service pattern artifact", {
       base_path: manifestResult.basePath,
@@ -183,11 +183,7 @@ export function combineChunkedServicePatternArtifact(
   chunkPayloads: readonly unknown[],
   options: { skipTotalCheck?: boolean } = {}
 ): RawServicePatternArtifact {
-  if (!manifest || typeof manifest !== "object") {
-    throw new Error("Service pattern manifest must be an object");
-  }
-
-  const chunks = Array.isArray(manifest.chunks) ? manifest.chunks : [];
+  const chunks = manifest.chunks;
   if (chunks.length !== chunkPayloads.length) {
     throw new Error("Service pattern chunk payload count does not match manifest");
   }
