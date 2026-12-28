@@ -1,7 +1,8 @@
+import { required } from "../lib/required.ts";
 import { productionData } from "../config/env.ts";
 import {
   createDiagnostics,
-  ingestRelayedEvent,
+  relayDiagnostic,
   summarizeError
 } from "../app-shell/diagnostics.ts";
 import { snapshotBytes, snapshotInfo } from "../data/planner-snapshot.ts";
@@ -9,7 +10,6 @@ import { makeRouteKey, parseRouteKey } from "../data/route-keys.ts";
 import { edgeChanges } from "./planner-hops.ts";
 import { createPlannerModel, createSearchIndex, searchCities } from "./planner-core.ts";
 import { createRequestDispatcher } from "./request-dispatcher.ts";
-import type { DiagnosticsEvent } from "../types/diagnostics.ts";
 import type {
   PlannerArtifacts,
   PlannerCity,
@@ -32,27 +32,8 @@ import {
 const diagnostics = createDiagnostics("web/engine/planner-client");
 const WORKER_DIAG_SCOPE_PREFIX = "worker:planner";
 
-/**
- * Recognize the worker-diagnostics envelope and forward it into the
- * main-thread store. Returns true if the message was a diagnostics relay
- * (caller should bail before running protocol handling), false otherwise.
- *
- * Defined as a free function so it can be attached to both the prewarmed
- * worker (events flowing during INITIALIZE wait) and the post-attach
- * handler — without this, the prewarm-window wasm prewarm metric would
- * be lost.
- */
 function tryIngestWorkerDiagnostic(message: unknown): boolean {
-  if (!message || typeof message !== "object") {
-    return false;
-  }
-  const envelope = message as { __aetrain_diag?: DiagnosticsEvent };
-  const event = envelope.__aetrain_diag;
-  if (!event) {
-    return false;
-  }
-  ingestRelayedEvent(event, WORKER_DIAG_SCOPE_PREFIX);
-  return true;
+  return relayDiagnostic(message, WORKER_DIAG_SCOPE_PREFIX);
 }
 
 interface PendingRequest {
@@ -155,11 +136,11 @@ export function prewarmPlannerClient(): PrewarmedPlannerClient {
         return attachPlannerClient(worker, cities, routeData, plannerArtifacts);
       }
       let edges: PlannerEdge[] | undefined;
-      const buildEdges = () => plannerArtifacts.routePairs!.map(pair => ({
+      const buildEdges = () => required(plannerArtifacts.routePairs, "route pairs").map(pair => ({
         from: pair.from,
         to: pair.to,
-        fromIndex: indexes.get(pair.from)!,
-        toIndex: indexes.get(pair.to)!,
+        fromIndex: required(indexes.get(pair.from), "origin index"),
+        toIndex: required(indexes.get(pair.to), "destination index"),
         key: makeRouteKey(pair.from, pair.to),
         minutes: pair.minutes,
         changes: typeof pair.changes === "number" ? edgeChanges(pair.changes) : undefined,
@@ -181,7 +162,7 @@ export function prewarmPlannerClient(): PrewarmedPlannerClient {
           minutes = new Map();
           const rows = snapshot.edges;
           for (let i = 0; i < rows.length; i += 6) {
-            minutes.set(rows[i]! * cities.length + rows[i + 1]!, rows[i + 2]!);
+            minutes.set(required(rows[i], "route column") * cities.length + required(rows[i + 1], "route column"), required(rows[i + 2], "route column"));
           }
         }
         const duration = minutes.get(fromIndex * cities.length + toIndex);
@@ -383,7 +364,7 @@ async function attachPlannerClient(
     }, snapshot ? [snapshot] : []
   );
   const metadata = "reusePairs" in result
-    ? Object.assign(prepared!, { engineKind: result.engineKind, invalidRouteKeys: result.invalidRouteKeys })
+    ? Object.assign(required(prepared, "prepared worker metadata"), { engineKind: result.engineKind, invalidRouteKeys: result.invalidRouteKeys })
     : result;
   diagnostics.info("planner worker initialized", {
     city_count: metadata?.cities?.length || cities.length,

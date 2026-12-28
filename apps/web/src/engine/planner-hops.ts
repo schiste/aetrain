@@ -1,3 +1,4 @@
+import { required } from "../lib/required.ts";
 // Shared by both planner engines: turns a routed path into per-edge `hops`
 // carrying the itinerary attributes known at boot (changes, class, night,
 // direct). Kept engine-agnostic so the JS fallback and the wasm adapter
@@ -75,14 +76,16 @@ export function createIndexedHopResolver(
   const { rows, pairAt } = indexed;
   const byCity: number[][] = Array.from({ length: ids.size }, () => []);
   for (let i = 0; i < rows.length; i += 4) {
-    byCity[rows[i]!]!.push(i);
-    byCity[rows[i + 1]!]!.push(i);
+    const from = rows[i], to = rows[i + 1];
+    if (from === undefined || to === undefined) throw new Error("Missing indexed route endpoints");
+    required(byCity[from], "indexed origin").push(i);
+    required(byCity[to], "indexed destination").push(i);
   }
   return resolver((from, to) => {
     const a = ids.get(from), b = ids.get(to);
     if (a === undefined || b === undefined || a === b) return [];
     const matches: PlannerHopEdge[] = [];
-    for (const i of byCity[a]!) {
+    for (const i of required(byCity[a], "indexed city")) {
       if (rows[i] === b || rows[i + 1] === b) matches.push(pairAt(i / 4));
     }
     return matches;

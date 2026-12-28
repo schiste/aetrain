@@ -359,3 +359,22 @@ function trimEvents(store: DiagnosticsStore): void {
     store.events.shift();
   }
 }
+
+
+/** Handle only diagnostic envelopes on channels shared with worker replies. */
+export function relayDiagnostic(message: unknown, scope: string): boolean {
+  if (!message || typeof message !== "object" || !("__aetrain_diag" in message)) return false;
+  const event = message.__aetrain_diag;
+  if (!isDiagnosticEvent(event)) throw new Error("Invalid worker diagnostic");
+  ingestRelayedEvent(event, scope);
+  return true;
+}
+
+function isDiagnosticEvent(value: unknown): value is DiagnosticsEvent {
+  if (!value || typeof value !== "object") return false;
+  const event = value as Partial<DiagnosticsEvent>;
+  return Number.isInteger(event.index) && typeof event.iso === "string" && Number.isFinite(event.elapsedMs) &&
+    typeof event.scope === "string" && typeof event.message === "string" &&
+    event.level !== undefined && KNOWN_LEVELS.includes(event.level) &&
+    (event.data === undefined || (event.data !== null && typeof event.data === "object" && !Array.isArray(event.data)));
+}

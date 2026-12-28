@@ -1,12 +1,11 @@
 import { productionData, dataBaseUrl } from "../config/env.ts";
-import { decodeSnapshot, snapshotBytes } from "./planner-snapshot.ts";
+import { parseSnapshot, decodeSnapshot, snapshotBytes } from "./planner-snapshot.ts";
 import { regionalTiles } from "./regional.ts";
 import {
   createDiagnostics,
-  ingestRelayedEvent,
+  relayDiagnostic,
   summarizeError
 } from "../app-shell/diagnostics.ts";
-import type { DiagnosticsEvent } from "../types/diagnostics.ts";
 import type { PlannerDataset } from "../types/planner-dataset.ts";
 import {
   assertEdgeGeometryManifest,
@@ -89,23 +88,8 @@ async function getBasePaths(): Promise<string[]> {
 const diagnostics = createDiagnostics("web/data/runtime");
 const WORKER_DIAG_SCOPE_PREFIX = "worker:runtime-data";
 
-/**
- * Intercept the worker's diagnostic relay envelopes and forward them
- * into the main-thread store. Returns true when the message was a relay
- * (caller should bail), false otherwise. Matches the pattern used in
- * planner-client.ts.
- */
 function tryIngestWorkerDiagnostic(message: unknown): boolean {
-  if (!message || typeof message !== "object") {
-    return false;
-  }
-  const envelope = message as { __aetrain_diag?: DiagnosticsEvent };
-  const event = envelope.__aetrain_diag;
-  if (!event) {
-    return false;
-  }
-  ingestRelayedEvent(event, WORKER_DIAG_SCOPE_PREFIX);
-  return true;
+  return relayDiagnostic(message, WORKER_DIAG_SCOPE_PREFIX);
 }
 
 interface FetchAssetError extends Error {
@@ -155,7 +139,7 @@ export async function loadPlannerDataset(): Promise<PlannerDataset> {
             return response.arrayBuffer();
           })
         ]);
-        const data = JSON.parse(new TextDecoder().decode(bytes));
+        const data = parseSnapshot(bytes);
         if (data.meta.dataset_version === location.datasetVersion) {
           const dataset = decodeSnapshot(data);
           snapshotBytes.set(dataset.cities, bytes);
@@ -348,7 +332,7 @@ async function loadProductionDataSourceFromWorker(): Promise<PlannerDataset> {
         // Diagnostics envelopes share the message channel; the sibling
         // relay listener handles them. Bail before treating one as a
         // protocol response.
-        if ((message as unknown as { __aetrain_diag?: unknown }).__aetrain_diag) {
+        if ("__aetrain_diag" in message) {
           return;
         }
         if (message.requestId !== requestId) {
@@ -421,7 +405,7 @@ async function loadRuntimePlacesFromWorker(
 
       worker.addEventListener("message", async (event: MessageEvent<WorkerLoadPlacesResponse>) => {
         const message: WorkerLoadPlacesResponse = event.data || {};
-        if ((message as unknown as { __aetrain_diag?: unknown }).__aetrain_diag) {
+        if ("__aetrain_diag" in message) {
           return;
         }
         if (message.requestId !== requestId) {

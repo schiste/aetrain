@@ -233,3 +233,9 @@ test("diagnostics preserve thrown errors and never stringify cyclic inputs as a 
     consoleSpy.restore();
   }
 });
+
+test("only well-formed relay envelopes reach application diagnostics", async () => {
+  const { relayDiagnostic } = await import("./diagnostics.ts");
+  assert.equal(relayDiagnostic({ requestId: "test" }, "worker"), false);
+  assert.throws(() => relayDiagnostic({ __aetrain_diag: { level: "bad" } }, "worker"), /Invalid worker diagnostic/);
+});
