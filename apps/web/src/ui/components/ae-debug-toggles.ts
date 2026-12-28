@@ -70,7 +70,7 @@ const engineHintInterval = !currentDebugMode().controls ? 0 : globalThis.setInte
   if (detected && detected !== engineKind()) {
     engineKind.set(detected);
     try {
-      globalThis.localStorage?.setItem(ENGINE_KIND_STORAGE_HINT, detected);
+      globalThis.localStorage.setItem(ENGINE_KIND_STORAGE_HINT, detected);
     } catch {
       // ignore — storage may be disabled
     }
@@ -88,7 +88,7 @@ defineComponent("ae-debug-toggles", () => ({
       const next = !hud;
       hudActive.set(next);
       try {
-        globalThis.localStorage?.setItem(PERF_HUD_STORAGE_KEY, next ? "1" : "0");
+        globalThis.localStorage.setItem(PERF_HUD_STORAGE_KEY, next ? "1" : "0");
       } catch {
         // ignore — storage may be disabled
       }
@@ -100,7 +100,7 @@ defineComponent("ae-debug-toggles", () => ({
       const next = DIAG_LEVELS[(index + 1) % DIAG_LEVELS.length] ?? "info";
       diagLevel.set(next);
       try {
-        globalThis.localStorage?.setItem(DIAG_LEVEL_STORAGE_KEY, next);
+        globalThis.localStorage.setItem(DIAG_LEVEL_STORAGE_KEY, next);
       } catch {
         // ignore
       }
@@ -163,7 +163,7 @@ function initialHudState(): boolean {
     return false;
   }
   try {
-    return globalThis.localStorage?.getItem(PERF_HUD_STORAGE_KEY) === "1";
+    return globalThis.localStorage.getItem(PERF_HUD_STORAGE_KEY) === "1";
   } catch {
     return false;
   }
@@ -183,7 +183,7 @@ function isEngineKind(value: unknown): value is PlannerEngineKind {
 
 function readEngineHint(): PlannerEngineKind | "…" {
   try {
-    const stored = globalThis.localStorage?.getItem(ENGINE_KIND_STORAGE_HINT);
+    const stored = globalThis.localStorage.getItem(ENGINE_KIND_STORAGE_HINT);
     if (isEngineKind(stored)) {
       return stored;
     }

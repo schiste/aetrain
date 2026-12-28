@@ -53,7 +53,7 @@ defineComponent("ae-journey", (host) => {
         dialog.showModal();
         try {
           const { mount } = await import("../../journey/panel.ts");
-          if (dialog.open && ctx)
+          if (dialog.open)
             dispose = mount(
               dialog,
               ctx,

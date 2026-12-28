@@ -323,7 +323,7 @@ defineComponent("ae-search", (host) => {
       const trackCountry = ctx.showInfrastructure && country &&
         (ctx.hasInfrastructure?.(country) ?? ["Albania", "Belarus", "Russia"].includes(country)) &&
         !state.searchResults.some(city => normalizeForCoverage(city.name) === normalizeForCoverage(query) ||
-          (ctx.hasInfrastructure && city.country === country && explanation?.kind === "partial-country"))
+          (ctx.hasInfrastructure && city.country === country && explanation.kind === "partial-country"))
         ? country : null;
       const matches = !explanation || trackCountry ? [] : state.searchResults;
       visibleMatches = matches;

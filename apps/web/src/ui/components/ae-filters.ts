@@ -352,7 +352,7 @@ defineComponent("ae-filters", (host) => {
       s.dualFillEl.style.left = `${left}%`;
       s.dualFillEl.style.width = `${Math.max(0, right - left)}%`;
 
-      s.legFromEl.textContent = lastStop ?? "—";
+      s.legFromEl.textContent = lastStop;
       s.legFilterEl.style.display = showLegFilter ? "block" : "none";
 
       s.legInfoEl.textContent =
