@@ -20,7 +20,8 @@
     "gen:attribution": "node scripts/gen-attribution.mjs",
     "check:dead": "knip --include files,exports,types,dependencies,devDependencies,unlisted,unresolved",
     "check:assets": "node scripts/check-reachability.mjs",
-    "check:size": "size-limit"
+    "check:size": "size-limit",
+    "check:layers": "depcruise src --config .dependency-cruiser.cjs --output-type err"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
@@ -29,6 +30,7 @@
     "@playwright/test": "^1.65.2",
     "@size-limit/file": "^14.3.0",
     "@types/node": "^25.6.2",
+    "dependency-cruiser": "18.9.1",
     "eslint": "^10.16.0",
     "fast-check": "^4.11.0",
     "globals": "^17.15.0",
