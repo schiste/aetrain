@@ -1,6 +1,7 @@
 import { createDiagnostics } from "../app-shell/diagnostics.ts";
 import { resolveCityIdRedirect } from "../data/city-id-redirects.ts";
 import type { PlannerCity } from "../types/planner-dataset.ts";
+import { MAX_DAYS_IN_CITY } from "./planner-limits.ts";
 import type { PlannerStore, PlannerStoreSnapshot } from "./planner-store.ts";
 
 // URL hash versions:
@@ -11,8 +12,6 @@ import type { PlannerStore, PlannerStoreSnapshot } from "./planner-store.ts";
 //                                 to ids on read (resolvePlannerUrlTrip).
 const URL_STATE_VERSION = "v2";
 const LEGACY_URL_STATE_VERSION = "v1";
-/** Upper bound for a per-city "days in city" value (0 = unset). */
-export const MAX_DAYS_IN_CITY = 365;
 const STORE_COMMIT_DELAY_MS = 50;
 const VIEW_COMMIT_DELAY_MS = 180;
 const diagnostics = createDiagnostics("web/state/planner-url-state");

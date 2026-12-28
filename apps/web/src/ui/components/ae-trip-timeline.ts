@@ -8,7 +8,7 @@ import { defineComponent } from "../runtime/component.ts";
 import { html } from "../runtime/html.ts";
 import { tryUseAppContext } from "../runtime/context.ts";
 import { formatMinutes } from "../runtime/format.ts";
-import { MAX_DAYS_IN_CITY } from "../../state/planner-url-state.ts";
+import { MAX_DAYS_IN_CITY } from "../../state/planner-limits.ts";
 import { summarizeTimeline } from "../../data/itinerary.ts";
 
 defineComponent("ae-trip-timeline", (host) => {

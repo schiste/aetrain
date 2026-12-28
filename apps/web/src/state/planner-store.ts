@@ -1,6 +1,6 @@
 import { createDiagnostics } from "../app-shell/diagnostics.ts";
 import type { PlannerCity } from "../types/planner-dataset.ts";
-import { MAX_DAYS_IN_CITY } from "./planner-url-state.ts";
+import { MAX_DAYS_IN_CITY } from "./planner-limits.ts";
 import type {
   PlannerEngine,
   PlannerReachableDistances,
