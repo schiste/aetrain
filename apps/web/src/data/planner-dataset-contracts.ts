@@ -523,9 +523,10 @@ export function assertRuntimeStationArtifact(
   }
 }
 
-function assertRuntimeEdgeGeometries(
+export function assertRuntimeEdgeGeometries(
   rawEdgeGeometries: unknown,
-  context: string
+  context: string,
+  allowEmpty = false
 ): asserts rawEdgeGeometries is RawEdgeGeometries {
   assertRecord(rawEdgeGeometries, context);
   if (!Array.isArray(rawEdgeGeometries.geometries)) {
@@ -539,6 +540,8 @@ function assertRuntimeEdgeGeometries(
     assertString(geometry.from_city_id, `${geometryContext}.from_city_id`);
     assertString(geometry.to_city_id, `${geometryContext}.to_city_id`);
     assertString(geometry.source, `${geometryContext}.source`);
+    // A legacy tile can carry an empty placeholder before geometry arrives.
+    if (allowEmpty && Array.isArray(geometry.points) && geometry.points.length === 0) continue;
     assertPolylinePoints(geometry.points, `${geometryContext}.points`);
   }
 }

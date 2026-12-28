@@ -245,3 +245,11 @@ test("overview loads only pinned journey tiles and resumes viewport detail on zo
   assert.deepEqual([...trip.wanted], [GRID[0]!.file]);
   assert.equal(planTileLoads({ ...view, pinnedOnly: false, zoom: 8 }).wanted.size, 4);
 });
+
+test("reject malformed delta pairs and untyped legacy coordinates", () => {
+  const tile = { version: 2, cities: ["a"], sources: ["s"] };
+  for (const row of [[0, 0, 0, 1, 1, 2], [0, 0, 0, "1", 1], [0, 0, 0, 1, 1, 2, null]]) {
+    assert.throws(() => decodeTilePayload({ ...tile, geometries: [row] }), /coordinate/);
+  }
+  assert.throws(() => decodeTilePayload([{ from_city_id: "a", to_city_id: "b", source: "s", points: [{}, {}] }]));
+});

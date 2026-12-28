@@ -175,7 +175,8 @@ export function createGeometryStreamer(deps: GeometryStreamerDeps): GeometryStre
 
   function pump(): void {
     while (!disposed && inFlight.size < concurrency && queue.length > 0) {
-      const request = queue.shift()!;
+      const request = queue.shift();
+      if (!request) break;
       start(request);
     }
   }

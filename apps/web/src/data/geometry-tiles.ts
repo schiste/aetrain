@@ -1,3 +1,5 @@
+import { required } from "../lib/required.ts";
+import { assertRuntimeEdgeGeometries } from "./planner-dataset-contracts.ts";
 // Spatial tile + LOD logic for streamed edge geometry. Pure functions and a
 // small LRU; no I/O, so everything here is unit-testable.
 //
@@ -62,9 +64,15 @@ export function isTileManifest(manifest: unknown): manifest is TileManifest {
   if (!Array.isArray(record.lods) || !Array.isArray(record.chunks)) {
     return false;
   }
+  if (!record.lods.every(lod => lod && Number.isInteger(lod.level) &&
+      Number.isFinite(lod.min_zoom) && Number.isFinite(lod.tolerance_m))) return false;
   return record.chunks.every((chunk) => {
     const c = chunk as Partial<TileChunk> | null;
-    return Boolean(c && typeof c.file === "string" && c.bbox && Array.isArray(c.lods) && c.lods.length > 0);
+    if (!c?.bbox || typeof c.file !== "string" || !c.file || !Array.isArray(c.lods) || !c.lods.length) return false;
+    const { west, south, east, north } = c.bbox;
+    return [west, south, east, north].every(Number.isFinite) && west <= east && south <= north &&
+      c.lods.every(lod => lod && typeof lod.file === "string" && lod.file.length > 0 &&
+        Number.isSafeInteger(lod.level) && Number.isSafeInteger(lod.bytes) && lod.bytes >= 0);
   });
 }
 
@@ -82,7 +90,7 @@ export function selectLodLevel(zoom: number, lods: readonly TileLodDescriptor[])
       return lod.level;
     }
   }
-  return sorted[sorted.length - 1]!.level;
+  return required(sorted.at(-1), "LOD level").level;
 }
 
 /** The chunk's file for `level`, or the nearest available level at or below detail. */
@@ -94,7 +102,7 @@ export function lodEntryFor(chunk: TileChunk, level: number): TileChunkLod {
   // Prefer a more detailed level than requested, otherwise the coarsest one.
   const sorted = [...chunk.lods].sort((a, b) => a.level - b.level);
   const finer = sorted.filter((entry) => entry.level < level);
-  return finer.length > 0 ? finer[finer.length - 1]! : sorted[sorted.length - 1]!;
+  return required(finer.at(-1) ?? sorted.at(-1), "tile LOD");
 }
 
 function bboxesIntersect(a: BoundingBox, b: BoundingBox): boolean {
@@ -102,7 +110,7 @@ function bboxesIntersect(a: BoundingBox, b: BoundingBox): boolean {
 }
 
 /** Grow a bbox by `fraction` of its width/height on every side. */
-export function expandBBox(box: BoundingBox, fraction: number): BoundingBox {
+function expandBBox(box: BoundingBox, fraction: number): BoundingBox {
   const dx = (box.east - box.west) * fraction;
   const dy = (box.north - box.south) * fraction;
   return { west: box.west - dx, east: box.east + dx, south: box.south - dy, north: box.north + dy };
@@ -187,43 +195,43 @@ export function planTileLoads(input: TilePlanInput): TilePlan {
   return { level, requests, wanted };
 }
 
+function stringTable(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every(item => typeof item === "string");
+}
+
+function isDeltaRow(row: unknown): row is [number, number, number, number, number, ...number[]] {
+  return Array.isArray(row) && row.length >= 5 && row.length % 2 === 1 && row.every(Number.isSafeInteger);
+}
+
 /** Decode one tile file (version 2 delta-e5) or a legacy bare array. */
 export function decodeTilePayload(payload: unknown): RawEdgeGeometry[] {
-  if (Array.isArray(payload)) {
-    return payload as RawEdgeGeometry[];
-  }
-  const record = payload as {
-    version?: number;
-    cities?: string[];
-    sources?: string[];
-    geometries?: unknown[];
-  } | null;
-  if (!record || !Array.isArray(record.geometries)) {
+  const record = Array.isArray(payload) ? { geometries: payload } : payload;
+  if (!record || typeof record !== "object" || !("geometries" in record) || !Array.isArray(record.geometries)) {
     throw new Error("geometry tile payload is not a recognised shape");
   }
-  if (record.version !== 2 || !Array.isArray(record.cities) || !Array.isArray(record.sources)) {
-    // Legacy `{ geometries: RawEdgeGeometry[] }` wrapper.
-    return record.geometries as RawEdgeGeometry[];
+  if (!("version" in record) || record.version !== 2) {
+    assertRuntimeEdgeGeometries(record, "legacy tile", true);
+    return record.geometries;
   }
+  if (!("cities" in record) || !("sources" in record) ||
+      !stringTable(record.cities) || !stringTable(record.sources)) throw new Error("Invalid tile dictionaries");
   const { cities, sources } = record;
   const out: RawEdgeGeometry[] = [];
-  for (const row of record.geometries as number[][]) {
-    if (!Array.isArray(row) || row.length < 5) {
-      throw new Error("geometry tile row is too short");
-    }
-    const from = cities[row[0]!];
-    const to = cities[row[1]!];
-    const source = sources[row[2]!];
+  for (const row of record.geometries) {
+    if (!Array.isArray(row) || row.length < 5) throw new Error("geometry tile row is too short");
+    if (!isDeltaRow(row)) throw new Error("Invalid tile coordinate row");
+    const [a, b, sourceIndex, startLat, startLon] = row;
+    const from = cities[a], to = cities[b], source = sources[sourceIndex];
     if (from === undefined || to === undefined || source === undefined) {
       throw new Error("geometry tile row references an unknown city/source index");
     }
     const points: RawEdgeGeometry["points"] = [];
-    let lat = row[3]!;
-    let lon = row[4]!;
+    let lat = startLat;
+    let lon = startLon;
     points.push({ lat_e5: lat, lon_e5: lon });
     for (let i = 5; i + 1 < row.length; i += 2) {
-      lat += row[i]!;
-      lon += row[i + 1]!;
+      lat += required(row[i], "latitude delta");
+      lon += required(row[i + 1], "longitude delta");
       points.push({ lat_e5: lat, lon_e5: lon });
     }
     out.push({ from_city_id: from, to_city_id: to, source, points });
