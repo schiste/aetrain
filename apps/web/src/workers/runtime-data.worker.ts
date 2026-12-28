@@ -44,31 +44,27 @@ installRelayHook((event) => {
   self.postMessage({ __aetrain_diag: event });
 });
 
-self.addEventListener("message", async (event: MessageEvent<unknown>) => {
-  let message: IncomingMessage;
-  try {
-    message = parseRuntimeRequest(event.data);
-  } catch (error) {
-    self.postMessage({ ...replyAddress(event.data), ok: false, error: serializeError(error) });
-    return;
-  }
-  if (message.type === "load-production-dataset") {
-    await handleLoadDataset(message);
-    return;
-  }
-
-  if (message.type === "load-edge-geometries") {
-    await handleLoadGeometries(message);
-    return;
-  }
-
-  if (message.type === "load-runtime-places") {
-    await handleLoadRuntimePlaces(message);
-    return;
-  }
-
-  await handleLoadServices(message);
+self.addEventListener("message", (event: MessageEvent<unknown>) => {
+  handleMessage(event.data)
+    .catch((error: unknown) => {
+      const address = replyAddress(event.data);
+      diagnostics.error("Runtime request failed", {
+        request_id: address.requestId, error: summarizeError(error)
+      });
+      self.postMessage({ ...address, ok: false, error: serializeError(error) });
+    })
+    .catch((error: unknown) => self.reportError(error));
 });
+
+async function handleMessage(data: unknown): Promise<void> {
+  const message = parseRuntimeRequest(data);
+  switch (message.type) {
+    case "load-production-dataset": return handleLoadDataset(message);
+    case "load-edge-geometries": return handleLoadGeometries(message);
+    case "load-runtime-places": return handleLoadRuntimePlaces(message);
+    case "load-service-patterns": return handleLoadServices(message);
+  }
+}
 
 async function handleLoadDataset(message: IncomingMessage): Promise<void> {
   const basePaths = message.basePaths;

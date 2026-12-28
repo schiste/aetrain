@@ -59,7 +59,13 @@ void prewarmWasm()
     });
   });
 
-self.addEventListener("message", async (event: MessageEvent<unknown>) => {
+self.addEventListener("message", (event: MessageEvent<unknown>) => {
+  // Protocol failures have correlated replies. If delivery itself fails,
+  // surface it through the worker's error event so the client can recover.
+  handleMessage(event).catch((error: unknown) => self.reportError(error));
+});
+
+async function handleMessage(event: MessageEvent<unknown>) {
   const startedAt = now();
   let message: ReturnType<typeof parsePlannerRequest> | undefined;
   try {
@@ -199,7 +205,7 @@ self.addEventListener("message", async (event: MessageEvent<unknown>) => {
       error: serializePlannerError(error)
     });
   }
-});
+}
 
 async function buildModel(
   cities: PlannerCity[],

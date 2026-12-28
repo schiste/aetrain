@@ -13,6 +13,7 @@ import {
 } from "./artifact-guards.ts";
 import { loadPlannerDatasetFromArtifacts } from "./boot-loader.ts";
 import {
+  assertPlannerDataset,
   assertRuntimeBookingProviders,
   assertRuntimeEdgeDetails
 } from "./planner-dataset-contracts.ts";
@@ -105,7 +106,7 @@ interface SerializedWorkerError {
 interface WorkerLoadDatasetResponse {
   requestId?: string;
   ok?: boolean;
-  dataset?: PlannerDataset;
+  dataset?: unknown;
   error?: SerializedWorkerError;
 }
 
@@ -209,6 +210,9 @@ function whenIdle(timeoutMs: number): Promise<void> {
   });
 }
 
+// Retrying a failed consumer inline would reapply a partially committed chunk.
+class PlaceApplyError extends Error {}
+
 interface LoadRuntimePlacesResult {
   /** The accumulated, browser-projected places. Empty in streaming mode (every
    *  place was already delivered through `onChunk`); use `loadedChunkFiles` to
@@ -241,6 +245,7 @@ export async function loadRuntimePlaces(
     try {
       return await loadRuntimePlacesFromWorker(options);
     } catch (error) {
+      if (error instanceof PlaceApplyError) throw error;
       diagnostics.warn("falling back to inline runtime place loader", {
         manifest_file: options.manifestFile,
         error: summarizeError(error)
@@ -332,26 +337,35 @@ async function loadProductionDataSourceFromWorker(): Promise<PlannerDataset> {
         // Diagnostics envelopes share the message channel; the sibling
         // relay listener handles them. Bail before treating one as a
         // protocol response.
-        if (typeof message !== "object" || !message || "__aetrain_diag" in message) {
+        if (!message || typeof message !== "object") {
+          cleanup();
+          reject(new Error("Malformed runtime dataset reply"));
           return;
         }
-        if (message.requestId !== requestId) {
-          return;
-        }
+        if ("__aetrain_diag" in message || message.requestId !== requestId) return;
 
         cleanup();
-        if (message.ok && message.dataset) {
-          diagnostics.info("runtime data worker loaded production dataset", {
-            request_id: requestId,
-            dataset_version: message.dataset.meta?.dataset_version || null,
-            city_count: message.dataset.cities.length,
-            route_count: Object.keys(message.dataset.routeData).length
-          });
-          resolve(message.dataset);
+        if (message.ok !== true) {
+          reject(message.ok === false ? deserializeWorkerError(message.error) : new Error("Invalid dataset response"));
           return;
         }
+        try {
+          const dataset = assertPlannerDataset(message.dataset, "runtime worker dataset");
+          diagnostics.info("runtime data worker loaded production dataset", {
+            request_id: requestId,
+            dataset_version: dataset.meta?.dataset_version || null,
+            city_count: dataset.cities.length,
+            route_count: Object.keys(dataset.routeData).length
+          });
+          resolve(dataset);
+        } catch (error) {
+          reject(error);
+        }
+      });
 
-        reject(deserializeWorkerError(message.error));
+      worker.addEventListener("messageerror", () => {
+        cleanup();
+        reject(new Error("Could not decode runtime dataset"));
       });
 
       worker.addEventListener("error", (event: ErrorEvent) => {
@@ -363,11 +377,12 @@ async function loadProductionDataSourceFromWorker(): Promise<PlannerDataset> {
         request_id: requestId,
         base_paths: basePaths
       });
-      worker.postMessage({
-        type: "load-production-dataset",
-        requestId,
-        basePaths: basePaths
-      });
+      try {
+        worker.postMessage({ type: "load-production-dataset", requestId, basePaths });
+      } catch (error) {
+        cleanup();
+        reject(error);
+      }
     });
   });
 }
@@ -395,77 +410,87 @@ async function loadRuntimePlacesFromWorker(
       const requestId = `places-${Date.now()}-${Math.random().toString(16).slice(2)}`;
       const streaming = Boolean(options.onChunk);
       let applyChain: Promise<void> = Promise.resolve();
+      let state: "listening" | "draining" | "failed" = "listening";
 
-      function cleanup(): void {
-        diagnostics.debug("terminating runtime data worker for places", {
-          request_id: requestId
-        });
+      // Stop accepting messages immediately, but never start inline recovery
+      // while a previous callback can still be mutating the map.
+      function drain(finish: () => void): void {
+        if (state !== "listening") return;
+        state = "draining";
         worker.terminate();
+        applyChain.then(() => {
+          if (state !== "failed") finish();
+        }).catch(reject);
       }
 
-      worker.addEventListener("message", async (event: MessageEvent<WorkerLoadPlacesResponse | null>) => {
+      function fail(error: unknown): void {
+        drain(() => reject(error));
+      }
+
+      worker.addEventListener("message", (event: MessageEvent<WorkerLoadPlacesResponse | null>) => {
         const message = event.data;
-        if (typeof message !== "object" || !message || "__aetrain_diag" in message) {
-          return;
-        }
-        if (message.requestId !== requestId) {
-          return;
-        }
+        if (state !== "listening") return;
+        if (!message || typeof message !== "object") return fail(new Error("Malformed place reply"));
+        if ("__aetrain_diag" in message || message.requestId !== requestId) return;
 
-        if (message.type === "runtime-place-chunk" && message.chunk) {
+        if (message.type === "runtime-place-chunk") {
           const chunk = message.chunk;
-          applyChain = applyChain.then(() => options.onChunk?.(chunk));
+          if (!streaming || !chunk || !Array.isArray(chunk.places) || typeof chunk.chunkFile !== "string") {
+            return fail(new Error("Invalid runtime place chunk"));
+          }
+          // Observe each rejection now, even if the worker never sends a terminal response.
+          applyChain = applyChain.then(() => {
+            if (state !== "failed") return options.onChunk?.(chunk);
+          }).catch((cause: unknown) => {
+            if (state === "listening") worker.terminate();
+            state = "failed";
+            reject(new PlaceApplyError(`Failed to apply place chunk ${chunk.chunkFile} (${requestId})`, { cause }));
+          });
           return;
         }
 
-        if (message.ok) {
-          try {
-            await applyChain;
-          } catch (error) {
-            cleanup();
-            reject(error instanceof Error ? error : new Error(String(error)));
-            return;
-          }
-          cleanup();
+        if (message.ok === false) return fail(deserializeWorkerError(message.error));
+        const { places = [], loadedChunkFiles } = message;
+        if (message.ok !== true || !Array.isArray(loadedChunkFiles) ||
+            !loadedChunkFiles.every(file => typeof file === "string") ||
+            (!streaming && !Array.isArray(message.places)) || !Array.isArray(places)) {
+          return fail(new Error("Invalid runtime place response"));
+        }
+        drain(() => {
           diagnostics.info("runtime data worker loaded runtime places", {
             request_id: requestId,
             manifest_file: options.manifestFile,
-            place_count: message.places?.length ?? 0,
-            loaded_chunk_count: message.loadedChunkFiles?.length ?? 0,
+            place_count: places.length,
+            loaded_chunk_count: loadedChunkFiles.length,
             streaming
           });
-          resolve({
-            places: message.places ?? [],
-            loadedChunkFiles: message.loadedChunkFiles ?? []
-          });
-          return;
-        }
-
-        cleanup();
-        reject(deserializeWorkerError(message.error));
+          resolve({ places, loadedChunkFiles });
+        });
       });
 
       worker.addEventListener("error", (event: ErrorEvent) => {
-        cleanup();
-        reject(event.error || new Error(event.message || "Worker error"));
+        fail(event.error || new Error(event.message || "Worker error"));
       });
+      worker.addEventListener("messageerror", () => fail(new Error("Could not decode runtime places")));
 
       diagnostics.debug("posting runtime data worker place request", {
         request_id: requestId,
         manifest_file: options.manifestFile,
         base_paths: basePaths
       });
-      worker.postMessage({
-        type: "load-runtime-places",
-        requestId,
-        basePaths: basePaths,
-        manifestFile: options.manifestFile,
-        layerId: options.layerId,
-        seenChunkFiles: options.seenChunkFiles
-          ? Array.from(options.seenChunkFiles)
-          : undefined,
-        stream: streaming
-      });
+      try {
+        worker.postMessage({
+          type: "load-runtime-places",
+          requestId,
+          basePaths,
+          manifestFile: options.manifestFile,
+          layerId: options.layerId,
+          seenChunkFiles: options.seenChunkFiles ? Array.from(options.seenChunkFiles) : undefined,
+          stream: streaming
+        });
+      } catch (error) {
+        fail(error);
+      }
     });
   });
 }
@@ -581,7 +606,10 @@ export async function loadGeometryTileManifest(): Promise<TileManifest> {
       lod_count: tileManifest.lods.length
     });
     if (productionData) {
-      const extra = await regionalTiles().catch(() => []);
+      const extra = await regionalTiles().catch((error: unknown) => {
+        diagnostics.warn("Regional tracks unavailable", { error: summarizeError(error) });
+        return [];
+      });
       return { ...tileManifest, chunks: [...tileManifest.chunks, ...extra] };
     }
     return tileManifest;

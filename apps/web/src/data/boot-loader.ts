@@ -1,3 +1,4 @@
+import { createDiagnostics, summarizeError } from "../app-shell/diagnostics.ts";
 import { productionData } from "../config/env.ts";
 import { addRegionalNetwork, regionalNetwork, regionalInterest } from "./regional.ts";
 // Cold-path dataset assembly shared by the runtime-data worker and the inline
@@ -15,6 +16,19 @@ import {
 } from "./planner-dataset-contracts.ts";
 import { assertCityIdRedirectsArtifact } from "./city-id-redirects.ts";
 import { buildProductionPlannerData } from "./production-adapter.ts";
+
+const diagnostics = createDiagnostics("web/data/boot");
+
+async function optionalRegion<T>(name: string, load: () => Promise<T | null>): Promise<T | null> {
+  try {
+    const data = await load();
+    if (data === null) diagnostics.warn("Optional regional data unavailable", { source: name });
+    return data;
+  } catch (error) {
+    diagnostics.warn("Failed to load regional data", { source: name, error: summarizeError(error) });
+    return null;
+  }
+}
 
 export interface BootLoaderDeps {
   fetchJson(fileName: string): Promise<unknown>;
@@ -40,9 +54,9 @@ export async function loadPlannerDatasetFromArtifacts(deps: BootLoaderDeps): Pro
     // when present and fetched through the same versioned/R2 base path.
     deps.fetchOptionalJson("city-id-redirects.json", assertCityIdRedirectsArtifact),
     productionData
-      ? regionalNetwork().catch(() => null) : null,
+      ? optionalRegion("network", regionalNetwork) : null,
     productionData
-      ? regionalInterest().catch(() => null) : undefined
+      ? optionalRegion("interest", regionalInterest) : undefined
   ]);
   assertRuntimeArtifactMeta(meta, "meta.json");
 
