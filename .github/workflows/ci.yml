@@ -113,6 +113,12 @@ jobs:
       - name: Build routing WASM
         run: bash "${GITHUB_WORKSPACE}/scripts/build-wasm.sh"
 
+      - name: Check unused web files, exports and types
+        run: npm run check:dead
+
+      - name: Check CSS usage and Rust module declarations
+        run: npm run check:assets
+
       - name: Type check
         run: npm run typecheck
 

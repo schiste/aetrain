@@ -10,7 +10,7 @@
 
 import { effect } from "./signal.ts";
 
-export interface ComponentLifecycle {
+interface ComponentLifecycle {
   /**
    * Render the component's children. Called eagerly the first time the
    * element connects, then again whenever a signal it reads has changed.

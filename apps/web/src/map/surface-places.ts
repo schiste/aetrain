@@ -156,7 +156,7 @@ export function drawRegistryPlaces(ctx: SurfaceContext, frame: MapFrame): void {
 // each recompute — cheap relative to the per-place tests it replaces, and it
 // keeps the grid honest as geometry merges in. Stub/fallback chords
 // (length <= 2) are excluded so we never reveal a stop along a fabricated line.
-export function buildLoadedEdgeSegmentGrid(ctx: SurfaceContext): Map<string, WorldSegment[]> {
+function buildLoadedEdgeSegmentGrid(ctx: SurfaceContext): Map<string, WorldSegment[]> {
   const grid = new Map<string, WorldSegment[]>();
   const cellSize = PLACE_REVEAL_RADIUS_WORLD;
   const push = (key: string, segment: WorldSegment): void => {
@@ -190,7 +190,7 @@ export function buildLoadedEdgeSegmentGrid(ctx: SurfaceContext): Map<string, Wor
   return grid;
 }
 
-export function recomputeRevealedServicePlaces(ctx: SurfaceContext): void {
+function recomputeRevealedServicePlaces(ctx: SurfaceContext): void {
   if (ctx.servicePlaceWorld.length === 0) {
     return;
   }

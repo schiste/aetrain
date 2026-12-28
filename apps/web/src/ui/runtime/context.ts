@@ -25,7 +25,7 @@ export interface MappedStation {
   lat: number;
 }
 
-export interface VisibilityStats {
+interface VisibilityStats {
   shown: number;
   total: number;
   reachable: number;
@@ -111,14 +111,4 @@ export function tryUseAppContext(): AppContext | null {
  *  should not subscribe. */
 export function peekAppContext(): AppContext | null {
   return contextSignal.peek();
-}
-
-export function useAppContext(): AppContext {
-  const context = tryUseAppContext();
-  if (!context) {
-    throw new Error(
-      "Aetrain UI context not available — did you mount <ae-app>?"
-    );
-  }
-  return context;
 }
