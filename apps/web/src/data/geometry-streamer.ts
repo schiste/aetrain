@@ -62,7 +62,7 @@ export interface GeometryStreamer {
   dispose(): void;
 }
 
-export interface GeometryStreamerStats {
+interface GeometryStreamerStats {
   residentTiles: number;
   /** Resident geometry cost in points. */
   residentBytes: number;
@@ -74,8 +74,8 @@ export interface GeometryStreamerStats {
 }
 
 /** ~100 MB of decoded geometry on desktop; see lowMemoryTileBudget for mobile. */
-export const DEFAULT_TILE_CACHE_POINTS = 800_000;
-export const LOW_MEMORY_TILE_CACHE_POINTS = 300_000;
+const DEFAULT_TILE_CACHE_POINTS = 800_000;
+const LOW_MEMORY_TILE_CACHE_POINTS = 300_000;
 
 /** Pick a point budget from the device class (navigator.deviceMemory when known). */
 export function tileBudgetForDevice(deviceMemoryGb: number | undefined): number {
@@ -88,7 +88,7 @@ export function tileBudgetForDevice(deviceMemoryGb: number | undefined): number 
 export function tileCost(lod: { bytes: number; point_count?: number }): number {
   return lod.point_count ?? Math.ceil(lod.bytes / 7);
 }
-export const DEFAULT_TILE_CONCURRENCY = 4;
+const DEFAULT_TILE_CONCURRENCY = 4;
 
 interface InFlight {
   request: TileLoadRequest;

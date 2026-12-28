@@ -68,12 +68,6 @@ export function isTileManifest(manifest: unknown): manifest is TileManifest {
   });
 }
 
-export function assertTileManifest(manifest: unknown, context: string): asserts manifest is TileManifest {
-  if (!isTileManifest(manifest)) {
-    throw new Error(`${context} is not a version 2 tile manifest`);
-  }
-}
-
 /**
  * Pick the LOD level for a zoom: the most detailed level whose `min_zoom` is
  * at or below the zoom. Falls back to the coarsest level below every band.
@@ -103,7 +97,7 @@ export function lodEntryFor(chunk: TileChunk, level: number): TileChunkLod {
   return finer.length > 0 ? finer[finer.length - 1]! : sorted[sorted.length - 1]!;
 }
 
-export function bboxesIntersect(a: BoundingBox, b: BoundingBox): boolean {
+function bboxesIntersect(a: BoundingBox, b: BoundingBox): boolean {
   return !(a.east < b.west || a.west > b.east || a.north < b.south || a.south > b.north);
 }
 

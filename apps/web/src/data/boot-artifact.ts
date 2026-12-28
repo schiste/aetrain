@@ -62,7 +62,7 @@ export interface BootArtifact {
   };
 }
 
-export const BOOT_ARTIFACT_VERSION = 1;
+const BOOT_ARTIFACT_VERSION = 1;
 
 function assertColumn(value: unknown, length: number, context: string): void {
   if (!Array.isArray(value) || value.length !== length) {

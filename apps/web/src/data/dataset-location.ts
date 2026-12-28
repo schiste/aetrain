@@ -31,8 +31,8 @@ export interface ResolvedDataset {
   pointer: DatasetPointer | null;
 }
 
-export const DEFAULT_DEV_DATA_BASE_URL = "/data/production/";
-export const POINTER_PATH = "datasets/current.json";
+const DEFAULT_DEV_DATA_BASE_URL = "/data/production/";
+const POINTER_PATH = "datasets/current.json";
 
 /** Normalise a configured base URL to an absolute URL with a trailing slash. */
 export function normalizeDataRoot(raw: string, origin: string): string {

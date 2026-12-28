@@ -3,7 +3,7 @@
 // "<name>-<name>" form needed a longest-prefix parser because names contain
 // hyphens).
 
-export const ROUTE_KEY_SEPARATOR = "|";
+const ROUTE_KEY_SEPARATOR = "|";
 
 /** Directed key, preserving the order given. */
 export function makeRouteKey(fromId: string, toId: string): string {
