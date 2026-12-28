@@ -130,3 +130,40 @@ test.describe("aetrain components", () => {
     await expect(page.locator("ae-trip-timeline input.tl-days-input").first()).toHaveValue("3");
   });
 });
+
+test.describe("journey download", () => {
+  // Requests served by the service worker bypass page.route.
+  test.use({ serviceWorkers: "block" });
+  test("closing and reopening the journey tools during download mounts only the latest tab", async ({ page }) => {
+    let resume: () => void = () => { throw new Error("Missing panel request"); };
+    const pending = new Promise<void>(resolve => { resume = () => { resolve(); }; });
+    await page.route("**/assets/panel-*.js", async route => {
+      await pending;
+      await route.continue();
+    });
+    await page.goto("/");
+    await expect(page.locator("#fi-txt")).toContainText(/cities shown/i);
+    const nav = page.locator(".journey-nav");
+    const dialog = page.locator("dialog.journey");
+    await nav.getByRole("button", { name: "Trains" }).click();
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await nav.getByRole("button", { name: "Places" }).click();
+    await expect(dialog).toBeVisible();
+    await dialog.evaluate(element => {
+      let count = 0;
+      new MutationObserver(changes => {
+        for (const change of changes) {
+          for (const node of Array.from(change.addedNodes)) {
+            if (node instanceof HTMLElement && node.matches("header")) count++;
+          }
+        }
+        element.setAttribute("data-mount-count", String(count));
+      }).observe(element, { childList: true });
+    });
+    resume();
+    await expect(dialog.getByRole("heading", { name: "Explore a city" })).toBeVisible();
+    await expect(dialog).toHaveAttribute("data-mount-count", "1");
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+  });
+});

@@ -365,15 +365,25 @@ export function createPlannerStore({
     }
   }
 
-  function mutateTrip(mutator: (trip: string[]) => void): Promise<boolean> {
-    const beforeTrip = [...state.trip];
-    mutator(state.trip);
-    pruneDaysInCity();
-    diagnostics.info("mutated trip", {
-      before_trip: beforeTrip,
-      after_trip: [...state.trip]
-    });
-    return syncTripState();
+  // Reserve each operation before publishing optimistic state. The route
+  // version still decides which of several distinct edits may commit.
+  const pendingEdits = new Set<string>();
+  async function mutateTrip(key: readonly (string | number)[], mutator: (trip: string[]) => void): Promise<boolean> {
+    const operation = JSON.stringify(key);
+    if (pendingEdits.has(operation)) return false;
+    pendingEdits.add(operation);
+    try {
+      const beforeTrip = [...state.trip];
+      mutator(state.trip);
+      pruneDaysInCity();
+      diagnostics.info("mutated trip", {
+        before_trip: beforeTrip,
+        after_trip: [...state.trip]
+      });
+      return await syncTripState();
+    } finally {
+      pendingEdits.delete(operation);
+    }
   }
 
   return {
@@ -445,7 +455,7 @@ export function createPlannerStore({
       }
     },
     toggleCity(id: string): Promise<boolean> {
-      return mutateTrip((trip) => {
+      return mutateTrip(["toggle", id], (trip) => {
         if (!knownCityIds.has(id)) {
           diagnostics.warn("ignored toggleCity for unknown city id", { id });
           return;
@@ -469,18 +479,18 @@ export function createPlannerStore({
       });
     },
     removeStop(index: number): Promise<boolean> {
-      return mutateTrip((trip) => {
+      return mutateTrip(["remove", index], (trip) => {
         trip.splice(index, 1);
       });
     },
     addStopAfter(index: number, id: string): Promise<boolean> {
-      return mutateTrip((trip) => {
+      return mutateTrip(["addAfter", index, id], (trip) => {
         if (!knownCityIds.has(id)) return;
         trip.splice(index + 1, 0, id);
       });
     },
     insertStop(index: number, id: string): Promise<boolean> {
-      return mutateTrip((trip) => {
+      return mutateTrip(["insert", index, id], (trip) => {
         if (!knownCityIds.has(id)) return;
         // Clamp out-of-bounds requests to the nearest valid insertion
         // index rather than rejecting them. Undo restores at the
@@ -492,7 +502,7 @@ export function createPlannerStore({
       });
     },
     reorderTrip(fromIndex: number, toIndex: number): Promise<boolean> {
-      return mutateTrip((trip) => {
+      return mutateTrip(["reorder", fromIndex, toIndex], (trip) => {
         if (fromIndex === toIndex) return;
         if (fromIndex < 0 || fromIndex >= trip.length) return;
         if (toIndex < 0 || toIndex > trip.length) return;
@@ -507,17 +517,17 @@ export function createPlannerStore({
       if (state.trip.length || !ids.length || ids.some(id => !knownCityIds.has(id))) {
         return Promise.resolve(false);
       }
-      return mutateTrip(trip => trip.push(...ids));
+      return mutateTrip(["start", ...ids], trip => trip.push(...ids));
     },
     applyOrder(order: string[]): Promise<boolean> {
       const expected = [...state.trip].sort();
       if (order.length !== expected.length || [...order].sort().some((id, i) => id !== expected[i])) {
         return Promise.resolve(false);
       }
-      return mutateTrip((trip) => trip.splice(0, trip.length, ...order));
+      return mutateTrip(["order", ...order], (trip) => trip.splice(0, trip.length, ...order));
     },
     clearTrip(): Promise<boolean> {
-      return mutateTrip((trip) => {
+      return mutateTrip(["clear"], (trip) => {
         trip.splice(0, trip.length);
       });
     },

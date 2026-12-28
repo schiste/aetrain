@@ -1,3 +1,4 @@
+import { createDiagnostics, summarizeError } from "../../app-shell/diagnostics.ts";
 import { required } from "../../lib/required.ts";
 import { defineComponent } from "../runtime/component.ts";
 import { tryUseAppContext } from "../runtime/context.ts";
@@ -38,7 +39,14 @@ defineComponent("ae-journey", (host) => {
     if (custom) select.add(new Option(formatLeg(legMin) + " – " + formatLeg(legMax), "custom"));
     select.value = all ? "all" : custom ? "custom" : String(legMax);
   });
-  let dispose: (() => void) | undefined;
+  const diagnostics = createDiagnostics("web/ui/journey");
+  type Launch = { dialog: HTMLDialogElement; dispose?: () => void };
+  let active: Launch | undefined;
+  function release() {
+    const current = active;
+    active = undefined;
+    current?.dispose?.();
+  }
   let launch: ((cityId?: string, tool?: "Trains" | "Places") => Promise<void>) | undefined;
   const onPlaces = (event: Event) => {
     if (event instanceof CustomEvent && typeof event.detail === "string") void launch?.(event.detail);
@@ -50,16 +58,26 @@ defineComponent("ae-journey", (host) => {
       if (!ctx) return html``;
       launch = async (cityId, tool) => {
         const dialog = required(host.querySelector("dialog"), "journey dialog");
+        if (dialog.open) return;
+        // A close event can be queued when the same dialog opens again.
+        release();
+        const owner: Launch = { dialog };
+        active = owner;
+        const current = () => active === owner && dialog.open && dialog.isConnected;
+        dialog.replaceChildren(html`<p role="status">Loading journey tools…</p>
+          <button type="button" onclick=${() => dialog.close()}>Cancel</button>`);
         dialog.showModal();
         try {
           const { mount } = await import("../../journey/panel.ts");
-          if (dialog.open)
-            dispose = mount(
-              dialog,
-              ctx,
-              host.closest("ae-app")?.getAttribute("data-dataset-version") ?? "", cityId, tool
-            );
-        } catch {
+          if (!current()) return;
+          owner.dispose = mount(
+            dialog,
+            ctx,
+            host.closest("ae-app")?.getAttribute("data-dataset-version") ?? "", cityId, tool
+          );
+        } catch (error) {
+          if (!current()) return;
+          diagnostics.error("Journey panel failed to open", { error: summarizeError(error) });
           dialog.replaceChildren(
             html`<p>Journey tools could not load. Check your connection and try again.</p>
               <button onclick=${() => dialog.close()}>Close</button>`
@@ -101,9 +119,8 @@ defineComponent("ae-journey", (host) => {
         <dialog
           class="journey"
           aria-label="Plan journey"
-          onclose=${() => {
-            dispose?.();
-            dispose = undefined;
+          onclose=${(event: Event) => {
+            if (active && event.target === active.dialog && !active.dialog.open) release();
           }}
         >
           <p>Loading journey tools…</p>
@@ -112,7 +129,7 @@ defineComponent("ae-journey", (host) => {
     dispose() {
       host.removeEventListener("show-places", onPlaces);
       stop();
-      dispose?.();
+      release();
     }
   };
 });

@@ -291,3 +291,68 @@ test("failed URL hydration rejects its caller and does not poison the next queue
     else Reflect.deleteProperty(globalThis, "window");
   }
 });
+
+test("ten simultaneous requests for each trip edit mutate once and release on success", async () => {
+  const { planner } = controllablePlanner();
+  let requests = 0;
+  planner.deriveTripPlan = async () => {
+    requests++;
+    return { distFromLast: {}, segments: [], suggestions: [] };
+  };
+  const store = createPlannerStore({ cities, planner });
+  async function repeat(edit: () => Promise<boolean>, expected: string[]) {
+    const before = requests;
+    const results = await Promise.all(Array.from({ length: 10 }, edit));
+    assert.deepEqual(results, [true, ...Array(9).fill(false)]);
+    assert.deepEqual(store.getState().trip, expected);
+    assert.equal(requests - before, expected.length ? 1 : 0);
+  }
+  await repeat(() => store.startTrip(["lyon"]), ["lyon"]);
+  await repeat(() => store.toggleCity("lyss"), ["lyon", "lyss"]);
+  await repeat(() => store.toggleCity("lyss"), ["lyon"]);
+  await repeat(() => store.insertStop(0, "lyss"), ["lyss", "lyon"]);
+  await repeat(() => store.addStopAfter(1, "lyss"), ["lyss", "lyon", "lyss"]);
+  await repeat(() => store.removeStop(0), ["lyon", "lyss"]);
+  await repeat(() => store.reorderTrip(1, 0), ["lyss", "lyon"]);
+  await repeat(() => store.applyOrder(["lyon", "lyss"]), ["lyon", "lyss"]);
+  await repeat(() => store.clearTrip(), []);
+});
+
+test("distinct concurrent edits are not blocked and only the latest derivation wins", async () => {
+  const { planner } = controllablePlanner();
+  planner.deriveTripPlan = async ({ trip }) => ({
+    distFromLast: { lyon: trip.length * 10 }, segments: [], suggestions: []
+  });
+  const store = createPlannerStore({ cities, planner });
+  const results = await Promise.all([
+    store.toggleCity("lyon"), store.toggleCity("lyss"), store.toggleCity("lyon")
+  ]);
+  assert.deepEqual(results, [false, true, false]);
+  assert.deepEqual(store.getState().trip, ["lyon", "lyss"]);
+  assert.deepEqual(store.getState().distFromLast, { lyon: 20 });
+});
+
+test("a failed trip edit releases its key so the same action can be retried", async () => {
+  const { planner } = controllablePlanner();
+  const store = createPlannerStore({ cities, planner });
+  const failure = deferTrip();
+  const derive = planner.deriveTripPlan;
+  planner.deriveTripPlan = () => failure.result;
+  const first = store.toggleCity("lyon");
+  assert.equal(await store.toggleCity("lyon"), false);
+  failure.reject(new Error("worker unavailable"));
+  await assert.rejects(first, /worker unavailable/);
+  planner.deriveTripPlan = derive;
+  assert.equal(await store.toggleCity("lyon"), true);
+  assert.deepEqual(store.getState().trip, ["lyon"]);
+});
+
+test("ten simultaneous searches settling in reverse order retain the latest results", async () => {
+  const { planner, calls } = controllablePlanner();
+  const store = createPlannerStore({ cities, planner });
+  const pending = Promise.all(Array.from({ length: 10 }, (_, index) => store.setSearchQuery("Ly" + index)));
+  for (const call of calls.reverse()) call.resolve(call.query === "Ly9" ? cities : []);
+  assert.deepEqual(await pending, [...Array(9).fill(false), true]);
+  assert.equal(store.getState().searchSettledQuery, "Ly9");
+  assert.deepEqual(store.getState().searchResults, cities);
+});
