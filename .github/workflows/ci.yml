@@ -113,11 +113,14 @@ jobs:
       - name: Build routing WASM
         run: bash "${GITHUB_WORKSPACE}/scripts/build-wasm.sh"
 
-      - name: Check unused web files, exports and types
+      - name: Check unused web files, exports, types and dependencies
         run: npm run check:dead
 
       - name: Check CSS usage and Rust module declarations
         run: npm run check:assets
+
+      - name: Lint web imports and source
+        run: npm run lint
 
       - name: Type check
         run: npm run typecheck
@@ -128,29 +131,15 @@ jobs:
       - name: Production build (R2 data root)
         run: npm run build
 
-      # e2e must be hermetic: rebuild against the checked-in fixture dataset
-      # (apps/web/public/data/fixture) instead of the production R2 bucket.
-      # Only the data-root constant differs; this is the artifact e2e uses.
+      - name: Production bundle budgets
+        run: npm run check:size
+
+      # Use the checked-in fixture for hermetic browser tests.
       - name: E2E build (fixture data root)
         run: npm run build:e2e
 
-      - name: Bundle size budget (initial JS gzipped <= 80 KB)
-        run: |
-          set -euo pipefail
-          shopt -s nullglob
-          files=(dist/assets/index-*.js)
-          if [ "${#files[@]}" -ne 1 ]; then
-            echo "::error::Expected exactly one initial JS bundle matching dist/assets/index-*.js, found ${#files[@]}"
-            exit 1
-          fi
-          INITIAL_JS="${files[0]}"
-          GZ_BYTES=$(gzip -c "$INITIAL_JS" | wc -c | tr -d ' ')
-          BUDGET_BYTES=$((80 * 1024))
-          echo "Initial JS (${INITIAL_JS}) gzipped: ${GZ_BYTES} bytes (budget ${BUDGET_BYTES})"
-          if [ "$GZ_BYTES" -gt "$BUDGET_BYTES" ]; then
-            echo "::error::Initial JS gzipped (${GZ_BYTES} B) exceeds budget (${BUDGET_BYTES} B). See docs/architecture/performance-budgets.md."
-            exit 1
-          fi
+      - name: Fixture bundle budgets
+        run: npm run check:size
 
       - name: Upload dist artifacts (for downstream e2e job)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

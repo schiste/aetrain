@@ -75,8 +75,12 @@ stream by viewport at the LOD for the zoom (see `docs/data-storage.md`).
    against the table above.
 3. CI fails when a hard budget is exceeded. Strict-class regressions warn
    but do not fail.
-4. Bundle budgets are enforced via `vite build` size report parsed by a
-   small CI script.
+4. CI runs `npm run check:size` in `apps/web` after both production and fixture
+   builds. Size Limit measures gzip bytes from the built files. Entry scripts
+   and module preloads share 80 KiB. Additional budgets cover map borders
+   (130 KiB), workers combined (32 KiB), the lazy journey panel (32 KiB)
+   and routing WASM (250 KiB). Production uses the detailed reference borders,
+   so the fixture alone cannot catch regressions in that chunk.
 
 The fixture used to measure interaction metrics is a deterministic scripted
 session: load with `?source=production`, search for `Lyon`, add it to the

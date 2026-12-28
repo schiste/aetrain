@@ -5,7 +5,7 @@ Baseline `schiste/aetrain@60f2a74` (main). Each row runs A discovery and design,
 | Wave | Audit in execution order | Routing | A | B | C | D |
 | --- | --- | --- | --- | --- | --- | --- |
 | 1 | 4 Dead code, exports and orphan artifacts | Green | ✓ | ✓ | ✓ | ✓ |
-| 1 | 13 Bundle, dependencies and supply chain | Green | | | | |
+| 1 | 13 Bundle, dependencies and supply chain | Green | ✓ | ✓ | ✓ | ✓ |
 | 2 | 11 Configuration and secret isolation | Green | | | | |
 | 2 | 5 Type safety and input validation | Green | | | | |
 | 2 | 12 Redundant defensive checks | Green | | | | |
@@ -100,3 +100,24 @@ Knip follows TS imports, Worker URLs, dynamic modules and test entries. Explicit
 - Clean gate measurements on this runner were 1.34 s for Knip and 0.36 s for the CSS and module check. Knip exceeded 2 s while multiple Rust compiles saturated the CPU. These timings are measurements, not fixed limits.
 - Reviewed the diff for public contracts, concurrency and error handling. No URL, exported binding, field or wire changes. The deleted fallback and error handlers belonged exclusively to unreachable paths. No new asynchronous writes. Both direct tooltip placement calls preserve the previous arithmetic.
 - Clippy passed with warnings denied. Playwright passed 66 smoke and 5 visual checks across desktop and mobile, with 15 project-specific or preview-dependent cases skipped. No baseline images changed.
+
+## 13 · A · Dependencies and delivery
+
+| Location | Evidence and risk | Proposed action |
+| --- | --- | --- |
+| apps/web/src/data/detailed-borders.ts:3–13, src/ui/shell/ae-app.ts:181–185 | The production map waits for 666.51 kB of JS (210.94 kB gzip) wrapping raw GeoJSON. The fixture uses a different module. | Encode ring deltas at build time and verify all 41,907 points round-trip exactly. Preserve the reference file and map record shape. |
+| .github/workflows/ci.yml:128–153 | The 80 KiB check runs only after fixture output replaces production and counts only index JS. | Check both builds, preload dependencies, map data, panel, worker and WASM gzip sizes. |
+| apps/web/scripts/frame-pacing.mjs:3 | Uses a transitive Playwright import. | Use the installed @playwright/test export. |
+| apps/web/src/ui/tokens.css:1–5 | Knip misses scoped CSS package imports and reports both font families as unused. | Include stylesheet dependencies in the graph and enforce dependency and import restrictions. |
+
+Web has zero production npm dependencies. No heavy runtime SDK or listed native-replaceable package imports were found in workspace manifests. Preserve Rust binary and security dependencies. The journey panel (src/ui/components/ae-journey.ts:52), guide data (src/journey/panel.ts:8,50) and perf HUD are already deferred. Leave external dataset formats and service worker URLs unchanged.
+
+## 13 · B · Gate evidence
+
+Size Limit rejected the production border chunk at 210.87 kB gzip in 0.21 s. Kept the documented 80 KiB entry and 250 KiB WASM limits. Set initial limits of 130 KiB for losslessly packed borders and 32 KiB each for workers combined and the lazy journey panel. Knip found the transitive Playwright import in 1.18 s with CSS imports included. ESLint rejected a synthetic moment import.
+
+## 13 · C and D · Changes and verification
+
+- Added lossless delta encoding to the private Vite border module, changed the profiling script to the declared Playwright entry, and enabled lint, dependency and production and fixture size gates. No production npm dependencies added.
+- Both typechecks, lint, Knip, reachability, 46 Node test files and both builds passed. Exact equality checked across 56 countries, 594 rings and 41,907 points. Unsupported shapes and precision loss fail the build. No new runtime requests or changes to the external GeoJSON, routing or fallback paths.
+- Production border chunk dropped from 210.87 to 106.20 kB gzip (49.6%). Initial JS measured 72.98 kB production and 71.17 kB fixture. Routing WASM measured 143.56 kB. Chromium loaded the production map and returned Paris results using the local snapshot. The first mocked pointer did not load. The rerun intercepted all pointer requests, blocked service workers and mocked optional remote files as missing. Live R2 was not tested.
