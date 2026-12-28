@@ -18,6 +18,20 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  secrets:
+    name: Gitleaks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Scan checked-out sources and data
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/gitleaks.tar.gz"
+          curl -fsSL --retry 3 https://github.com/gitleaks/gitleaks/releases/download/v8.28.0/gitleaks_8.28.0_linux_x64.tar.gz -o "$archive"
+          echo "a65b5253807a68ac0cafa4414031fd740aeb55f54fb7e55f386acb52e6a840eb  $archive" | sha256sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP" gitleaks
+          "$RUNNER_TEMP/gitleaks" dir --redact .
+
   rust:
     name: Rust workspace (cargo test)
     runs-on: ubuntu-latest
@@ -119,6 +133,9 @@ jobs:
       - name: Check CSS usage and Rust module declarations
         run: npm run check:assets
 
+      - name: Check runtime environment access
+        run: node scripts/check-env.mjs
+
       - name: Lint web imports and source
         run: npm run lint
 
@@ -132,14 +149,14 @@ jobs:
         run: npm run build
 
       - name: Production bundle budgets
-        run: npm run check:size
+        run: npm run check:size && node scripts/check-env.mjs --dist
 
       # Use the checked-in fixture for hermetic browser tests.
       - name: E2E build (fixture data root)
         run: npm run build:e2e
 
       - name: Fixture bundle budgets
-        run: npm run check:size
+        run: npm run check:size && node scripts/check-env.mjs --dist
 
       - name: Upload dist artifacts (for downstream e2e job)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

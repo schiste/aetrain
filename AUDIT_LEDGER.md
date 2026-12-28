@@ -6,7 +6,7 @@ Baseline `schiste/aetrain@60f2a74` (main). Each row runs A discovery and design,
 | --- | --- | --- | --- | --- | --- | --- |
 | 1 | 4 Dead code, exports and orphan artifacts | Green | ✓ | ✓ | ✓ | ✓ |
 | 1 | 13 Bundle, dependencies and supply chain | Green | ✓ | ✓ | ✓ | ✓ |
-| 2 | 11 Configuration and secret isolation | Green | | | | |
+| 2 | 11 Configuration and secret isolation | Green | ✓ | ✓ | ✓ | ✓ |
 | 2 | 5 Type safety and input validation | Green | | | | |
 | 2 | 12 Redundant defensive checks | Green | | | | |
 | 2 | 14 Architectural boundaries | Red | | | | |
@@ -121,3 +121,33 @@ Size Limit rejected the production border chunk at 210.87 kB gzip in 0.21 s. Kep
 - Added lossless delta encoding to the private Vite border module, changed the profiling script to the declared Playwright entry, and enabled lint, dependency and production and fixture size gates. No production npm dependencies added.
 - Both typechecks, lint, Knip, reachability, 46 Node test files and both builds passed. Exact equality checked across 56 countries, 594 rings and 41,907 points. Unsupported shapes and precision loss fail the build. No new runtime requests or changes to the external GeoJSON, routing or fallback paths.
 - Production border chunk dropped from 210.87 to 106.20 kB gzip (49.6%). Initial JS measured 72.98 kB production and 71.17 kB fixture. Routing WASM measured 143.56 kB. Chromium loaded the production map and returned Paris results using the local snapshot. The first mocked pointer did not load. The rerun intercepted all pointer requests, blocked service workers and mocked optional remote files as missing. Live R2 was not tested.
+
+## 11 · A · Configuration and secrets
+
+| Baseline location | Evidence and risk | Proposed action |
+| --- | --- | --- |
+| apps/web/src/data/runtime-data.ts:51,148,598 and journey/travel.ts:189 | Different access paths for the data root, entire env potentially materialized by a cast. | Restrict Vite public names to the data root, validate URL at startup, share one value. |
+| src/engine/planner-client.ts:146, data/boot-loader.ts:42,44, workers/journey.worker.ts:17, map/geometry-streaming.ts:109, ui/shell/ae-app.ts:176–317, ui/attribution/ae-attribution.ts:100,106, app-shell/service-worker.ts:124 | Scattered mode checks. Vite PROD and MODE differ for fixture builds. | Keep separate production data, preview and optimized build flags in env.ts. |
+| apps/web/src/app-shell/diagnostics.ts:107,259,303 | Raw query, hash and trip details enter the buffer or console via state/planner-url-state.ts:392,399,437, state/planner-store.ts:264,310,333,502 and workers/planner.worker.ts:246. | Sanitize direct and relayed payloads before emission. Test credentials, travel details and cycles. |
+| packages/rust/aetrain-normalize/src/sncf.rs:2998,3030 | Per-feed calendar budget accepts invalid input by silently reverting to default. | Parse once in configuration and reject invalid overrides. Preserve zero. |
+| packages/rust/aetrain-normalize/src/credentials.rs:192 and fetch.rs:282 | Derived Debug can expose credential-bearing URLs. | Restrict debug output and test with synthetic credentials. |
+| scripts/build-for-pages.sh:40 and scripts/publish-dataset.mjs:178 | Echoes configured URL and arbitrary CLI stderr. | Log safe progress, object and failure context only. |
+| apps/web/scripts/frame-pacing.mjs:6 | HEADED=false enables headed mode. | Parse explicit truth values at CLI startup. |
+
+Startup config, test harnesses, operator CLI inputs, public attribution/booking links and UPDATE_GOLDEN are distinct from application service reads. No server API or authentication tier. Existing Rust credentials boundary keeps file values private. Redacted Gitleaks discovery found 99 false positives in generated regional station arrays (names containing api/key), plus the journey storage key constant. No confirmed credential found.
+
+## 11 · B · Gate evidence
+
+- The source check reported nine browser files and one Rust service in 0.13 s. ESLint rejected a synthetic direct read. Vite rejected an unexpected public variable. The build scan rejected a temporary marker. Scans report paths and line numbers without printing values.
+- Pinned Gitleaks 8.28.0 with SHA-256 verification. Restrict false-positive exceptions to the specific local storage value or regional station pair format. A generated fake API key under the regional path still failed. The clean source directory scan took 1.5 s. A separate local git scan over the shallow checkout took 6.31 s. CI scans checked-out files.
+- Three new diagnostics tests failed before remediation, then passed.
+
+## 11 · C · Changes
+
+- Centralized Vite flags and restricted public configuration to the data URL. Added startup validation for URL schemes, credential-bearing URLs, public keys and profiler booleans. Kept mode-specific imports together because separating flags from dynamic imports caused Vite to emit both boundary datasets. The size gate caught this and both builds now emit only their intended dataset.
+- Rust validates the process-only calendar budget once. An invalid override now fails fetch, run and build startup instead of defaulting. The default remains 50 million service days. Source access debug output and publication logs now omit secrets.
+- Sanitized nested diagnostic payloads, errors, URL text, planner details and relays before buffering or logging. Kept request IDs, counts, timing and original error identity.
+
+## 11 · D · Verification and review
+
+Rust normalize passed 369 tests, six CLI configuration checks, workspace Clippy and formatting. Both TS projects, lint, Knip, 47 Node files, 71 Playwright tests (15 skips), fixture and production builds, budgets and source and dist checks passed. Production dist scan took 0.30 s. Reviewed the diff for public contracts, races and error paths. No worker message, URL or dataset changes. Publish failures retain the original cause without echoing stderr. No live publish performed.

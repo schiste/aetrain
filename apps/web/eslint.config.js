@@ -24,6 +24,18 @@ export default tseslint.config(
     }
   },
   {
+    files: ["src/**/*.ts"],
+    ignores: ["src/config/**", "src/**/*.test.ts"],
+    rules: {
+      "no-restricted-syntax": ["error",
+        {
+          selector: "MemberExpression[object.name='process'][property.name='env'], MemberExpression[object.type='MetaProperty'][property.name='env']",
+          message: "Read browser configuration through src/config."
+        }
+      ]
+    }
+  },
+  {
     // Allowlist for the HTML-injection rule.
     //  - html.ts: the `html` runtime parses its own *static* template literals
     //    into a <template>; interpolated values are bound via DOM APIs.
