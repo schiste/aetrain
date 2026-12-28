@@ -13,7 +13,7 @@ export function cityNames(cities: RawCity[], neighbors: Map<string, Set<string>>
   const names = new Map<string, string>();
   const used = new Set(counts.keys());
   const duplicates = cities.filter((c) => {
-    if (counts.get(c.display_name)! > 1) return true;
+    if (counts.get(c.display_name) !== 1) return true;
     names.set(c.city_id, c.display_name);
     return false;
   });

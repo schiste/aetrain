@@ -78,7 +78,7 @@ export function assertBootArtifact(boot: unknown, context: string): asserts boot
   if (record.version !== BOOT_ARTIFACT_VERSION) {
     throw new Error(`${context}.version ${String(record.version)} is not supported`);
   }
-  if (!Array.isArray(record.countries)) {
+  if (typeof record.dataset_version !== "string" || !Array.isArray(record.countries) || !record.countries.every(c => typeof c === "string")) {
     throw new Error(`${context}.countries must be an array`);
   }
   const cities = record.cities as Record<string, unknown> | undefined;
@@ -89,7 +89,9 @@ export function assertBootArtifact(boot: unknown, context: string): asserts boot
   for (const column of ["id", "name", "country", "lat_e5", "lon_e5", "pop", "interest", "station_count"]) {
     assertColumn(cities[column], cities.count, `${context}.cities.${column}`);
   }
-  if (!Array.isArray(cities.aliases)) {
+  if (!Array.isArray(cities.aliases) || !cities.aliases.every(entry =>
+      Array.isArray(entry) && Number.isInteger(entry[0]) &&
+      Array.isArray(entry[1]) && entry[1].every((item: unknown) => typeof item === "string"))) {
     throw new Error(`${context}.cities.aliases must be an array`);
   }
   for (const column of ["from", "to", "min"]) {
@@ -119,20 +121,25 @@ export function bootArtifactToRecords(boot: BootArtifact): BootRecords {
   const aliasesByIndex = new Map<number, string[]>(boot.cities.aliases);
   const rawCities: RawCity[] = new Array(cities.count);
   for (let index = 0; index < cities.count; index += 1) {
-    const country = countries[cities.country[index]!];
+    const code = cities.country[index];
+    const country = code === undefined ? undefined : countries[code];
     if (country === undefined) {
       throw new Error(`boot city ${index} references unknown country index`);
     }
-    const location = { lat: cities.lat_e5[index]! / 100_000, lon: cities.lon_e5[index]! / 100_000 };
+    const lat = cities.lat_e5[index], lon = cities.lon_e5[index];
+    const id = cities.id[index], name = cities.name[index], count = cities.station_count[index];
+    if (typeof lat !== "number" || typeof lon !== "number" || id === undefined ||
+        name === undefined || count === undefined) throw new Error(`Invalid boot city ${index}`);
+    const location = { lat: lat / 100_000, lon: lon / 100_000 };
     rawCities[index] = {
-      city_id: cities.id[index]!,
-      display_name: cities.name[index]!,
+      city_id: id,
+      display_name: name,
       country_code: country,
       location,
       map_location: location,
       population: cities.pop[index] ?? null,
       interest_score: cities.interest[index] ?? null,
-      station_count: cities.station_count[index]!,
+      station_count: count,
       aliases: aliasesByIndex.get(index) ?? []
     };
   }
@@ -140,17 +147,19 @@ export function bootArtifactToRecords(boot: BootArtifact): BootRecords {
   const rawEdges: RawEdge[] = new Array(edges.count);
   const nightEdges = new Set<number>(edges.night ?? []);
   for (let index = 0; index < edges.count; index += 1) {
-    const from = rawCities[edges.from[index]!];
-    const to = rawCities[edges.to[index]!];
+    const a = edges.from[index], b = edges.to[index], minutes = edges.min[index];
+    const from = a === undefined ? undefined : rawCities[a];
+    const to = b === undefined ? undefined : rawCities[b];
     if (!from || !to) {
       throw new Error(`boot edge ${index} references an unknown city index`);
     }
-    rawEdges[index] = {
+    if (minutes === undefined) throw new Error(`Missing duration for boot edge ${index}`);
+    const edge: RawEdge = {
       from_city_id: from.city_id,
       to_city_id: to.city_id,
-      duration_min: edges.min[index]!
+      duration_min: minutes
     };
-    const edge = rawEdges[index]!;
+    rawEdges[index] = edge;
     const classIndex = edges.class?.[index];
     if (classIndex !== undefined) {
       const label = boot.service_classes?.[classIndex];

@@ -1,3 +1,4 @@
+import { isEvidence, type InterestIndex } from "../journey/interest.ts";
 import type { RawCity, RawEdge } from "../types/planner-dataset.ts";
 import { assertRuntimeCities, assertRuntimeEdges } from "./planner-dataset-contracts.ts";
 import { makeRouteKey } from "./route-keys.ts";
@@ -8,14 +9,36 @@ export interface RegionalNetwork {
   edges: [string, string, number][];
 }
 
-export async function regionalFile<T>(name: string): Promise<T | null> {
+async function regionalFile(name: string): Promise<unknown> {
   const response = await fetch("/regional/" + name + ".json", { signal: AbortSignal.timeout(12000) });
   return response.ok ? response.json() : null;
 }
 
+export async function regionalNetwork(): Promise<RegionalNetwork | null> {
+  const value = await regionalFile("network");
+  if (value === null) return null;
+  if (!value || typeof value !== "object" || !("cities" in value) || !("edges" in value) ||
+      !Array.isArray(value.edges) || !value.edges.every(validEdge)) throw new Error("Invalid regional network");
+  assertRuntimeCities(value.cities, "regional cities");
+  return { cities: value.cities, edges: value.edges };
+}
+
+function validEdge(row: unknown): row is [string, string, number] {
+  return Array.isArray(row) && row.length === 3 && typeof row[0] === "string" &&
+    typeof row[1] === "string" && Number.isFinite(row[2]);
+}
+
+export async function regionalInterest(): Promise<InterestIndex | null> {
+  const value = await regionalFile("interest");
+  if (value === null) return null;
+  if (!value || typeof value !== "object" || Array.isArray(value) || !Object.values(value).every(isEvidence)) {
+    throw new Error("Invalid regional interest data");
+  }
+  return value as InterestIndex;
+}
+
 // Append only. The base station artefact and redirects use the original city indices.
 export function addRegionalNetwork(cities: RawCity[], edges: RawEdge[], extra: RegionalNetwork) {
-  assertRuntimeCities(extra.cities, "regional cities");
   // These IDs belong to the published base and are also used in saved trips.
   // GTFS groups London terminals under one city. Each ride retains its stop.
   const london = extra.cities.find((city) => city.city_id === "london-st-pancras-int-gb-8641c358");
