@@ -322,9 +322,7 @@ function resolveConsoleLevel(): DiagnosticsLevel {
   }
 
   try {
-    const browser = globalThis as typeof globalThis & {
-      location?: { href?: string };
-    };
+    const browser: { location?: Location } = globalThis;
     const url = new URL(browser.location?.href || "http://localhost/");
     const fromQuery = url.searchParams.get("diag");
     if (fromQuery && (KNOWN_LEVELS as readonly string[]).includes(fromQuery)) {
@@ -372,9 +370,9 @@ export function relayDiagnostic(message: unknown, scope: string): boolean {
 
 function isDiagnosticEvent(value: unknown): value is DiagnosticsEvent {
   if (!value || typeof value !== "object") return false;
-  const event = value as Partial<DiagnosticsEvent>;
+  const event = value as Partial<Record<keyof DiagnosticsEvent, unknown>>;
   return Number.isInteger(event.index) && typeof event.iso === "string" && Number.isFinite(event.elapsedMs) &&
     typeof event.scope === "string" && typeof event.message === "string" &&
-    event.level !== undefined && KNOWN_LEVELS.includes(event.level) &&
+    KNOWN_LEVELS.some(level => level === event.level) &&
     (event.data === undefined || (event.data !== null && typeof event.data === "object" && !Array.isArray(event.data)));
 }

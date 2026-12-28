@@ -39,6 +39,12 @@ export default tseslint.config(
     }
   },
   {
+    files: ["src/**/*.ts"],
+    ignores: ["src/**/*.test.ts"],
+    languageOptions: { parserOptions: { project: "./tsconfig.json", tsconfigRootDir: import.meta.dirname } },
+    rules: { "@typescript-eslint/no-unnecessary-condition": "error" }
+  },
+  {
     // Allowlist for the HTML-injection rule.
     //  - html.ts: the `html` runtime parses its own *static* template literals
     //    into a <template>; interpolated values are bound via DOM APIs.

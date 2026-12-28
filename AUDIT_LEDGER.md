@@ -8,7 +8,7 @@ Baseline `schiste/aetrain@60f2a74` (main). Each row runs A discovery and design,
 | 1 | 13 Bundle, dependencies and supply chain | Green | ✓ | ✓ | ✓ | ✓ |
 | 2 | 11 Configuration and secret isolation | Green | ✓ | ✓ | ✓ | ✓ |
 | 2 | 5 Type safety and input validation | Green | ✓ | ✓ | ✓ | ✓ |
-| 2 | 12 Redundant defensive checks | Green | | | | |
+| 2 | 12 Redundant defensive checks | Green | ✓ | ✓ | ✓ | ✓ |
 | 2 | 14 Architectural boundaries | Red | | | | |
 | 3 | 1 State machines | Red | | | | |
 | 3 | 7 Error handling | Green | | | | |
@@ -217,3 +217,51 @@ The TypeScript AST check enumerated 172 non-null assertions, 7 double casts and 
 - 511 Rust tests, workspace Clippy and formatting passed. Verified 30,033 nodes, 100,808 edges, 239 timetable shards, 228 atlas tiles, 27,275 atlas stations, 643 overview tiles and 17,988 snapshot stations. Station parser verification used a mock city table. The production smoke check used a mocked pointer to the checked-in snapshot.
 - Reviewed worker request IDs, transfer buffers, rollback on rejected input, indexed routing, public data shape and CLI write ordering. No published exports, routes or wire formats changed. Malformed sources fail at the relevant adapter. Existing optional data fallbacks remain.
 - Both TypeScript projects, ESLint, fast source gates, 51 web test files, both builds, gzip checks and 71 Playwright tests passed with 15 project-specific skips.
+
+## 12 · A · Redundant checks
+
+The type-aware scan found 63 candidates under `apps/web/src`. Below, paths are relative to that directory.
+
+- `app-shell/diagnostics.ts:328,379` Runtime availability, mutation or cancellation can differ from static narrowing. Model optional capabilities or re-read state at use time.
+- `config/env.ts:3,4,5,6` Runtime availability, mutation or cancellation can differ from static narrowing. Model optional capabilities or re-read state at use time.
+- `data/edge-geometry-artifacts.ts:212` Some input checks occur after typing. Distinguish untrusted ingress from validated values so malformed data still fails and required fields need no fallback.
+- `data/geometry-tiles.ts:74` Some input checks occur after typing. Distinguish untrusted ingress from validated values so malformed data still fails and required fields need no fallback.
+- `data/itinerary.ts:208` Runtime availability, mutation or cancellation can differ from static narrowing. Model optional capabilities or re-read state at use time.
+- `data/planner-snapshot.ts:41` Some input checks occur after typing. Distinguish untrusted ingress from validated values so malformed data still fails and required fields need no fallback.
+- `data/production-adapter.ts:69,92` Some input checks occur after typing. Distinguish untrusted ingress from validated values so malformed data still fails and required fields need no fallback.
+- `data/runtime-data.ts:331,347,348,407` Some input checks occur after typing. Distinguish untrusted ingress from validated values so malformed data still fails and required fields need no fallback.
+- `data/service-pattern-artifacts.ts:186` Some input checks occur after typing. Distinguish untrusted ingress from validated values so malformed data still fails and required fields need no fallback.
+- `engine/planner-client.ts:278,349,370,371,372,373,410,423` Some input checks occur after typing. Distinguish untrusted ingress from validated values so malformed data still fails and required fields need no fallback.
+- `engine/planner-core.ts:147` Redundant fallback on a required field can conceal incorrect internal state. Use the validated value.
+- `engine/planner-wasm-adapter.ts:600` Redundant fallback on a required field can conceal incorrect internal state. Use the validated value.
+- `map/geometry-streaming.ts:109` Runtime availability, mutation or cancellation can differ from static narrowing. Model optional capabilities or re-read state at use time.
+- `map/landmass-model.ts:18,23` Redundant fallback on a required field can conceal incorrect internal state. Use the validated value.
+- `map/surface-animation.ts:21` Runtime availability, mutation or cancellation can differ from static narrowing. Model optional capabilities or re-read state at use time.
+- `map/surface-context.ts:235` Redundant fallback on a required field can conceal incorrect internal state. Use the validated value.
+- `map/surface-draw-utils.ts:84` Redundant fallback on a required field can conceal incorrect internal state. Use the validated value.
+- `state/planner-store.ts:229,393,394,605` Redundant fallback on a required field can conceal incorrect internal state. Use the validated value.
+- `state/planner-url-state.ts:183` Redundant fallback on a required field can conceal incorrect internal state. Use the validated value.
+- `ui/components/ae-debug-toggles.ts:73,91,103,166,186` Runtime availability, mutation or cancellation can differ from static narrowing. Model optional capabilities or re-read state at use time.
+- `ui/components/ae-filters.ts:355` Redundant fallback on a required field can conceal incorrect internal state. Use the validated value.
+- `ui/components/ae-journey.ts:56` Redundant fallback on a required field can conceal incorrect internal state. Use the validated value.
+- `ui/components/ae-search.ts:326` Redundant fallback on a required field can conceal incorrect internal state. Use the validated value.
+- `ui/runtime/debug-mode.ts:32` Runtime availability, mutation or cancellation can differ from static narrowing. Model optional capabilities or re-read state at use time.
+- `ui/runtime/html.ts:210` Some input checks occur after typing. Distinguish untrusted ingress from validated values so malformed data still fails and required fields need no fallback.
+- `ui/shell/ae-app.ts:809` Runtime availability, mutation or cancellation can differ from static narrowing. Model optional capabilities or re-read state at use time.
+- `ui/shell/rail-atlas.ts:73,138` Runtime availability, mutation or cancellation can differ from static narrowing. Model optional capabilities or re-read state at use time.
+- `workers/planner.worker.ts:97,187,241` Redundant dispatch comparisons or defaults obscure coverage. Use narrowed variants and preserve malformed-request handling.
+- `workers/runtime-data.worker.ts:70,280` Redundant dispatch comparisons or defaults obscure coverage. Use narrowed variants and preserve malformed-request handling.
+- `packages/rust/aetrain-dataset/src/lib.rs:419,426` The offset count check at 401 proves both offsets exist. Defaulting to zero hides the invariant. Use the verified indexes. Keep optional NeTEx fields, nullable legacy input and CLI ingress checks. No billing or SQL layer.
+
+## 12 · B · Gate evidence
+
+Typed ESLint reported 63 conditions, including always-truthy maps in the routing engine. CI now fails on unnecessary conditions. The complementary syntax check caught all six route-map defaults in 1.39 s. Full type analysis takes longer than two seconds.
+
+## 12 · C · Changes
+
+- Reused validated graph, worker and artifact types, removed redundant route, metadata and view defaults and made the booking fallback explicit. The CSR count guarantees a sentinel even for zero cities.
+- Kept unknown-input checks, browser capability detection, storage failure handling and fresh cancellation reads after asynchronous work. No blanket lint exceptions.
+
+## 12 · D · Verification and review
+
+Both TS projects, all 51 web test files, lint, source gates, Rust dataset tests (9), formatting and scoped Clippy passed. Rebuilt WASM, both site builds and size checks. Production search passed with a local dataset pointer, optional remote resources unavailable and service workers blocked. Playwright passed 27 routing, failure and streaming checks with one desktop-only test skipped on mobile. Reviewed placeholder encoding, malformed messages, request correlation, abort races, diagnostics and URL restoration. No wire or route changes.
