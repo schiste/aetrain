@@ -102,7 +102,7 @@ export function getFrame(ctx: SurfaceContext): MapFrame {
   return ctx.currentFrame;
 }
 
-export function syncSurfaceFrame(ctx: SurfaceContext, frame: { pixelRatio: number; size: MapSize }): void {
+function syncSurfaceFrame(ctx: SurfaceContext, frame: { pixelRatio: number; size: MapSize }): void {
   ctx.surfaceRoot.style.width = `${frame.size.x}px`;
   ctx.surfaceRoot.style.height = `${frame.size.y}px`;
 
@@ -147,7 +147,7 @@ export function getRenderPlan(ctx: SurfaceContext,
   return plan;
 }
 
-export function buildRenderPlan(ctx: SurfaceContext,
+function buildRenderPlan(ctx: SurfaceContext,
   frame: MapFrame,
   plannerState: MapPlannerState,
   options: { includeLabels?: boolean } = {}
@@ -344,20 +344,20 @@ export function buildRenderPlan(ctx: SurfaceContext,
   };
 }
 
-export function markerRadius(interest: number, zoom: number): number {
+function markerRadius(interest: number, zoom: number): number {
   const base = interest >= 9 ? 6 : interest >= 7 ? 4.5 : interest >= 5 ? 3.5 : 2.5;
   const zoomFactor = zoom <= 4 ? 0.8 : zoom <= 6 ? 1 : zoom <= 8 ? 1.3 : 1.6;
   return Math.max(2, Math.round(base * zoomFactor));
 }
 
-export function markerColor(interest: number): string {
+function markerColor(interest: number): string {
   if (interest >= 9) return "#f59e0b";
   if (interest >= 7) return "#38bdf8";
   if (interest >= 5) return "#94a3b8";
   return "#475569";
 }
 
-export function markerStyle(
+function markerStyle(
   city: PlannerCity,
   zoom: number,
   inTrip: boolean,
@@ -383,7 +383,7 @@ export function markerStyle(
   };
 }
 
-export function routeIntermediateCitySet(
+function routeIntermediateCitySet(
   segments: readonly (PlannerSegment | null)[]
 ): Set<string> {
   const routeCities = new Set<string>();

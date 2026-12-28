@@ -99,7 +99,7 @@ export function applyLabels(ctx: SurfaceContext, labels: InternalLabelCandidate[
   }
 }
 
-export function ensureLabelPool(ctx: SurfaceContext, count: number): void {
+function ensureLabelPool(ctx: SurfaceContext, count: number): void {
   while (ctx.labelPool.length < count) {
     const node = document.createElement("div");
     node.style.position = "absolute";

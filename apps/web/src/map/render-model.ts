@@ -193,18 +193,11 @@ export function hitTestSpatialGrid<T extends SpatialGridEntry>(
 
 /** Cubic smoothstep — eases in and out, derivative 0 at both ends. Used
  *  for per-city fade curves so dots ramp in/out without a visible pop. */
-export function smoothstep(t: number): number {
+function smoothstep(t: number): number {
   if (t <= 0) return 0;
   if (t >= 1) return 1;
   return t * t * (3 - 2 * t);
 }
-
-/** A zoom → population-threshold curve (in thousands). The surface is given
- *  one of these via dependency injection (mirroring `LabelThresholdFn`) so
- *  it can gate city dots against the *live* camera zoom without baking the
- *  product's population logic into the renderer. See
- *  `state/auto-pop-scale.ts` for the concrete implementation. */
-export type AutoPopThresholdFn = (zoom: number) => number;
 
 /** Smoothstepped opacity for a city dot based on how its population sits
  *  relative to the current threshold, in [0, 1]. Drives the soft edge as

@@ -16,7 +16,7 @@ import { now, roundMs } from "./surface-util.ts";
 // while the camera moves). Used to scope both the info-log throttle and the
 // per-frame metric sampling — one-off reasons (load, settle, resize, …) are
 // never throttled.
-export function isHotRenderReason(reason: string): boolean {
+function isHotRenderReason(reason: string): boolean {
   return reason === "planner-state" || reason === "wheel-zoom" || reason === "pointer-pan";
 }
 
@@ -128,7 +128,7 @@ export function flushRender(ctx: SurfaceContext): void {
   emitRenderDiagnostics(ctx, reason, dirty, now() - startedAt, frame, ctx.lastRenderStats);
 }
 
-export function emitRenderDiagnostics(ctx: SurfaceContext,
+function emitRenderDiagnostics(ctx: SurfaceContext,
   reason: string,
   dirty: DirtyFlags,
   durationMs: number,

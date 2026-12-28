@@ -24,7 +24,7 @@ export function drawCities(ctx: SurfaceContext, frame: MapFrame, visibleCities: 
   drawKeyboardFocusRing(ctx, visibleCities);
 }
 
-export function drawStations(ctx: SurfaceContext, frame: MapFrame): void {
+function drawStations(ctx: SurfaceContext, frame: MapFrame): void {
   if (ctx.preparedStations.length === 0 || frame.zoom <= STATION_LAYER_MIN_ZOOM) {
     return;
   }
@@ -50,7 +50,7 @@ export function drawStations(ctx: SurfaceContext, frame: MapFrame): void {
   ctx.cityContext.restore();
 }
 
-export function drawKeyboardFocusRing(ctx: SurfaceContext, visibleCities: VisibleCity[]): void {
+function drawKeyboardFocusRing(ctx: SurfaceContext, visibleCities: VisibleCity[]): void {
   if (!ctx.keyboardNavActive || !ctx.keyboardFocusedCityId) return;
   const target = visibleCities.find(
     (entry) => entry.city.id === ctx.keyboardFocusedCityId
@@ -74,7 +74,7 @@ export function drawKeyboardFocusRing(ctx: SurfaceContext, visibleCities: Visibl
   ctx.cityContext.restore();
 }
 
-export function drawMarker(ctx: SurfaceContext, visibleCity: VisibleCity, style: MarkerStyle): void {
+function drawMarker(ctx: SurfaceContext, visibleCity: VisibleCity, style: MarkerStyle): void {
   ctx.cityContext.save();
   ctx.cityContext.beginPath();
   ctx.cityContext.arc(visibleCity.x, visibleCity.y, style.radius, 0, Math.PI * 2);
