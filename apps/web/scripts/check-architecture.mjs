@@ -1,0 +1,25 @@
+import { globSync, readFileSync } from "node:fs";
+
+function fail(file, line, message) {
+  console.error(`${file}:${line} ${message}`);
+  process.exitCode = 1;
+}
+
+for (const file of globSync("src/{map,ui,journey}/**/*.ts")) {
+  if (file.endsWith(".test.ts")) continue;
+  const source = readFileSync(file, "utf8");
+  for (const match of source.matchAll(/\bfetch\s*\(/g)) {
+    fail(file, source.slice(0, match.index).split("\n").length, "Move transport into a data adapter");
+  }
+}
+
+for (const file of globSync("../../packages/rust/aetrain-{domain,routing}/Cargo.toml")) {
+  let dependencies = false;
+  readFileSync(file, "utf8").split("\n").forEach((line, index) => {
+    if (line.startsWith("[")) dependencies = line.trim() === "[dependencies]";
+    const name = line.match(/^([\w-]+)\s*=/)?.[1];
+    if (dependencies && name && !["serde", "unicode-normalization"].includes(name)) {
+      fail(file, index + 1, `Review ${name} before introducing it to the core`);
+    }
+  });
+}

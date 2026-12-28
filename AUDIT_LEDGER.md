@@ -9,7 +9,7 @@ Baseline `schiste/aetrain@60f2a74` (main). Each row runs A discovery and design,
 | 2 | 11 Configuration and secret isolation | Green | ✓ | ✓ | ✓ | ✓ |
 | 2 | 5 Type safety and input validation | Green | ✓ | ✓ | ✓ | ✓ |
 | 2 | 12 Redundant defensive checks | Green | ✓ | ✓ | ✓ | ✓ |
-| 2 | 14 Architectural boundaries | Red | | | | |
+| 2 | 14 Architectural boundaries | Red | ✓ | ✓ | ✓ | ✓ |
 | 3 | 1 State machines | Red | | | | |
 | 3 | 7 Error handling | Green | | | | |
 | 3 | 8 Concurrency | Red | | | | |
@@ -265,3 +265,31 @@ Typed ESLint reported 63 conditions, including always-truthy maps in the routing
 ## 12 · D · Verification and review
 
 Both TS projects, all 51 web test files, lint, source gates, Rust dataset tests (9), formatting and scoped Clippy passed. Rebuilt WASM, both site builds and size checks. Production search passed with a local dataset pointer, optional remote resources unavailable and service workers blocked. Playwright passed 27 routing, failure and streaming checks with one desktop-only test skipped on mobile. Reviewed placeholder encoding, malformed messages, request correlation, abort races, diagnostics and URL restoration. No wire or route changes.
+
+## 14 · A · Dependency manifest and design review
+
+Paths under `apps/web/src`. A static TS graph found no runtime-only cycles. Including types exposed two cycles.
+
+| Location | Risk | Target |
+| --- | --- | --- |
+| state/planner-store.ts:3 and state/planner-url-state.ts:4,15, ui/components/ae-trip-timeline.ts:11 | Store and timeline depend on URL serialization for a domain limit, serializer depends on store. | Move days limit to a leaf state module shared by all three. Keep v1/v2 parsing and clamping identical. |
+| map/surface-context.ts:1 and map/surface-hit-test.ts:2,5 | Mutual dependency couples hit shapes to implementation. | Put StationHit in surface-types and keep hit testing dependent on its context. |
+| ui/shell/rail-atlas.ts:61,92 | View fetches and decodes atlas files. Raw Response objects escape transport. | Supply typed station, tiles and path readers. Keep per-view coalescing, retries, viewport generations and disposal. |
+| ui/shell/preview-infrastructure.ts:36 | View knows preview file layout and validation. | Use a typed country-track reader. Preserve abort, fit and close behavior. |
+| map/geometry-streaming.ts:105, map/snapshot-stations.ts:15 | Canvas orchestration fetches untrusted JSON. | Load overview by version, stations by version and city index. Leave zoom, signals, timeouts and Path2D creation in the map layer. |
+| packages/rust/aetrain-domain/Cargo.toml:7, aetrain-routing/Cargo.toml:7 | Pure Rust libraries depend on serialization or Unicode primitives. Future HTTP or storage imports would invert the layer. | Protect via dependency checks. No controllers, SDKs or ORM. |
+
+Planner review before implementation (GPT-6). Approved direction is view → data loader → existing pure parser. Each loader accepts an AbortSignal and returns only decoded data or a rejected promise. No retries, caches or response objects in the new transport interface. Preserve deployed filenames, paths, encoding and existing fallback choices. Domain, state and data must not import UI or workers. UI runtime may import type-only AppContext contracts and pure formatting helpers. Journey interest and landmass model are pure leaf modules. Composition at the shell stays explicit. Include type edges when checking cycles.
+
+## 14 · B · Gate evidence
+
+The source check caught five direct requests in 0.10 s. Dependency-cruiser took 1.82 s and identified the two cycles. Also reviewed its four journey findings. `workers/journey.worker.ts:3–4` is the timetable worker for that same feature, `ui/components/ae-trip-list.ts:16` consumes the public starter policy, and `ui/components/ae-journey.ts:7` imports the launch stylesheet. Documented those entry points in the rule. All other journey internals are private to the feature.
+
+## 14 · C · Changes
+
+Two shared type and constant extractions broke both cycles. Map and atlas readers now own URLs, response checks and parsing. The canvas and shell still own rendering, timing, abort signals, generation counters and cache lifetime.
+
+## 14 · D · Verification and review
+
+The gate reports zero violations across 140 modules and 533 dependencies. Both typechecks, lint, 53 test files, source gates, release and fixture builds, gzip checks and mocked production search passed. Reviewed URL encoding, optional layers, error propagation, cancellations and stale response guards. Preview infrastructure used simulated responses because the optional Europe preview dataset is absent.
+Six desktop and mobile Playwright checks passed for map streaming, search, sharing, reload and diagnostics.
