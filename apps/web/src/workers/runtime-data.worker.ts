@@ -22,30 +22,9 @@ import {
   type RuntimePlaceChunkResult
 } from "../data/runtime-place-artifacts.ts";
 
-interface IncomingMessage {
-  type?: string;
-  basePaths?: string[];
-  requestId?: string;
-  /** Set when the load-edge-geometries message wants viewport-filtered
-   *  fetching. The chunk-bbox manifest field gates the actual filter;
-   *  see selectVisibleChunks in edge-geometry-artifacts.ts. */
-  viewport?: import("../data/edge-geometry-artifacts.ts").EdgeGeometryBoundingBox;
-  /** Files already fetched on previous load-edge-geometries calls;
-   *  the worker treats these as cache hits and skips them. */
-  seenChunkFiles?: string[];
-  /** When true, the worker emits one `geometry-chunk` message per chunk
-   *  as each fetch resolves (resolution order) and OMITS the combined
-   *  geometries from the final `ok` message to avoid a second large
-   *  structured clone. When false/absent it keeps the legacy single
-   *  combined-payload contract. */
-  stream?: boolean;
-  /** load-runtime-places: which place-layer manifest to load
-   *  (`service-places.manifest.json` or `registry-places.manifest.json`). */
-  manifestFile?: string;
-  /** load-runtime-places: echoed back on chunk + terminal messages so the
-   *  caller can route a shared worker channel to the right layer. */
-  layerId?: string;
-}
+import { parseRuntimeRequest, replyAddress } from "./message-guards.ts";
+
+type IncomingMessage = ReturnType<typeof parseRuntimeRequest>;
 
 interface FetchAssetError extends Error {
   artifactStatus?: number;
@@ -65,8 +44,14 @@ installRelayHook((event) => {
   self.postMessage({ __aetrain_diag: event });
 });
 
-self.addEventListener("message", async (event: MessageEvent<IncomingMessage>) => {
-  const message: IncomingMessage = event.data || {};
+self.addEventListener("message", async (event: MessageEvent<unknown>) => {
+  let message: IncomingMessage;
+  try {
+    message = parseRuntimeRequest(event.data);
+  } catch (error) {
+    self.postMessage({ ...replyAddress(event.data), ok: false, error: serializeError(error) });
+    return;
+  }
   if (message.type === "load-production-dataset") {
     await handleLoadDataset(message);
     return;
@@ -89,7 +74,7 @@ self.addEventListener("message", async (event: MessageEvent<IncomingMessage>) =>
 });
 
 async function handleLoadDataset(message: IncomingMessage): Promise<void> {
-  const basePaths: string[] = message.basePaths ?? [];
+  const basePaths = message.basePaths;
   const requestId = message.requestId;
   diagnostics.info("received runtime data worker dataset request", {
     request_id: requestId,
@@ -134,13 +119,13 @@ async function handleLoadDataset(message: IncomingMessage): Promise<void> {
 }
 
 async function handleLoadGeometries(message: IncomingMessage): Promise<void> {
-  const basePaths: string[] = message.basePaths ?? [];
+  const basePaths = message.basePaths;
   const requestId = message.requestId;
   const viewport = message.viewport;
   const seenChunkFiles = message.seenChunkFiles
     ? new Set<string>(message.seenChunkFiles)
     : undefined;
-  const stream = Boolean(message.stream);
+  const stream = message.stream;
   diagnostics.info("received runtime data worker geometry request", {
     request_id: requestId,
     base_path_count: basePaths.length,
@@ -211,12 +196,12 @@ async function handleLoadGeometries(message: IncomingMessage): Promise<void> {
 }
 
 async function handleLoadServices(message: IncomingMessage): Promise<void> {
-  const basePaths: string[] = message.basePaths ?? [];
+  const basePaths = message.basePaths;
   const requestId = message.requestId;
   const seenChunkFiles = message.seenChunkFiles
     ? new Set<string>(message.seenChunkFiles)
     : undefined;
-  const stream = Boolean(message.stream);
+  const stream = message.stream;
   diagnostics.info("received runtime data worker service request", {
     request_id: requestId,
     base_path_count: basePaths.length,
@@ -276,8 +261,10 @@ async function handleLoadServices(message: IncomingMessage): Promise<void> {
   }
 }
 
-async function handleLoadRuntimePlaces(message: IncomingMessage): Promise<void> {
-  const basePaths: string[] = message.basePaths ?? [];
+async function handleLoadRuntimePlaces(
+  message: Extract<IncomingMessage, { type: "load-runtime-places" }>
+): Promise<void> {
+  const basePaths = message.basePaths;
   const requestId = message.requestId;
   const manifestFile = message.manifestFile;
   // layerId is opaque to the worker — it just echoes it back so the caller can
@@ -286,7 +273,7 @@ async function handleLoadRuntimePlaces(message: IncomingMessage): Promise<void> 
   const seenChunkFiles = message.seenChunkFiles
     ? new Set<string>(message.seenChunkFiles)
     : undefined;
-  const stream = Boolean(message.stream);
+  const stream = message.stream;
   diagnostics.info("received runtime data worker place request", {
     request_id: requestId,
     layer_id: layerId ?? null,
@@ -295,19 +282,6 @@ async function handleLoadRuntimePlaces(message: IncomingMessage): Promise<void> 
     already_loaded_count: seenChunkFiles?.size ?? 0,
     streaming: stream
   });
-
-  if (!manifestFile) {
-    // The place layers are addressed by manifest file; without one there is
-    // nothing to load. Treat as a hard error so the caller surfaces the bug
-    // rather than silently rendering an empty layer.
-    const error = new Error("load-runtime-places requires a manifestFile");
-    diagnostics.error("runtime data worker place request missing manifestFile", {
-      request_id: requestId,
-      layer_id: layerId ?? null
-    });
-    self.postMessage({ requestId, ok: false, layerId, error: serializeError(error) });
-    return;
-  }
 
   try {
     const result = await diagnostics.timeAsync(
@@ -387,8 +361,7 @@ async function fetchOptionalJsonWithFallback<T>(
       assertShape(json, `${basePath}${fileName}`);
       return { basePath, json };
     } catch (error) {
-      const status = (error as FetchAssetError | null)?.artifactStatus;
-      if (status !== 404) {
+      if (!(error instanceof Error && "artifactStatus" in error && error.artifactStatus === 404)) {
         sawNonNotFoundError = true;
         lastError = error;
       }
@@ -460,10 +433,6 @@ async function fetchJsonFromBasePath(
 }
 
 function serializeError(error: unknown): SerializedError {
-  const candidate = error as { name?: unknown; message?: unknown; stack?: unknown } | null;
-  return {
-    name: typeof candidate?.name === "string" ? candidate.name : "Error",
-    message: typeof candidate?.message === "string" ? candidate.message : String(error),
-    stack: typeof candidate?.stack === "string" ? candidate.stack : null
-  };
+  const summary = summarizeError(error);
+  return { ...summary, stack: summary.stack ?? null };
 }

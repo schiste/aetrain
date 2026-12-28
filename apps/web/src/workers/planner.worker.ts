@@ -8,62 +8,21 @@ import { createWasmPlannerModel } from "../engine/planner-wasm-adapter.ts";
 import { prewarmWasm } from "../../../../packages/ts/web-bindings/src/index.ts";
 import {
   PLANNER_WORKER_MESSAGE_TYPES,
-  serializePlannerError,
-  type PlannerWorkerMessageType
+  serializePlannerError
 } from "../engine/planner-protocol.ts";
 import type {
   PlannerArtifacts,
   PlannerCity,
-  PlannerRouteData,
-  RawEdgeGeometries
+  PlannerRouteData
 } from "../types/planner-dataset.ts";
 import type {
   PlannerEngineKind,
   PlannerModel
 } from "../types/planner-engine.ts";
 
-import { decodeSnapshot } from "../data/planner-snapshot.ts";
+import { parseSnapshot, decodeSnapshot } from "../data/planner-snapshot.ts";
 
-interface InitializePayload {
-  snapshot?: ArrayBuffer;
-  reusePairs?: boolean;
-  cities?: PlannerCity[];
-  routeData?: PlannerRouteData;
-  plannerArtifacts?: PlannerArtifacts;
-}
-
-interface DeriveTripPayload {
-  trip?: string[];
-}
-
-interface SearchCitiesPayload {
-  query?: string;
-  limit?: number;
-}
-
-interface SetTransferPenaltyPayload {
-  minutes?: number;
-}
-
-interface AugmentGeometryPayload {
-  rawEdgeGeometries?: RawEdgeGeometries;
-}
-
-interface ReleaseGeometryPayload {
-  pairs?: Array<[string, string]>;
-}
-
-interface IncomingMessage {
-  type?: PlannerWorkerMessageType;
-  requestId?: string;
-  payload?:
-    | InitializePayload
-    | DeriveTripPayload
-    | SearchCitiesPayload
-    | SetTransferPenaltyPayload
-    | AugmentGeometryPayload
-    | ReleaseGeometryPayload;
-}
+import { parsePlannerRequest, replyAddress } from "./message-guards.ts";
 
 const diagnostics = createDiagnostics("web/worker/planner");
 // Relay every event emitted in this worker's diagnostics store to the
@@ -100,23 +59,23 @@ void prewarmWasm()
     });
   });
 
-self.addEventListener("message", async (event: MessageEvent<IncomingMessage>) => {
-  const message: IncomingMessage = event.data || {};
+self.addEventListener("message", async (event: MessageEvent<unknown>) => {
   const startedAt = now();
-  diagnostics.debug("planner worker received message", {
-    request_id: message.requestId || null,
-    type: message.type || null
-  });
-
+  let message: ReturnType<typeof parsePlannerRequest> | undefined;
   try {
+    message = parsePlannerRequest(event.data);
+    diagnostics.debug("planner worker received message", {
+      request_id: message.requestId,
+      type: message.type
+    });
     if (message.type === PLANNER_WORKER_MESSAGE_TYPES.INITIALIZE) {
-      const payload = (message.payload as InitializePayload | undefined) || {};
+      const payload = message.payload;
       const { cities, plannerArtifacts, routeData } = payload.snapshot
-        ? decodeSnapshot(JSON.parse(new TextDecoder().decode(payload.snapshot)), true)
+        ? decodeSnapshot(parseSnapshot(payload.snapshot), true)
         : payload;
       const built = await buildModel(
-        cities || [],
-        routeData || {},
+        cities,
+        routeData,
         plannerArtifacts || {}
       );
       model = built.model;
@@ -159,8 +118,7 @@ self.addEventListener("message", async (event: MessageEvent<IncomingMessage>) =>
         throw new Error("Planner worker is not initialized");
       }
 
-      const payload = (message.payload as DeriveTripPayload | undefined) || {};
-      const trip = payload.trip || [];
+      const { trip } = message.payload;
       const derived = model.deriveTripPlan(trip);
       diagnostics.info("planner worker derived trip plan", {
         request_id: message.requestId,
@@ -178,8 +136,7 @@ self.addEventListener("message", async (event: MessageEvent<IncomingMessage>) =>
       if (!model) {
         throw new Error("Planner worker is not initialized");
       }
-      const payload = (message.payload as SetTransferPenaltyPayload | undefined) || {};
-      model.setTransferPenalty(payload.minutes ?? 0);
+      model.setTransferPenalty(message.payload.minutes);
       postSuccess(message.requestId, { minutes: model.transferPenaltyMin });
       return;
     }
@@ -189,11 +146,7 @@ self.addEventListener("message", async (event: MessageEvent<IncomingMessage>) =>
         throw new Error("Planner worker is not initialized");
       }
 
-      const payload = (message.payload as AugmentGeometryPayload | undefined) || {};
-      const rawEdgeGeometries = payload.rawEdgeGeometries;
-      if (!rawEdgeGeometries) {
-        throw new Error("augment-geometry payload missing rawEdgeGeometries");
-      }
+      const { rawEdgeGeometries } = message.payload;
       const touchedEdges = model.augmentGeometry(rawEdgeGeometries);
       diagnostics.info("planner worker augmented geometry", {
         request_id: message.requestId,
@@ -219,11 +172,11 @@ self.addEventListener("message", async (event: MessageEvent<IncomingMessage>) =>
         throw new Error("Planner worker is not initialized");
       }
 
-      const payload = (message.payload as ReleaseGeometryPayload | undefined) || {};
-      const touchedEdges = model.releaseGeometry(payload.pairs ?? []);
+      const { pairs } = message.payload;
+      const touchedEdges = model.releaseGeometry(pairs);
       diagnostics.info("planner worker released geometry", {
         request_id: message.requestId,
-        pair_count: payload.pairs?.length ?? 0,
+        pair_count: pairs.length,
         touched_edge_count: touchedEdges.length,
         duration_ms: elapsedSince(startedAt)
       });
@@ -236,9 +189,7 @@ self.addEventListener("message", async (event: MessageEvent<IncomingMessage>) =>
         throw new Error("Planner worker is not initialized");
       }
 
-      const payload = (message.payload as SearchCitiesPayload | undefined) || {};
-      const query = payload.query || "";
-      const limit = payload.limit || 14;
+      const { query, limit } = message.payload;
       const results = model.searchCities(query, limit);
       diagnostics.info("planner worker searched cities", {
         request_id: message.requestId,
@@ -252,15 +203,16 @@ self.addEventListener("message", async (event: MessageEvent<IncomingMessage>) =>
       return;
     }
   } catch (error) {
+    const { requestId } = replyAddress(event.data);
     diagnostics.error("planner worker failed", {
-      request_id: message.requestId || null,
-      type: message.type || null,
+      request_id: requestId ?? null,
+      type: message?.type ?? null,
       duration_ms: elapsedSince(startedAt),
       error: summarizeError(error)
     });
     self.postMessage({
       ok: false,
-      requestId: message.requestId,
+      requestId,
       error: serializePlannerError(error)
     });
   }
@@ -294,7 +246,7 @@ async function buildModel(
   }
 }
 
-function postSuccess(requestId: string | undefined, payload: unknown): void {
+function postSuccess(requestId: string, payload: unknown): void {
   self.postMessage({
     ok: true,
     requestId,

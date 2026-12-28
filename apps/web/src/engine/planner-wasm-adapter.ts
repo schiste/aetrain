@@ -1,3 +1,4 @@
+import { required } from "../lib/required.ts";
 // WASM-backed PlannerModel implementation. Phase 1.4 of the WASM migration:
 // the adapter speaks the same PlannerModel surface that planner-core.ts
 // implements, so callers (the worker, the inline fallback path, tests) can
@@ -154,7 +155,7 @@ export async function createWasmPlannerModel(
       for (let i = 0; i < indexed.rows.length; i += 4) {
         const pair = indexed.pairAt(i / 4);
         edges.push({ ...pair, key: makeRouteKey(pair.from, pair.to),
-          fromIndex: indexed.rows[i]!, toIndex: indexed.rows[i + 1]! });
+          fromIndex: required(indexed.rows[i], "route column"), toIndex: required(indexed.rows[i + 1], "route column") });
       }
     }
     return edges;
@@ -167,8 +168,8 @@ export async function createWasmPlannerModel(
     const rows: PlannerAdjacencyEntry[][] = Array.from({ length: cities.length }, () => []);
     for (const edge of edgeView()) {
       const common = { t: edge.minutes, changes: edge.changes, isStubGeometry: edge.isStubGeometry };
-      rows[edge.fromIndex]!.push({ ...common, toIndex: edge.toIndex, geometry: edge.geometry });
-      rows[edge.toIndex]!.push({ ...common, toIndex: edge.fromIndex, geometry: reverseGeometry(edge.geometry) });
+      required(rows[edge.fromIndex], "origin row").push({ ...common, toIndex: edge.toIndex, geometry: edge.geometry });
+      required(rows[edge.toIndex], "destination row").push({ ...common, toIndex: edge.fromIndex, geometry: reverseGeometry(edge.geometry) });
     }
     return adjacencyView = rows;
   }
