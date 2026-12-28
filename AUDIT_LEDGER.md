@@ -10,7 +10,7 @@ Baseline `schiste/aetrain@60f2a74` (main). Each row runs A discovery and design,
 | 2 | 5 Type safety and input validation | Green | ✓ | ✓ | ✓ | ✓ |
 | 2 | 12 Redundant defensive checks | Green | ✓ | ✓ | ✓ | ✓ |
 | 2 | 14 Architectural boundaries | Red | ✓ | ✓ | ✓ | ✓ |
-| 3 | 1 State machines | Red | | | | |
+| 3 | 1 State machines | Red | ✓ | ✓ | ✓ | ✓ |
 | 3 | 7 Error handling | Green | | | | |
 | 3 | 8 Concurrency | Red | | | | |
 | 3 | 9 Business rules and semantic drift | Red | | | | |
@@ -293,3 +293,35 @@ Two shared type and constant extractions broke both cycles. Map and atlas reader
 
 The gate reports zero violations across 140 modules and 533 dependencies. Both typechecks, lint, 53 test files, source gates, release and fixture builds, gzip checks and mocked production search passed. Reviewed URL encoding, optional layers, error propagation, cancellations and stale response guards. Preview infrastructure used simulated responses because the optional Europe preview dataset is absent.
 Six desktop and mobile Playwright checks passed for map streaming, search, sharing, reload and diagnostics.
+
+## 1 · A · Lifecycle manifest and transition review
+
+- `apps/web/src/journey/panel.ts:48–63,465–509,568–572,617` Three booleans permit loaded without request or updates after disposal. Encode guide phase and distinguish curated fallback from full data. Show retry on fallback.
+- `apps/web/src/ui/shell/ae-app.ts:72–96,148–155,480,627–634` Independent initialized, in-flight and active references allow an old boot to publish resources after disconnect. Scope ownership to the mounted host and discard stale completions.
+- `apps/web/src/ui/shell/map-loading.ts:48–66` uses an intentional concurrent ref count. `ui/components/ae-search.ts:52–63` tracks distinct DOM setup, text typed during boot and delayed spinner visibility. `engine/request-dispatcher.ts:49` has a single busy flag. Exclude these and independent toggles. `packages/rust/aetrain-normalize/src/pipeline/authority_gaps.rs:428–434` reports independent observations of network availability and route evidence, not job stages. No server events or payment mutations.
+
+Planner transition review (GPT-6) approved before changes. A resolved guide is used only while mounted. A shell boot owns its cleanup until disposed. Stale results are ignored at the adapter and never applied to a replacement.
+
+| State | Event | Next |
+| --- | --- | --- |
+| Guide idle or fallback | request | loading |
+| Guide loading | full result or built-in result | ready or fallback |
+| Guide live | dispose | disposed |
+| Shell idle | connect | starting |
+| Shell starting | publish or failure | active or failed |
+| Shell starting, active or failed | disconnect | idle, releasing owned resources |
+| New mount | connect after disconnect | new starting generation |
+
+Illegal transitions throw InvalidStateTransitionError. Replayed render, disposal and stale callbacks are filtered before dispatch. No wire or persistence changes.
+
+## 1 · B · Gate evidence
+
+The TypeScript AST rule caught the three guide flags in 1.20 s. ESLint exhaustiveness reported the possibly undefined hash key at `state/planner-url-state.ts:113`. Default that key to the ignored empty token while retaining the existing v1 and v2 behavior.
+
+## 1 · C · Changes
+
+Explicit shell and guide transitions now own activation, failure, retry and disposal. A stale completion cannot publish to a new mount. The optional guide now exposes a status and retry control. Shell resources are registered for cleanup as they become available.
+
+## 1 · D · Verification and review
+
+All 55 web test files, both typechecks, lint, source gates and fixture build budgets passed. Playwright passed all 16 selected desktop and mobile checks including reconnecting the same host, adding a stop, URL recovery and failed boot. Reviewed legal and illegal transitions, stale owners, failed hydration, listener disposal, navigation and unchanged persisted inputs.

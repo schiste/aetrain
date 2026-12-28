@@ -109,7 +109,7 @@ export function parsePlannerUrlHash(
       continue;
     }
 
-    const [key, value = ""] = part.split("=");
+    const [key = "", value = ""] = part.split("=");
     switch (key) {
       case "t":
         state.trip = value
