@@ -476,9 +476,10 @@ export function bindPlannerUrlState({
 
   function hydrate(reason: string): Promise<void> {
     // Serialize: a hashchange arriving mid-hydrate must apply after it.
-    const run = hydrationQueue.then(() => hydrateOnce(reason));
-    hydrationQueue = run.catch(() => undefined);
-    return run;
+    // A failed restore rejects its own caller without blocking later hashes.
+    const run = () => hydrateOnce(reason);
+    hydrationQueue = hydrationQueue.then(run, run);
+    return hydrationQueue;
   }
 
   return {

@@ -1,11 +1,12 @@
-import { createDiagnostics } from "../app-shell/diagnostics.ts";
+import { createDiagnostics, summarizeError } from "../app-shell/diagnostics.ts";
 import type { PlannerCity } from "../types/planner-dataset.ts";
 import { MAX_DAYS_IN_CITY } from "./planner-limits.ts";
 import type {
   PlannerEngine,
   PlannerReachableDistances,
   PlannerSegment,
-  PlannerSuggestion
+  PlannerSuggestion,
+  PlannerTripPlan
 } from "../types/planner-engine.ts";
 
 const DEFAULT_MAX_LEG_MINUTES = 1440;
@@ -31,6 +32,7 @@ export interface PlannerState {
   searchResults: PlannerCity[];
   /** True while a search request for `searchQuery` is awaiting the engine. */
   searchPending: boolean;
+  searchError?: string;
   /**
    * The (trimmed) query `searchResults` answers. Lets the UI tell "no
    * station matches this query" (settled === query, zero results) apart from
@@ -73,6 +75,7 @@ export interface PlannerStoreOptions {
   planner: PlannerEngine;
   onStateChange?: PlannerStateListener;
   onStatusChange?: PlannerStatusListener;
+  onError?: (message: string) => void;
 }
 
 export interface PlannerStore {
@@ -117,7 +120,8 @@ export function createPlannerStore({
   cities,
   planner,
   onStateChange,
-  onStatusChange
+  onStatusChange,
+  onError
 }: PlannerStoreOptions): PlannerStore {
   const state: PlannerState = {
     distFromLast: {},
@@ -194,44 +198,21 @@ export function createPlannerStore({
     });
   }
 
-  async function refreshDerivedTripState(version: number): Promise<boolean> {
-    if (state.trip.length === 0) {
-      state.distFromLast = {};
-      state.segments = [];
-      state.suggestions = [];
-      diagnostics.debug("cleared derived trip state for empty trip", {
-        derive_version: version
-      });
-      return true;
-    }
-
-    emitStatus("Updating trip…");
-    diagnostics.debug("requesting derived trip state", {
-      derive_version: version,
-      trip: [...state.trip]
-    });
-    const derived = await planner.deriveTripPlan({ trip: [...state.trip] });
-    if (deriveVersion !== version) {
-      diagnostics.warn("discarded stale derived trip state", {
-        requested_version: version,
-        current_version: deriveVersion
-      });
-      return false;
-    }
-
-    state.distFromLast = derived.distFromLast;
-    state.segments = derived.segments;
-    state.suggestions = derived.suggestions;
-    diagnostics.info("updated derived trip state", {
-      derive_version: version,
-      segment_count: state.segments.length,
-      suggestion_count: state.suggestions.length,
-      reachable_count: Object.keys(state.distFromLast).length
-    });
-    return true;
+  // Keep the last complete route across overlapping optimistic edits. Derived
+  // arrays are replaced by the engine, but stops and day counts mutate in place.
+  function captureRoute() {
+    return {
+      trip: [...state.trip],
+      daysInCity: { ...state.daysInCity },
+      directTimes: state.directTimes,
+      distFromLast: state.distFromLast,
+      segments: state.segments,
+      suggestions: state.suggestions
+    };
   }
+  let committed = captureRoute();
 
-  async function syncTripState(): Promise<boolean> {
+  async function syncTripState(restoring = false): Promise<boolean> {
     state.directTimes = undefined;
     // A render can occur while the worker is still computing the new origin.
     if (requestedStops.at(-1) !== state.trip.at(-1)) state.distFromLast = {};
@@ -245,13 +226,63 @@ export function createPlannerStore({
     state.segments = state.segments.slice(0, Math.max(0, shared - 1));
     requestedStops = [...state.trip];
 
-    const applied = await refreshDerivedTripState(version);
-    if (!applied) {
-      return false;
+    let derived: PlannerTripPlan;
+    if (requestedStops.length) {
+      emitStatus("Updating trip…");
+      diagnostics.debug("requesting derived trip state", {
+        derive_version: version,
+        trip: requestedStops
+      });
+      try {
+        derived = await planner.deriveTripPlan({ trip: requestedStops });
+      } catch (error) {
+        diagnostics.error("trip calculation failed", {
+          derive_version: version,
+          current_version: deriveVersion,
+          error: summarizeError(error)
+        });
+        if (deriveVersion === version) {
+          state.trip.splice(0, state.trip.length, ...committed.trip);
+          requestedStops = committed.trip;
+          state.daysInCity = { ...committed.daysInCity };
+          state.directTimes = committed.directTimes;
+          state.distFromLast = committed.distFromLast;
+          state.segments = committed.segments;
+          state.suggestions = committed.suggestions;
+          emitStatus("");
+          emitStateChange();
+          onError?.("Couldn’t update your trip. Please try again.");
+        }
+        throw error;
+      }
+      if (deriveVersion !== version) {
+        diagnostics.warn("discarded stale derived trip state", {
+          requested_version: version,
+          current_version: deriveVersion
+        });
+        return false;
+      }
+    } else {
+      derived = { distFromLast: {}, segments: [], suggestions: [] };
     }
 
+    state.distFromLast = derived.distFromLast;
+    state.segments = derived.segments;
+    state.suggestions = derived.suggestions;
+    committed = captureRoute();
+    diagnostics.info("updated derived trip state", {
+      derive_version: version,
+      segment_count: state.segments.length,
+      suggestion_count: state.suggestions.length,
+      reachable_count: Object.keys(state.distFromLast).length
+    });
+    if (restoring) {
+      manualMax = null;
+      state.legMin = 0;
+    }
     recomputeLegBounds();
-    emitStateChange();
+    emitStatus("");
+    if (!restoring) emitStateChange();
     return true;
   }
 
@@ -259,6 +290,7 @@ export function createPlannerStore({
     const query = String(state.searchQuery || "").trim();
     const version = searchVersion + 1;
     searchVersion = version;
+    state.searchError = undefined;
     diagnostics.debug("syncing search state", {
       search_version: version,
       query
@@ -287,8 +319,16 @@ export function createPlannerStore({
         limit: 14
       });
     } catch (error) {
+      diagnostics.error("station search failed", {
+        search_version: version,
+        current_version: searchVersion,
+        error: summarizeError(error)
+      });
       if (searchVersion === version) {
         state.searchPending = false;
+        state.searchResults = [];
+        state.searchSettledQuery = "";
+        state.searchError = "Couldn’t search for stations. Please try again.";
         emitStateChange();
       }
       throw error;
@@ -378,16 +418,15 @@ export function createPlannerStore({
           state.daysInCity[id] = days;
         }
       }
+      // Defer filters and search until the route commits. A failed or superseded
+      // restore must not replace the filters of the trip still on screen.
+      const searchAtStart = searchVersion;
+      if (!(await syncTripState(true))) return;
       state.filterInterest = clampInteger(snapshot?.filterInterest, 1, 10);
       state.filterPop = clampInteger(snapshot?.filterPop, 0, 1000);
       // Treat the pop filter as "auto" unless the sender of the snapshot
       // explicitly marked it manual. See the popFilterManual JSDoc.
       state.popFilterManual = snapshot?.popFilterManual === true;
-      state.searchQuery = String(snapshot?.searchQuery || "");
-
-      manualMax = null;
-      state.legMin = 0;
-      await syncTripState();
 
       if (snapshot?.legMin !== undefined || snapshot?.legMax !== undefined) {
         state.legMin = clampInteger(snapshot.legMin, 0, state.legDynMax);
@@ -398,12 +437,12 @@ export function createPlannerStore({
       }
 
       manualMax = state.legMax === state.legDynMax ? null : state.legMax;
-      if (state.searchQuery.trim().length > 0) {
+      if (searchAtStart === searchVersion) {
+        state.searchQuery = String(snapshot?.searchQuery || "");
         await syncSearchState();
-        return;
+      } else {
+        emitStateChange();
       }
-
-      emitStateChange();
     },
     toggleCity(id: string): Promise<boolean> {
       return mutateTrip((trip) => {
@@ -490,8 +529,10 @@ export function createPlannerStore({
       const map = (state.daysInCity ??= {});
       if (days > 0) {
         map[id] = days;
+        if (committed.trip.includes(id)) committed.daysInCity[id] = days;
       } else {
         delete map[id];
+        delete committed.daysInCity[id];
       }
       diagnostics.debug("updated days in city", { id, days });
       emitStateChange();
@@ -556,6 +597,7 @@ export function createPlannerStore({
     },
     setDirectTimes(times) {
       state.directTimes = times;
+      if (state.trip.at(-1) === committed.trip.at(-1)) committed.directTimes = times;
       emitStateChange();
     },
     setLegRange({ min, max }: { min: number | string; max: number | string }): void {

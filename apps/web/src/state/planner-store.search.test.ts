@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 
 import { createPlannerStore } from "./planner-store.ts";
 import type { PlannerCity } from "../types/planner-dataset.ts";
-import type { PlannerEngine } from "../types/planner-engine.ts";
+import { bindPlannerUrlState } from "./planner-url-state.ts";
+import type { PlannerEngine, PlannerTripPlan } from "../types/planner-engine.ts";
 
 const cities: PlannerCity[] = [
   { id: "lyon", name: "Lyon", country: "France", lat: 45.76, lon: 4.84, pop: 500_000, interest: 7 },
@@ -19,17 +20,18 @@ interface Deferred {
 /** A planner whose search answers only when the test says so. */
 function controllablePlanner() {
   const calls: Deferred[] = [];
-  const planner = {
+  const planner: PlannerEngine = {
     metadata: { cities, cityMap: {}, edges: [], invalidRouteKeys: [], engineKind: "js-fallback" },
     close() {},
     deriveTripPlan: async () => ({ distFromLast: {}, segments: [], suggestions: [] }),
-    augmentGeometry: async () => {},
+    augmentGeometry: async () => [],
+    setTransferPenalty: async () => {},
     searchCities({ query }: { query: string }) {
       return new Promise<PlannerCity[]>((resolve, reject) => {
         calls.push({ query, resolve, reject });
       });
     }
-  } as unknown as PlannerEngine;
+  };
   return { planner, calls };
 }
 
@@ -171,4 +173,121 @@ test("time visibility preserves the range and pending trips drop the previous or
   assert.deepEqual(store.getState().distFromLast, {});
   await updated;
   assert.equal(store.getState().showTravelTimes, false);
+});
+
+test("failed search drops stale results, reports once and recovers on retry", async () => {
+  const { planner, calls } = controllablePlanner();
+  const errors: string[] = [];
+  const store = createPlannerStore({ cities, planner, onError: message => errors.push(message) });
+  const first = store.setSearchQuery("Ly");
+  calls[0]?.resolve(cities);
+  await first;
+  const stale = store.setSearchQuery("Lyo");
+  const latest = store.setSearchQuery("Lyon");
+  calls[1]?.reject(new Error("stale"));
+  await assert.rejects(stale, /stale/);
+  assert.equal(errors.length, 0);
+  assert.equal(store.getState().searchPending, true);
+  calls[2]?.reject(new Error("private worker detail"));
+  await assert.rejects(latest, /private worker detail/);
+  assert.deepEqual(store.getState().searchResults, []);
+  assert.equal(store.getState().searchSettledQuery, "");
+  assert.equal(errors.length, 0, "search errors use only the search live region");
+  const message = store.getState().searchError ?? "";
+  assert.match(message, /try again/i);
+  assert.doesNotMatch(message, /private worker detail/);
+  const retry = store.setSearchQuery("Lyon");
+  assert.equal(store.getState().searchError, undefined);
+  calls[3]?.resolve(cities);
+  assert.equal(await retry, true);
+});
+
+function deferTrip() {
+  let reject!: (error: Error) => void;
+  const result = new Promise<PlannerTripPlan>((_, fail) => { reject = fail; });
+  return { result, reject };
+}
+
+test("overlapping edits roll back to the last complete route and preserve independent edits", async () => {
+  const { planner } = controllablePlanner();
+  const errors: string[] = [];
+  const statuses: string[] = [];
+  const store = createPlannerStore({
+    cities, planner, onError: text => errors.push(text), onStatusChange: text => statuses.push(text)
+  });
+  planner.deriveTripPlan = async () => ({ distFromLast: { lyon: 45 }, segments: [null], suggestions: [] });
+  await store.startTrip(["lyon", "lyss"]);
+  store.setDaysInCity("lyss", 3);
+  store.setDirectTimes({ lyon: 60 });
+  store.setLegRange({ min: 10, max: 30 });
+  const older = deferTrip();
+  const newer = deferTrip();
+  planner.deriveTripPlan = () => older.result;
+  const first = store.removeStop(1);
+  planner.deriveTripPlan = () => newer.result;
+  const second = store.insertStop(0, "lyss");
+  store.setFilterInterest(8);
+  store.setDaysInCity("lyon", 2);
+  older.reject(new Error("old failure"));
+  await assert.rejects(first, /old failure/);
+  assert.deepEqual(store.getState().trip, ["lyss", "lyon"]);
+  assert.equal(errors.length, 0);
+  assert.equal(statuses.at(-1), "Updating trip…");
+  newer.reject(new Error("current failure"));
+  await assert.rejects(second, /current failure/);
+  const state = store.getState();
+  assert.deepEqual(state.trip, ["lyon", "lyss"]);
+  assert.deepEqual(state.daysInCity, { lyon: 2, lyss: 3 });
+  assert.deepEqual(state.distFromLast, { lyon: 45 });
+  assert.deepEqual(state.directTimes, { lyon: 60 });
+  assert.deepEqual(state.segments, [null]);
+  assert.equal(state.filterInterest, 8);
+  assert.deepEqual([state.legMin, state.legMax], [10, 30]);
+  assert.equal(statuses.at(-1), "");
+  assert.equal(errors.length, 1);
+});
+
+test("a failed older edit never rolls back a successful clear", async () => {
+  const { planner } = controllablePlanner();
+  const pending = deferTrip();
+  const store = createPlannerStore({ cities, planner, onError: () => assert.fail("stale failure") });
+  await store.toggleCity("lyon");
+  planner.deriveTripPlan = () => pending.result;
+  const edit = store.toggleCity("lyss");
+  await store.clearTrip();
+  pending.reject(new Error("late failure"));
+  await assert.rejects(edit, /late failure/);
+  assert.deepEqual(store.getState().trip, []);
+  assert.deepEqual(store.getState().daysInCity, {});
+});
+
+test("failed URL hydration rejects its caller and does not poison the next queued restore", async () => {
+  const { planner } = controllablePlanner();
+  const store = createPlannerStore({ cities, planner });
+  await store.toggleCity("lyon");
+  let attempts = 0;
+  planner.deriveTripPlan = async () => {
+    if (++attempts === 1) throw new Error("offline");
+    return { distFromLast: {}, segments: [], suggestions: [] };
+  };
+  const binding = bindPlannerUrlState({
+    plannerStore: store, cities,
+    mapSurface: { getViewState: () => null, setViewState() {}, subscribeViewChange: () => () => {} }
+  });
+  const location = new URL("https://example.test/#v2;t=lyss");
+  const original = Object.getOwnPropertyDescriptor(globalThis, "window");
+  Object.defineProperty(globalThis, "window", {
+    configurable: true, value: { location, history: { replaceState() {} } }
+  });
+  try {
+    const first = binding.hydrate();
+    const second = binding.hydrate();
+    await assert.rejects(first, /offline/);
+    await second;
+    assert.equal(attempts, 2);
+    assert.deepEqual(store.getState().trip, ["lyss"]);
+  } finally {
+    if (original) Object.defineProperty(globalThis, "window", original);
+    else Reflect.deleteProperty(globalThis, "window");
+  }
 });

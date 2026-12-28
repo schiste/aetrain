@@ -348,11 +348,16 @@ defineComponent("ae-search", (host) => {
       syncActiveDescendant();
 
       // Explanatory note when there is nothing to list.
-      const waiting = wantOpen && matches.length === 0 && (state.searchPending || state.searchSettledQuery !== query);
+      const waiting = wantOpen && !state.searchError && matches.length === 0 && (state.searchPending || state.searchSettledQuery !== query);
       setSearchingTimer(waiting);
 
       let liveText = "";
-      if (explanation && matches.length === 0) {
+      if (wantOpen && state.searchError) {
+        lastNoteKey = "";
+        liveText = state.searchError;
+        noteNode.replaceChildren(html`<p class="sr-note-title">${liveText}</p>`);
+        noteNode.style.display = "block";
+      } else if (explanation && matches.length === 0) {
         const previous = ctx.graph.cityMap[state.trip[(insertAt ?? state.trip.length) - 1] ?? ""];
         const from = previous ? [previous.name, previous.country].join(", ") : undefined;
         const to = explanation.country && explanation.kind !== "uncovered-country"
