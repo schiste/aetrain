@@ -6,14 +6,10 @@ import {
   summarizeError
 } from "../app-shell/diagnostics.ts";
 import type { DiagnosticsEvent } from "../types/diagnostics.ts";
-import type {
-  PlannerDataset,
-  RawEdgeGeometries
-} from "../types/planner-dataset.ts";
+import type { PlannerDataset } from "../types/planner-dataset.ts";
 import {
   assertEdgeGeometryManifest,
-  assertRuntimePlaceManifest,
-  assertServicePatternManifest
+  assertRuntimePlaceManifest
 } from "./artifact-guards.ts";
 import { loadPlannerDatasetFromArtifacts } from "./boot-loader.ts";
 import {
@@ -31,16 +27,6 @@ import {
   resolveDatasetLocation,
   type ResolvedDataset
 } from "./dataset-location.ts";
-import {
-  fetchEdgeGeometryArtifact,
-  type EdgeGeometryBoundingBox,
-  type EdgeGeometryChunkResult
-} from "./edge-geometry-artifacts.ts";
-import {
-  fetchServicePatternArtifact,
-  type RawServicePatternArtifact,
-  type ServicePatternChunkResult
-} from "./service-pattern-artifacts.ts";
 import {
   fetchRuntimePlaceArtifact,
   type PlannerPlace,
@@ -135,29 +121,6 @@ interface WorkerLoadDatasetResponse {
   requestId?: string;
   ok?: boolean;
   dataset?: PlannerDataset;
-  error?: SerializedWorkerError;
-}
-
-interface WorkerLoadGeometriesResponse {
-  requestId?: string;
-  /** "geometry-chunk" for a streamed per-chunk message; absent on the
-   *  terminal ok/error response. */
-  type?: string;
-  ok?: boolean;
-  geometries?: RawEdgeGeometries;
-  loadedChunkFiles?: string[];
-  /** Present only on "geometry-chunk" messages. */
-  chunk?: EdgeGeometryChunkResult;
-  error?: SerializedWorkerError;
-}
-
-interface WorkerLoadServicesResponse {
-  requestId?: string;
-  type?: string;
-  ok?: boolean;
-  services?: RawServicePatternArtifact;
-  loadedChunkFiles?: string[];
-  chunk?: ServicePatternChunkResult;
   error?: SerializedWorkerError;
 }
 
@@ -261,36 +224,7 @@ function whenIdle(timeoutMs: number): Promise<void> {
   });
 }
 
-export interface LoadServicePatternsResult {
-  services: RawServicePatternArtifact;
-  loadedChunkFiles: string[];
-}
-
-export interface LoadServicePatternsOptions {
-  seenChunkFiles?: ReadonlySet<string>;
-  onChunk?(chunk: ServicePatternChunkResult): void | Promise<void>;
-}
-
-export async function loadServicePatterns(
-  options: LoadServicePatternsOptions = {}
-): Promise<LoadServicePatternsResult> {
-  return diagnostics.timeAsync("load-service-patterns", async () => {
-    diagnostics.info("loading service patterns", {
-      already_loaded_count: options.seenChunkFiles?.size ?? 0,
-      streaming: Boolean(options.onChunk)
-    });
-    try {
-      return await loadServicePatternsFromWorker(options);
-    } catch (error) {
-      diagnostics.warn("falling back to inline service pattern loader", {
-        error: summarizeError(error)
-      });
-      return loadServicePatternsInline(options);
-    }
-  });
-}
-
-export interface LoadRuntimePlacesResult {
+interface LoadRuntimePlacesResult {
   /** The accumulated, browser-projected places. Empty in streaming mode (every
    *  place was already delivered through `onChunk`); use `loadedChunkFiles` to
    *  detect the no-op (manifest-absent or all-seen) case. */
@@ -298,7 +232,7 @@ export interface LoadRuntimePlacesResult {
   loadedChunkFiles: string[];
 }
 
-export interface LoadRuntimePlacesOptions {
+interface LoadRuntimePlacesOptions {
   /** Which place layer to load. One loader serves both layers; the manifest
    *  file selects between `service-places.manifest.json` and
    *  `registry-places.manifest.json`. */
@@ -331,64 +265,6 @@ export async function loadRuntimePlaces(
   });
 }
 
-/**
- * Deferred edge-geometry load. Fired off after the shell has mounted so the
- * cold path can become interactive without waiting on the ~10MB-gzipped
- * geometry chunks. The result is fed to PlannerEngine.augmentGeometry to
- * upgrade the in-memory routing graph in place.
- */
-export interface LoadEdgeGeometriesResult {
-  /** The combined geometry artifact. NOTE: when an `onChunk` callback was
-   *  supplied and the worker path served the request, this is empty — every
-   *  geometry was already delivered through `onChunk` and the worker omits
-   *  the combined array to avoid a second large structured clone. Streaming
-   *  callers should apply per chunk and rely on `loadedChunkFiles` (not this
-   *  array) to detect the no-op case. */
-  geometries: RawEdgeGeometries;
-  /** The chunk `file` strings the loader actually fetched. Empty when
-   *  every visible chunk was already in `seenChunkFiles`. Callers merge
-   *  this into their tracking set so subsequent view-change re-fetches
-   *  skip the same chunks. */
-  loadedChunkFiles: string[];
-}
-
-export async function loadEdgeGeometries(
-  options: LoadEdgeGeometriesOptions = {}
-): Promise<LoadEdgeGeometriesResult> {
-  return diagnostics.timeAsync("load-edge-geometries", async () => {
-    diagnostics.info("loading edge geometries", {
-      viewport_filtered: Boolean(options.viewport),
-      already_loaded_count: options.seenChunkFiles?.size ?? 0
-    });
-    try {
-      return await loadEdgeGeometriesFromWorker(options);
-    } catch (error) {
-      diagnostics.warn("falling back to inline edge geometry loader", {
-        error: summarizeError(error)
-      });
-      return loadEdgeGeometriesInline(options);
-    }
-  });
-}
-
-export interface LoadEdgeGeometriesOptions {
-  /** Visible map bounding box. When set together with the new bbox-aware
-   *  manifest, only chunks whose bbox intersects the viewport are
-   *  fetched. Without bboxes (today's backend) the option is silently
-   *  ignored — see docs/bugs/2026-05-edge-geometry-chunk-bboxes.md. */
-  viewport?: EdgeGeometryBoundingBox;
-  /** Files already fetched on previous calls. Lets the view-change
-   *  re-fetcher avoid re-loading the same chunk on every pan. */
-  seenChunkFiles?: ReadonlySet<string>;
-  /** When set, invoked once per chunk as it resolves so callers can apply
-   *  geometry progressively (the rail network fills in chunk-by-chunk). The
-   *  loader serializes these in resolution order and awaits each before the
-   *  next. Passing this also switches the worker into streaming mode, where
-   *  the combined `geometries` is omitted from the result (already delivered
-   *  per chunk) — so callers MUST apply via this callback, not the result. */
-  onChunk?(chunk: EdgeGeometryChunkResult): void | Promise<void>;
-}
-
 async function loadProductionDataSourceInline(): Promise<PlannerDataset> {
   return diagnostics.timeAsync("load-production-inline", async () => {
     // Geometry is intentionally omitted here: the cold path emits an empty
@@ -407,61 +283,6 @@ async function loadProductionDataSourceInline(): Promise<PlannerDataset> {
       route_count: Object.keys(dataset.routeData).length
     });
     return dataset;
-  });
-}
-
-async function loadEdgeGeometriesInline(
-  options: LoadEdgeGeometriesOptions
-): Promise<LoadEdgeGeometriesResult> {
-  return diagnostics.timeAsync("load-edge-geometries-inline", async () => {
-    const basePaths = await getBasePaths();
-    const result = await fetchEdgeGeometryArtifact(
-      {
-        basePaths: basePaths,
-        fetchJsonWithFallback,
-        fetchOptionalJsonWithFallback: (fileName: string) =>
-          fetchOptionalJsonWithFallback(fileName, assertEdgeGeometryManifest),
-        fetchJsonFromBasePath,
-        diagnostics
-      },
-      {
-        viewport: options.viewport,
-        seenChunkFiles: options.seenChunkFiles,
-        onChunk: options.onChunk
-      }
-    );
-    diagnostics.info("loaded edge geometries inline", {
-      geometry_count: result.geometries.geometries.length,
-      loaded_chunk_count: result.loadedChunkFiles.length
-    });
-    return result;
-  });
-}
-
-async function loadServicePatternsInline(
-  options: LoadServicePatternsOptions
-): Promise<LoadServicePatternsResult> {
-  return diagnostics.timeAsync("load-service-patterns-inline", async () => {
-    const basePaths = await getBasePaths();
-    const result = await fetchServicePatternArtifact(
-      {
-        basePaths: basePaths,
-        fetchJsonWithFallback,
-        fetchOptionalJsonWithFallback: (fileName: string) =>
-          fetchOptionalJsonWithFallback(fileName, assertServicePatternManifest),
-        fetchJsonFromBasePath,
-        diagnostics
-      },
-      {
-        seenChunkFiles: options.seenChunkFiles,
-        onChunk: options.onChunk
-      }
-    );
-    diagnostics.info("loaded service patterns inline", {
-      pattern_count: result.services.patterns.length,
-      loaded_chunk_count: result.loadedChunkFiles.length
-    });
-    return result;
   });
 }
 
@@ -561,203 +382,6 @@ async function loadProductionDataSourceFromWorker(): Promise<PlannerDataset> {
         type: "load-production-dataset",
         requestId,
         basePaths: basePaths
-      });
-    });
-  });
-}
-
-async function loadEdgeGeometriesFromWorker(
-  options: LoadEdgeGeometriesOptions
-): Promise<LoadEdgeGeometriesResult> {
-  if (typeof Worker === "undefined") {
-    throw new Error("Worker API unavailable");
-  }
-  const basePaths = await getBasePaths();
-
-  return diagnostics.timeAsync("load-edge-geometries-from-worker", async () => {
-    const worker = new Worker(new URL("../workers/runtime-data.worker.ts", import.meta.url), {
-      type: "module"
-    });
-    worker.addEventListener("message", (event: MessageEvent<unknown>) => {
-      tryIngestWorkerDiagnostic(event.data);
-    });
-    diagnostics.debug("spawned runtime data worker for geometry");
-
-    return new Promise<LoadEdgeGeometriesResult>((resolve, reject) => {
-      const requestId = `geometries-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-      const streaming = Boolean(options.onChunk);
-      // Serial chain so per-chunk applies run one at a time in arrival order.
-      // Reassigned as each geometry-chunk message lands; drained on the
-      // terminal ok message before the loader resolves.
-      let applyChain: Promise<void> = Promise.resolve();
-
-      function cleanup(): void {
-        diagnostics.debug("terminating runtime data worker for geometry", {
-          request_id: requestId
-        });
-        worker.terminate();
-      }
-
-      worker.addEventListener("message", async (event: MessageEvent<WorkerLoadGeometriesResponse>) => {
-        const message: WorkerLoadGeometriesResponse = event.data || {};
-        if ((message as unknown as { __aetrain_diag?: unknown }).__aetrain_diag) {
-          return;
-        }
-        if (message.requestId !== requestId) {
-          return;
-        }
-
-        // Streamed per-chunk message: enqueue the apply onto the serial chain
-        // and keep the worker alive — more chunks and the terminal ok are
-        // still inbound. Don't cleanup() here.
-        if (message.type === "geometry-chunk" && message.chunk) {
-          const chunk = message.chunk;
-          applyChain = applyChain.then(() => options.onChunk?.(chunk));
-          return;
-        }
-
-        if (message.ok) {
-          // postMessage preserves order, so once ok lands every geometry-chunk
-          // has already been enqueued. Drain the chain before resolving so all
-          // chunks are applied before the caller proceeds. A throwing apply
-          // surfaces here and rejects the load.
-          try {
-            await applyChain;
-          } catch (error) {
-            cleanup();
-            reject(error instanceof Error ? error : new Error(String(error)));
-            return;
-          }
-          cleanup();
-          diagnostics.info("runtime data worker loaded edge geometries", {
-            request_id: requestId,
-            geometry_count: message.geometries?.geometries.length ?? 0,
-            loaded_chunk_count: message.loadedChunkFiles?.length ?? 0,
-            streaming
-          });
-          // geometries is omitted by the worker in streaming mode (delivered
-          // per chunk above); fall back to an empty artifact so the shape holds.
-          resolve({
-            geometries: message.geometries ?? { geometries: [] },
-            loadedChunkFiles: message.loadedChunkFiles ?? []
-          });
-          return;
-        }
-
-        cleanup();
-        reject(deserializeWorkerError(message.error));
-      });
-
-      worker.addEventListener("error", (event: ErrorEvent) => {
-        cleanup();
-        reject(event.error || new Error(event.message || "Worker error"));
-      });
-
-      diagnostics.debug("posting runtime data worker geometry request", {
-        request_id: requestId,
-        base_paths: basePaths
-      });
-      worker.postMessage({
-        type: "load-edge-geometries",
-        requestId,
-        basePaths: basePaths,
-        viewport: options.viewport,
-        seenChunkFiles: options.seenChunkFiles
-          ? Array.from(options.seenChunkFiles)
-          : undefined,
-        stream: streaming
-      });
-    });
-  });
-}
-
-async function loadServicePatternsFromWorker(
-  options: LoadServicePatternsOptions
-): Promise<LoadServicePatternsResult> {
-  if (typeof Worker === "undefined") {
-    throw new Error("Worker API unavailable");
-  }
-  const basePaths = await getBasePaths();
-
-  return diagnostics.timeAsync("load-service-patterns-from-worker", async () => {
-    const worker = new Worker(new URL("../workers/runtime-data.worker.ts", import.meta.url), {
-      type: "module"
-    });
-    worker.addEventListener("message", (event: MessageEvent<unknown>) => {
-      tryIngestWorkerDiagnostic(event.data);
-    });
-    diagnostics.debug("spawned runtime data worker for services");
-
-    return new Promise<LoadServicePatternsResult>((resolve, reject) => {
-      const requestId = `services-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-      const streaming = Boolean(options.onChunk);
-      let applyChain: Promise<void> = Promise.resolve();
-
-      function cleanup(): void {
-        diagnostics.debug("terminating runtime data worker for services", {
-          request_id: requestId
-        });
-        worker.terminate();
-      }
-
-      worker.addEventListener("message", async (event: MessageEvent<WorkerLoadServicesResponse>) => {
-        const message: WorkerLoadServicesResponse = event.data || {};
-        if ((message as unknown as { __aetrain_diag?: unknown }).__aetrain_diag) {
-          return;
-        }
-        if (message.requestId !== requestId) {
-          return;
-        }
-
-        if (message.type === "service-pattern-chunk" && message.chunk) {
-          const chunk = message.chunk;
-          applyChain = applyChain.then(() => options.onChunk?.(chunk));
-          return;
-        }
-
-        if (message.ok) {
-          try {
-            await applyChain;
-          } catch (error) {
-            cleanup();
-            reject(error instanceof Error ? error : new Error(String(error)));
-            return;
-          }
-          cleanup();
-          diagnostics.info("runtime data worker loaded service patterns", {
-            request_id: requestId,
-            pattern_count: message.services?.patterns.length ?? 0,
-            loaded_chunk_count: message.loadedChunkFiles?.length ?? 0,
-            streaming
-          });
-          resolve({
-            services: message.services ?? { schema_version: 0, patterns: [] },
-            loadedChunkFiles: message.loadedChunkFiles ?? []
-          });
-          return;
-        }
-
-        cleanup();
-        reject(deserializeWorkerError(message.error));
-      });
-
-      worker.addEventListener("error", (event: ErrorEvent) => {
-        cleanup();
-        reject(event.error || new Error(event.message || "Worker error"));
-      });
-
-      diagnostics.debug("posting runtime data worker service request", {
-        request_id: requestId,
-        base_paths: basePaths
-      });
-      worker.postMessage({
-        type: "load-service-patterns",
-        requestId,
-        basePaths: basePaths,
-        seenChunkFiles: options.seenChunkFiles
-          ? Array.from(options.seenChunkFiles)
-          : undefined,
-        stream: streaming
       });
     });
   });

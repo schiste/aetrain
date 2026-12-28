@@ -1,8 +1,8 @@
 import type { Diagnostics } from "../types/diagnostics.ts";
 
-export type RawServicePatternMode = "rail" | "replacement_bus";
+type RawServicePatternMode = "rail" | "replacement_bus";
 
-export interface RawServicePatternStop {
+interface RawServicePatternStop {
   stop_index: number;
   stop_sequence: number;
   source_stop_id: string;
@@ -44,7 +44,7 @@ export interface RawServicePatternArtifact {
 const SERVICE_PATTERN_MANIFEST_FILE = "services.manifest.json";
 const SERVICE_PATTERN_LEGACY_FILE = "services.json";
 
-export interface ServicePatternManifestChunk {
+interface ServicePatternManifestChunk {
   file: string;
   pattern_count?: number;
   rail_pattern_count?: number;
@@ -88,7 +88,7 @@ export interface ServicePatternFetchResult {
   loadedChunkFiles: string[];
 }
 
-export function selectPendingServiceChunks(
+function selectPendingServiceChunks(
   chunks: readonly ServicePatternManifestChunk[],
   alreadyLoaded: ReadonlySet<string> = new Set<string>()
 ): ServicePatternManifestChunk[] {

@@ -17,7 +17,7 @@ export interface EdgeGeometryBoundingBox {
   north: number;
 }
 
-export interface EdgeGeometryManifestChunk {
+interface EdgeGeometryManifestChunk {
   file: string;
   geometry_count?: number;
   /** Optional — added by the backend per the linked bug report. */
@@ -29,10 +29,6 @@ export interface EdgeGeometryManifest {
   chunks: EdgeGeometryManifestChunk[];
   total_geometry_count?: number;
   [key: string]: unknown;
-}
-
-export interface EdgeGeometryChunkPayload {
-  geometries: RawEdgeGeometry[];
 }
 
 /**
@@ -91,7 +87,7 @@ export interface EdgeGeometryFetchOptions {
  *      viewport awareness needed).
  *   4. Otherwise KEEP only chunks whose bbox intersects the viewport.
  */
-export function selectVisibleChunks(
+function selectVisibleChunks(
   chunks: readonly EdgeGeometryManifestChunk[],
   viewport: EdgeGeometryBoundingBox | undefined,
   alreadyLoaded: ReadonlySet<string> = new Set<string>()

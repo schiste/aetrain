@@ -42,7 +42,7 @@ export interface RawRuntimePlace {
   service_pattern_count: number;
 }
 
-export interface RuntimePlaceManifestChunk {
+interface RuntimePlaceManifestChunk {
   file: string;
   place_count?: number;
   rail_city_count?: number;
@@ -126,7 +126,7 @@ export function adaptRuntimePlaces(raw: readonly RawRuntimePlace[]): PlannerPlac
   }));
 }
 
-export function selectPendingPlaceChunks(
+function selectPendingPlaceChunks(
   chunks: readonly RuntimePlaceManifestChunk[],
   alreadyLoaded: ReadonlySet<string> = new Set<string>()
 ): RuntimePlaceManifestChunk[] {
@@ -213,7 +213,7 @@ export async function fetchRuntimePlaceArtifact(
  * describes the combined layer, never an individual chunk). Accept the bare
  * array, tolerate the wrapper, else throw.
  */
-export function chunkPayloadToPlaces(
+function chunkPayloadToPlaces(
   chunkPayload: unknown,
   index: number
 ): RawRuntimePlace[] {
