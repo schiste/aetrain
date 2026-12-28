@@ -11,7 +11,7 @@ Baseline `schiste/aetrain@60f2a74` (main). Each row runs A discovery and design,
 | 2 | 12 Redundant defensive checks | Green | ✓ | ✓ | ✓ | ✓ |
 | 2 | 14 Architectural boundaries | Red | ✓ | ✓ | ✓ | ✓ |
 | 3 | 1 State machines | Red | ✓ | ✓ | ✓ | ✓ |
-| 3 | 7 Error handling | Green | | | | |
+| 3 | 7 Error handling | Green | ✓ | ✓ | ✓ | ✓ |
 | 3 | 8 Concurrency | Red | | | | |
 | 3 | 9 Business rules and semantic drift | Red | | | | |
 | 4 | 2 Resource cleanup | Yellow | | | | |
@@ -325,3 +325,37 @@ Explicit shell and guide transitions now own activation, failure, retry and disp
 ## 1 · D · Verification and review
 
 All 55 web test files, both typechecks, lint, source gates and fixture build budgets passed. Playwright passed all 16 selected desktop and mobile checks including reconnecting the same host, adding a stop, URL recovery and failed boot. Reviewed legal and illegal transitions, stale owners, failed hydration, listener disposal, navigation and unchanged persisted inputs.
+
+## 7 · A · Error manifest
+
+| Location | Risk and proposed fix |
+| --- | --- |
+| packages/rust/aetrain-pipeline/src/main.rs:207 | Invalid target resolution silently broadens scope. Propagate the original error. |
+| packages/rust/aetrain-normalize/src/fetch.rs:769,781,906,921,1000,1093 and rail_geometry.rs:899,905 | Cleanup discards all errors, including access failures. Ignore only absence, retain primary context and report other failures. |
+| apps/web/src/data/runtime-data.ts:406,421–430, workers/planner.worker.ts:62, workers/runtime-data.worker.ts:47 | DOM listeners return unobserved promises. A rejected chunk can go unhandled before final delivery. Settle immediately and retain request identifiers. |
+| src/data/boot-loader.ts:43,45, data/runtime-data.ts:584, workers/journey.worker.ts:16–17 | Missing optional data silently degrades coverage. Record a scoped warning on failed fallback sources. |
+| src/app-shell/diagnostics.ts:331,348, ui/components/ae-debug-toggles.ts:74,92,104,190 | Comment-only catches hide storage or configuration errors. Make unavailable storage explicit and avoid recursive logging. |
+| src/ui/shell/rail-atlas.ts:80,113,131, journey/catalog.ts:63, journey/panel.ts:26,39 | Silent asset and storage fallback. Diagnose failures without losing built-in paths or leaking private fields. |
+| src/state/planner-url-state.ts:480 | Queue intentionally continues after rejected hydration. Preserve rejection for caller while chaining the next task on either outcome. |
+| src/state/planner-store.ts:248,289,325–336, ui/components/ae-trip-list.ts:120,182,252,258, ae-search.ts:161, ae-undo-toast.ts:119, ui/shell/ae-app.ts:245–255,330–355 | Rejected calculations leave optimistic trip changes or stale search results. Restore the last committed trip for the current request only. Show actionable errors through the existing status area. |
+| src/ui/runtime/component.ts:56–68 | Uncaught render exceptions can interrupt unrelated subscribers. Isolate a failing component, log scope and provide a recovery control. |
+| src/data/runtime-place-artifacts.ts:183, edge-geometry-artifacts.ts:171, service-pattern-artifacts.ts:142 | Inline chunk callbacks attach a rejection observer only after every download completes. Await each enqueue inside the parallel map and test an indefinitely pending peer. |
+| packages/rust/aetrain-netex/src/convert.rs:503,506 | Both stale and post-conversion directory cleanup dropped errors. Preserve the conversion cause when cleanup fails. |
+
+Excluded URL parsing guards, explicit client cancellation and fallback domain fields. No database or HTTP exception serializer.
+
+
+## 7 · B · Gate evidence
+
+Syntax checks found 18 silent web handlers in 1.22 s and 11 ignored Rust operations in 0.11 s. Type-aware lint identified three asynchronous event listeners. Enabled preserve-caught-error, no-empty, no-floating-promises and no-misused-promises.
+
+## 7 · C · Changes
+
+- Preserved target and cleanup errors in the CLI and converters. Place streaming observes chunk failures immediately, drains accepted work and avoids replaying failed consumer callbacks. Optional resources warn and retain their existing fallbacks.
+- A failed derivation restores the last successful route. Search failures clear stale matches and replace the spinner with an actionable message. Render failures stay in the affected component. Copy and route failures display a dismissible alert. The journey panel releases pending edits on failure and shows status inside the modal.
+- Follow-up gate caught all three inline emit chains. Await each enqueue inside its concurrent download callback so the outer Promise.all immediately observes errors. The isolated TS scan finished in 1.18 s (2.34 s under concurrent load).
+
+## 7 · D · Verification and review
+
+513 Rust tests, workspace Clippy, formatting, 56 web test files, both TypeScript projects, ESLint, all source gates, production smoke and both build budgets passed. A stalled-peer regression test and the three artifact suites passed after the inline fix. Reviewed partial chunk application, rollback against newer state, abort handling, credential isolation and diagnostics. The first mobile failure test found a bottom-sheet overlap. Moved the dismissible notice to the top on narrow screens.
+The rerun passed all 20 desktop and mobile cases including injected component and routing failures, dismissal and retry.

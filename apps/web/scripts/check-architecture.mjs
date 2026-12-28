@@ -23,3 +23,13 @@ for (const file of globSync("../../packages/rust/aetrain-{domain,routing}/Cargo.
     }
   });
 }
+
+for (const file of globSync("../../packages/rust/*/src/**/*.rs")) {
+  if (file.endsWith("_tests.rs") || file.includes("/tests/")) continue;
+  const source = readFileSync(file, "utf8").split("#[cfg(test)]")[0];
+  source.split("\n").forEach((line, index) => {
+    if (/let _ = (?:std::)?fs::remove_(?:file|dir_all)\(|resolve_target_closure\(.*\)\.ok\(\)/.test(line)) {
+      fail(file, index + 1, "Do not discard target resolution or filesystem errors");
+    }
+  });
+}

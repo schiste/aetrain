@@ -32,6 +32,28 @@ for (const file of globSync("src/**/*.ts")) {
       lifecycles.set(scope, names);
       if (names.length === 3) issue = "model lifecycle explicitly: " + names.join(", ");
     }
+    if (ts.isCatchClause(node) && node.block.statements.length === 0) issue = "empty catch";
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)
+      && node.expression.name.text === "catch") {
+      const handler = node.arguments[0];
+      if (handler && (ts.isArrowFunction(handler) || ts.isFunctionExpression(handler))) {
+        const body = handler.body;
+        if ((ts.isBlock(body) && !body.statements.length) || body.kind === ts.SyntaxKind.NullKeyword
+          || (ts.isIdentifier(body) && body.text === "undefined")
+          || (ts.isArrayLiteralExpression(body) && !body.elements.length)
+          || (ts.isElementAccessExpression(body) && !handler.parameters.length)) issue = "silent promise fallback";
+      }
+    }
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken
+      && ts.isIdentifier(node.left) && node.left.text === "emitChain" && ts.isExpressionStatement(node.parent)
+      && ts.isBlock(node.parent.parent)) {
+      const statements = node.parent.parent.statements;
+      const next = statements[statements.indexOf(node.parent) + 1];
+      if (!next || !ts.isExpressionStatement(next) || !ts.isAwaitExpression(next.expression)
+        || next.expression.expression.getText(source) !== node.left.text) {
+        issue = "observe the queued chunk immediately, before another download can stall";
+      }
+    }
     if (issue) {
       const { line, character } = source.getLineAndCharacterOfPosition(node.getStart());
       console.error(`${file}:${line + 1}:${character + 1} ${issue}`);
