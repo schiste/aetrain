@@ -34,6 +34,13 @@ export interface Plan {
   connections: boolean;
   worker?: Worker;
 }
+// A queued event can arrive after terminate(). Revoke ownership first.
+export function stopTimetable(p: Plan) {
+  const worker = p.worker;
+  p.worker = undefined;
+  worker?.terminate();
+}
+
 export function legPicker(p: Plan, tab: Tab = "Places") {
   if (p.trip.length < 2) return null;
   const legs = p.trip.slice(1).map((id, i) => i + 1 + ". " + p.name(required(p.trip[i], "departure city")) + " → " + p.name(id));

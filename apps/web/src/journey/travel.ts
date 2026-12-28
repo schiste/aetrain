@@ -7,7 +7,7 @@ import { renderBookingUrl } from "../data/itinerary.ts";
 import { cents, compare, type Cents } from "./budget.ts";
 import { DAY, iso, local, lastRide, type Ride, type RideOption } from "./timetable.ts";
 import { isReply } from "./timetable-contracts.ts";
-import { legPicker, link, select, value, type Plan } from "./controls.ts";
+import { legPicker, link, select, stopTimetable, value, type Plan } from "./controls.ts";
 
 const elapsed = (rides: RideOption) => Math.round((lastRide(rides).arrive - rides[0].depart) / 60000);
 function overnight(rides: RideOption) {
@@ -53,7 +53,7 @@ export function schedule(p: Plan, body: HTMLElement) {
   }
   function find(e: Event) {
     e.preventDefault();
-    p.worker?.terminate();
+    stopTimetable(p);
     const results = required(body.querySelector<HTMLElement>(".jr-results"), "train results panel");
     results.textContent = "Checking calendars…";
     const worker = new Worker(new URL("../workers/journey.worker.ts", import.meta.url), {
@@ -73,17 +73,20 @@ export function schedule(p: Plan, body: HTMLElement) {
       }
     }
     function fail() {
-      worker.terminate();
+      if (p.worker !== worker) return;
+      stopTimetable(p);
       unavailable("Timetable unavailable for this dataset. Try again or check operator links under Tickets.");
     }
     worker.onerror = fail;
+    worker.onmessageerror = fail;
     worker.onmessage = (event: MessageEvent<unknown>) => {
+      if (p.worker !== worker) return;
       if (!isReply(event.data) || "error" in event.data) return fail();
       if ("progress" in event.data) {
         results.textContent = "Checking timetables · " + event.data.progress + " / " + event.data.total;
         return;
       }
-      worker.terminate();
+      stopTimetable(p);
       const { options, covered, start, end } = event.data.result;
       if (p.date < start || p.date > end) {
         results.textContent = "Choose a date between " + start + " and " + end + ".";
@@ -198,7 +201,7 @@ export function schedule(p: Plan, body: HTMLElement) {
     });
   }
   function reset() {
-    p.worker?.terminate();
+    stopTimetable(p);
     body.querySelector(".jr-results")?.replaceChildren();
   }
   return html`<h3>Find a train</h3>

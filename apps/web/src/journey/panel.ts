@@ -14,7 +14,7 @@ import fallbackUrl from "./guide.json?url";
 import { articleUrl, loadGuide } from "./catalog.ts";
 import { resolveDataset } from "../data/runtime-data.ts";
 import { type RideOption, lastRide, local, iso } from "./timetable.ts";
-import { tabs, link, legPicker, select, type Tab, type Plan } from "./controls.ts";
+import { tabs, link, legPicker, select, stopTimetable, type Tab, type Plan } from "./controls.ts";
 import { schedule, tickets } from "./travel.ts";
 import "./panel.css";
 
@@ -152,7 +152,7 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
   );
   const body = required(dialog.querySelector("section"), "journey panel");
   function go(next: Tab, index = p.at) {
-    p.worker?.terminate();
+    stopTimetable(p);
     tab = next;
     if (guideState.phase === "idle") enrich();
     limit = 10;
@@ -195,35 +195,41 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
     dialog.close();
     ctx.search.requestInsertAt(trip.length);
   }
+  let pendingOrder: string[] | undefined;
+  function active() {
+    return guideState.phase !== "disposed" && dialog.open && body.parentElement === dialog;
+  }
   function reportFailure(error: unknown) {
     diagnostics.error("Journey operation failed", { error: summarizeError(error) });
     const output = dialog.querySelector("output");
-    if (output && dialog.open) output.textContent = "Couldn’t update your journey. Please try again.";
+    if (active() && output) output.textContent = "Couldn’t update your journey. Please try again.";
   }
-  async function insert(id: string, at = trip.length) {
+  async function edit(order: string[], mutate: () => Promise<boolean>, onSuccess: () => void) {
+    if (pendingOrder || !active()) return;
+    // The store publishes the proposed order before the promise resolves.
+    pendingOrder = order;
     try {
-      if (await ctx.store.insertStop(at, id)) {
-        dialog.close();
-        ctx.fitTrip?.();
-      }
-    } catch (error) {
-      reportFailure(error);
-    }
-  }
-  async function start(ids: string[]) {
-    if (pendingOrder) return;
-    pendingOrder = ids;
-    try {
-      if (await ctx.store.startTrip(ids) && dialog.open) {
-        trip.push(...ids);
-        ctx.fitTrip?.();
-        go(tab, 0);
-      }
+      if (await mutate() && active()) onSuccess();
     } catch (error) {
       reportFailure(error);
     } finally {
       pendingOrder = undefined;
     }
+  }
+  function insert(id: string, at = trip.length) {
+    const order = [...trip];
+    order.splice(at, 0, id);
+    return edit(order, () => ctx.store.insertStop(at, id), () => {
+      dialog.close();
+      ctx.fitTrip?.();
+    });
+  }
+  function start(ids: string[]) {
+    return edit(ids, () => ctx.store.startTrip(ids), () => {
+      trip.push(...ids);
+      ctx.fitTrip?.();
+      go(tab, 0);
+    });
   }
   function needTrip() {
     const { cities, pairs } = journeyStarters(ctx.cities);
@@ -338,22 +344,13 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
         </button>`
       : null;
   }
-  let pendingOrder: string[] | undefined;
-  async function apply(order: string[], previous?: string[]) {
-    if (pendingOrder) return;
-    pendingOrder = order;
-    try {
-      if (await ctx.store.applyOrder(order) && dialog.open) {
-        trip.splice(0, trip.length, ...order);
-        undo = previous;
-        ctx.fitTrip?.();
-        go("Route", 0);
-      }
-    } catch (error) {
-      reportFailure(error);
-    } finally {
-      pendingOrder = undefined;
-    }
+  function apply(order: string[], previous?: string[]) {
+    return edit(order, () => ctx.store.applyOrder(order), () => {
+      trip.splice(0, trip.length, ...order);
+      undo = previous;
+      ctx.fitTrip?.();
+      go("Route", 0);
+    });
   }
   function route() {
     const best = optimize(trip, travel);
@@ -654,16 +651,17 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
   go(tab);
   // A shared URL or browser history can replace the trip while this modal is open.
   const unsubscribe = ctx.store.subscribe((state) => {
-    const expected = pendingOrder ?? trip;
-    if (expected.length !== state.trip.length || expected.some((id, i) => state.trip[i] !== id)) {
-      dialog.close();
-    }
+    if (!active()) return;
+    const matches = (order: string[]) =>
+      order.length === state.trip.length && order.every((id, i) => state.trip[i] === id);
+    // Both the proposed order and a rollback to the original trip belong to this edit.
+    if (!matches(trip) && !(pendingOrder && matches(pendingOrder))) dialog.close();
   });
   return () => {
     if (guideState.phase === "disposed") return;
     guideState.dispose();
     unsubscribe();
-    p.worker?.terminate();
+    stopTimetable(p);
     dialog.replaceChildren();
   };
 }
