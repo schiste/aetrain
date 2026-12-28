@@ -1,3 +1,6 @@
+import { createDiagnostics, summarizeError } from "../app-shell/diagnostics.ts";
+import { assertNever } from "../lib/lifecycle.ts";
+import { createGuideState } from "./guide-state.ts";
 import { required } from "../lib/required.ts";
 import { parseSaved, type Saved } from "./saved.ts";
 import { journeyStarters } from "./starters.ts";
@@ -15,6 +18,7 @@ import { tabs, link, legPicker, select, type Tab, type Plan } from "./controls.t
 import { schedule, tickets } from "./travel.ts";
 import "./panel.css";
 
+const diagnostics = createDiagnostics("web/journey");
 let fullGuide: Promise<Sight[]> | undefined;
 const networks = new WeakMap<AppContext["graph"], ReturnType<typeof network>>();
 const indexes = new WeakMap<AppContext["cities"], Map<string, Nearby[]>>();
@@ -45,23 +49,47 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
   const trip = [...ctx.store.getState().trip];
   let sights: Sight[] = seed;
   let nearby = indexes.get(ctx.cities) ?? guide(trip.map(city), sights);
-  let loaded = false;
-  let requested = false,
-    disposed = false;
+  const guideState = createGuideState();
   const shownByCity = new Map<string, number>();
   function enrich() {
-    if (requested || !trip.length || (tab !== "Places" && tab !== "Explore")) return;
-    requested = true;
-    fullGuide ??= catalogue();
-    void fullGuide.then((items) => {
-      if (items === seed) fullGuide = undefined;
-      if (disposed || !dialog.open) return;
-      loaded = true;
+    if (!trip.length || (tab !== "Places" && tab !== "Explore")) return;
+    const complete = guideState.request();
+    if (!complete) return;
+    const pending = fullGuide ??= catalogue().catch((error: unknown) => {
+      diagnostics.warn("Extended guide unavailable", { error: summarizeError(error) });
+      return seed;
+    });
+    void pending.then((items) => {
+      if (items === seed && fullGuide === pending) fullGuide = undefined;
+      if (!dialog.open || !complete(items === seed ? "built-in" : "full")) return;
       sights = items;
       nearby = indexes.get(ctx.cities) ?? guide(ctx.cities, sights);
       if (items !== seed) indexes.set(ctx.cities, nearby);
       if (tab === "Places" || tab === "Explore") draw();
     });
+  }
+  function retryGuide() {
+    if (!dialog.open || guideState.phase !== "fallback") return;
+    enrich();
+    body.focus({ preventScroll: true });
+    draw();
+  }
+  function guideStatus() {
+    const phase = guideState.phase;
+    switch (phase) {
+      case "idle":
+      case "disposed":
+        return null;
+      case "loading":
+        return html`<span role="status">Loading more sights…</span>`;
+      case "fallback":
+        return html`<span role="status">Extended guide unavailable. Showing built-in sights.</span>
+          <button type="button" onclick=${retryGuide}>Retry guide</button>`;
+      case "ready":
+        return html`<span role="status">Ranked from ${sights.length.toLocaleString()} places in the guide.</span>`;
+      default:
+        return assertNever(phase);
+    }
   }
   const closeToTrip = (id: string) => trip.some((stop) => haversine(city(stop), city(id)) < 10);
   function travel(a: string, b: string) {
@@ -122,7 +150,7 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
   function go(next: Tab, index = p.at) {
     p.worker?.terminate();
     tab = next;
-    enrich();
+    if (guideState.phase === "idle") enrich();
     limit = 10;
     p.at = Math.max(0, Math.min(index, trip.length - 2));
     dialog
@@ -267,6 +295,7 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
           Show on map</button
         ><button onclick=${search}>Search cities</button>
       </div>
+      ${guideState.phase === "fallback" || guideState.phase === "loading" ? html`<p>${guideStatus()}</p>` : null}
       ${curated.slice(0, limit).map(
         ({ id, t }) =>
           html`<article>
@@ -462,6 +491,7 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
     const a = trip[p.at];
     if (a === undefined) return needTrip();
     const b = trip[p.at + 1];
+    const loaded = guideState.phase === "ready" || guideState.phase === "fallback";
     const base = b && loaded ? travel(a, b) : 0;
     const seen = new Set<string>();
     const first = focusId && trip.includes(focusId) ? focusId : a;
@@ -565,11 +595,7 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
       <h3>${b ? "Detours" : "Next stops"}</h3>
       ${legPicker(p)}
       <p>
-        ${sights === seed
-          ? loaded
-            ? "Extended guide unavailable. Showing built-in sights."
-            : "Loading more sights…"
-          : "Ranked from " + sights.length.toLocaleString() + " places in the guide."}
+        ${guideStatus()}
         Stops within 10 km of your cities are excluded. Includes estimated rail time only. Allow extra
         time for the visit and connections.
       </p>
@@ -614,7 +640,8 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
     }
   });
   return () => {
-    disposed = true;
+    if (guideState.phase === "disposed") return;
+    guideState.dispose();
     unsubscribe();
     p.worker?.terminate();
     dialog.replaceChildren();
