@@ -1,3 +1,4 @@
+import { productionData } from "../config/env.ts";
 import type { InterestIndex } from "../journey/interest.ts";
 import { addRegionalNetwork, regionalFile, type RegionalNetwork } from "./regional.ts";
 // Cold-path dataset assembly shared by the runtime-data worker and the inline
@@ -39,9 +40,9 @@ export async function loadPlannerDatasetFromArtifacts(deps: BootLoaderDeps): Pro
     // Optional; published by aggregate builds, listed in the dataset manifest
     // when present and fetched through the same versioned/R2 base path.
     deps.fetchOptionalJson("city-id-redirects.json", assertCityIdRedirectsArtifact),
-    import.meta.env?.MODE === "production"
+    productionData
       ? regionalFile<RegionalNetwork>("network").catch(() => null) : null,
-    import.meta.env?.MODE === "production"
+    productionData
       ? regionalFile<InterestIndex>("interest").catch(() => null) : undefined
   ]);
   assertRuntimeArtifactMeta(meta, "meta.json");

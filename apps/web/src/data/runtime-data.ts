@@ -1,3 +1,4 @@
+import { productionData, dataBaseUrl } from "../config/env.ts";
 import { decodeSnapshot, snapshotBytes } from "./planner-snapshot.ts";
 import { regionalTiles } from "./regional.ts";
 import {
@@ -48,7 +49,7 @@ let datasetLocationPromise: Promise<ResolvedDataset> | null = null;
 export function resolveDataset(): Promise<ResolvedDataset> {
   if (!datasetLocationPromise) {
     const root = configuredDataRoot(
-      (import.meta as { env?: { VITE_DATA_BASE_URL?: string } }).env,
+      { VITE_DATA_BASE_URL: dataBaseUrl },
       window.location.origin
     );
     const pending = diagnostics.timeAsync("resolve-dataset-location", () =>
@@ -145,7 +146,7 @@ interface WorkerLoadPlacesResponse {
 export async function loadPlannerDataset(): Promise<PlannerDataset> {
   return diagnostics.timeAsync("load-planner-dataset", async () => {
     diagnostics.info("loading planner dataset (no geometry)");
-    if (import.meta.env?.MODE === "production") {
+    if (productionData) {
       try {
         const [location, bytes] = await Promise.all([
           resolveDataset(),
@@ -595,7 +596,7 @@ export async function loadGeometryTileManifest(): Promise<TileManifest> {
       tile_count: tileManifest.chunks.length,
       lod_count: tileManifest.lods.length
     });
-    if (import.meta.env?.MODE === "production") {
+    if (productionData) {
       const extra = await regionalTiles().catch(() => []);
       return { ...tileManifest, chunks: [...tileManifest.chunks, ...extra] };
     }

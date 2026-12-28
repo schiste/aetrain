@@ -1,3 +1,4 @@
+import { dataBaseUrl } from "../config/env.ts";
 import { html } from "../ui/runtime/html.ts";
 import { formatMinutes as duration } from "../engine/planner-core.ts";
 import { configuredDataRoot } from "../data/dataset-location.ts";
@@ -186,7 +187,7 @@ export function schedule(p: Plan, body: HTMLElement) {
     worker.postMessage({
       base: new URL(
         "departures/" + encodeURIComponent(p.version) + "/",
-        configuredDataRoot({ VITE_DATA_BASE_URL: import.meta.env.VITE_DATA_BASE_URL }, location.origin)
+        configuredDataRoot({ VITE_DATA_BASE_URL: dataBaseUrl }, location.origin)
       ).href,
       from,
       to,

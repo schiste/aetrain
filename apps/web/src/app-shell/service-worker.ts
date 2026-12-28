@@ -1,11 +1,12 @@
 // Service worker registration + dataset-version ping. Phase 3 deliverable.
 //
-// Registration is gated on `isProductionBuild()`: in dev (vite serve) we
+// Registration is gated on `productionBuild`: in dev (vite serve) we
 // actively unregister any leftover SW so HMR keeps working. In prod (vite
 // preview / shipped builds) we register `/aetrain-sw.js` once on first
 // page load, then forward the dataset_version to the SW so it can prune
 // stale `/data/<version>/...` caches.
 
+import { productionBuild } from "../config/env.ts";
 import { createDiagnostics, summarizeError } from "./diagnostics.ts";
 
 const diagnostics = createDiagnostics("web/service-worker");
@@ -28,7 +29,7 @@ export async function ensureServiceWorker(): Promise<void> {
     return;
   }
 
-  if (!isProductionBuild()) {
+  if (!productionBuild) {
     // Critical: a SW that controls the current page KEEPS controlling
     // until the page reloads, even after registration.unregister(). If
     // the user previously visited the prod build on this origin, that
@@ -87,7 +88,7 @@ export async function notifyServiceWorkerDatasetVersion(
   if (!version) {
     return;
   }
-  if (!isProductionBuild()) {
+  if (!productionBuild) {
     return;
   }
 
@@ -111,20 +112,6 @@ export async function notifyServiceWorkerDatasetVersion(
       version,
       error: summarizeError(error)
     });
-  }
-}
-
-/**
- * Defensively read `import.meta.env.PROD` (Vite-defined). In Node test
- * environments `import.meta.env` is undefined; treating that as non-prod
- * keeps the dev/test path the default-safe behaviour.
- */
-function isProductionBuild(): boolean {
-  try {
-    const env = (import.meta as { env?: { PROD?: boolean } }).env;
-    return Boolean(env?.PROD);
-  } catch {
-    return false;
   }
 }
 
