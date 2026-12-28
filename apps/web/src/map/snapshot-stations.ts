@@ -2,8 +2,7 @@ import type { PlannerCity } from "../types/planner-dataset.ts";
 import type { CanvasMapSurface } from "./surface-types.ts";
 import { STATION_LAYER_MIN_ZOOM } from "./surface-constants.ts";
 import { diagnostics } from "./surface-diagnostics.ts";
-
-type StationRow = [string, string, number, number, number];
+import { snapshotStations } from "../data/map-assets.ts";
 
 // Station markers are invisible at the continental and regional scales.
 export function streamSnapshotStations(map: CanvasMapSurface, cities: PlannerCity[], version: string) {
@@ -15,13 +14,9 @@ export function streamSnapshotStations(map: CanvasMapSurface, cities: PlannerCit
     try {
       const response = await fetch("/planner-stations.json", { signal: controller.signal });
       if (!response.ok) throw Error("Station layer unavailable");
-      const data: { version: string, stations: StationRow[] } = await response.json();
+      const data: unknown = await response.json();
       if (controller.signal.aborted) return;
-      if (data.version !== version) throw Error("Station layer version mismatch");
-      map.setStations(data.stations.map(([stationId, name, cityIndex, lat, lon]) => ({
-        stationId, name, cityIndex, lat, lon,
-        cityId: cities[cityIndex]!.id, cityName: cities[cityIndex]!.name
-      })));
+      map.setStations(snapshotStations(data, version, cities));
       unsubscribe();
     } catch {
       pending = false;

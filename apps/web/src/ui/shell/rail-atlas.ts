@@ -5,10 +5,7 @@ import { mercatorProject } from "../../map/camera-model.ts";
 import manifest from "./atlas-index.json";
 import { countryLabel } from "../../data/country-label.ts";
 import type { CanvasMapSurface } from "../../map/surface-types.ts";
-
-type Box = [number, number, number, number];
-type Tile = [...Box, string, string];
-type Atlas = { scale: number; regions: Record<string, Box> };
+import { atlasIndex, atlasStations, atlasTiles, type Box, type Tile } from "../../data/map-assets.ts";
 
 const root = "/rail-atlas/";
 const operators: Record<string, string> = {
@@ -46,7 +43,7 @@ const operators: Record<string, string> = {
 };
 
 export function railAtlas(host: HTMLElement, map: CanvasMapSurface) {
-  const index = manifest as unknown as Atlas;
+  const index = atlasIndex(manifest);
   const regions = Object.entries(index.regions);
   const codes = new Map(regions.map(([code]) => [code === "FR-COR" ? "Corsica" : countryLabel(code), code]));
   const cache = new Map<string, Promise<Tile[]>>();
@@ -62,7 +59,7 @@ export function railAtlas(host: HTMLElement, map: CanvasMapSurface) {
     void fetch(root + "stations.json", { signal })
       .then(async (response) => {
         if (!response.ok || signal.aborted) return;
-        const data: Record<string, [string, number, number][]> = await response.json();
+        const data = atlasStations(await response.json());
         const names = Object.entries(data).flatMap(([code, rows]) => {
           const country = code === "FR-COR" ? "Corsica" : countryLabel(code);
           return rows.map(([name, lon, lat]) => ({
@@ -114,7 +111,7 @@ export function railAtlas(host: HTMLElement, map: CanvasMapSurface) {
         regions
           .filter(([, box]) => visible(box))
           .map(([code]) =>
-            load(cache, code + ".json", async (response) => (await response.json()).tiles as Tile[]).catch(
+            load(cache, code + ".json", async (response) => atlasTiles(await response.json())).catch(
               () => []
             )
           )
@@ -139,7 +136,11 @@ export function railAtlas(host: HTMLElement, map: CanvasMapSurface) {
       )
     );
     if (signal.aborted || id !== generation) return;
-    while (details.size > 24) details.delete(details.keys().next().value!);
+    while (details.size > 24) {
+      const oldest = details.keys().next();
+      if (oldest.done) break;
+      details.delete(oldest.value);
+    }
     lastKey = key;
     map.setInfrastructure({
       path: new Path2D(paths.join("")),
@@ -242,7 +243,10 @@ export function railAtlas(host: HTMLElement, map: CanvasMapSurface) {
     has: (country: string) => codes.has(country),
     timetable: (country: string) => operators[codes.get(country) ?? ""],
     show(country: string) {
-      const [west, south, east, north] = index.regions[codes.get(country)!]!;
+      const code = codes.get(country);
+      const region = code && index.regions[code];
+      if (!region) return;
+      const [west, south, east, north] = region;
       map.fitBounds({ west, south, east, north }, { animate: false });
       setEnabled(true);
     },

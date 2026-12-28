@@ -10,9 +10,10 @@ import {
   tileBudgetForDevice,
   type GeometryStreamer
 } from "../data/geometry-streamer.ts";
-import { expandBBox, type BoundingBox } from "../data/geometry-tiles.ts";
+import { railOverview } from "../data/map-assets.ts";
+import type { BoundingBox } from "../data/geometry-tiles.ts";
 import { DETAIL_ZOOM } from "./surface-constants.ts";
-import type { RailOverview, WorldBoundingBox } from "./surface-types.ts";
+import type { RailOverview } from "./surface-types.ts";
 import { resolveDataset, fetchGeometryTile, loadGeometryTileManifest } from "../data/runtime-data.ts";
 import type { PlannerState } from "../state/planner-store.ts";
 import type { PlannerCity, RawEdgeGeometry } from "../types/planner-dataset.ts";
@@ -38,39 +39,28 @@ export function computePinnedBoxes(
     if (!from || !to) {
       return;
     }
-    boxes.push(
-      expandBBox(
-        {
-          west: Math.min(from.lon, to.lon),
-          east: Math.max(from.lon, to.lon),
-          south: Math.min(from.lat, to.lat),
-          north: Math.max(from.lat, to.lat)
-        },
-        0
-      )
-    );
-    const box = boxes[boxes.length - 1]!;
-    box.west -= TRIP_HOP_PAD_DEG;
-    box.east += TRIP_HOP_PAD_DEG;
-    box.south -= TRIP_HOP_PAD_DEG;
-    box.north += TRIP_HOP_PAD_DEG;
+    boxes.push({
+      west: Math.min(from.lon, to.lon) - TRIP_HOP_PAD_DEG,
+      east: Math.max(from.lon, to.lon) + TRIP_HOP_PAD_DEG,
+      south: Math.min(from.lat, to.lat) - TRIP_HOP_PAD_DEG,
+      north: Math.max(from.lat, to.lat) + TRIP_HOP_PAD_DEG
+    });
   };
+  function pinPath(path: readonly string[]) {
+    let previous: string | undefined;
+    for (const city of path) {
+      if (previous !== undefined) hop(previous, city);
+      previous = city;
+    }
+  }
   let sawPath = false;
   for (const segment of state.segments) {
-    if (!segment) {
-      continue;
-    }
-    for (let index = 1; index < segment.path.length; index += 1) {
-      hop(segment.path[index - 1]!, segment.path[index]!);
-      sawPath = true;
-    }
+    if (!segment || segment.path.length < 2) continue;
+    pinPath(segment.path);
+    sawPath = true;
   }
-  if (!sawPath) {
-    // Segments not derived yet: pin the straight hops between trip stops.
-    for (let index = 1; index < state.trip.length; index += 1) {
-      hop(state.trip[index - 1]!, state.trip[index]!);
-    }
-  }
+  // Segments not derived yet: pin the straight hops between trip stops.
+  if (!sawPath) pinPath(state.trip);
   return boxes;
 }
 
@@ -110,18 +100,19 @@ export function startGeometryStreaming(args: GeometryStreamingArgs): () => void 
     if (productionData) {
       try {
         const { datasetVersion } = await resolveDataset();
+        if (!datasetVersion || controller.signal.aborted) return;
         const response = await fetch("/rail-overview.json", {
           signal: AbortSignal.any([controller.signal, AbortSignal.timeout(6000)])
         });
         if (!response.ok) throw new Error("Missing rail overview");
-        const data = await response.json();
-        if (!controller.signal.aborted && data.version === datasetVersion && Array.isArray(data.tiles) && data.tiles.length && data.scale > 0) {
-          const tiles = data.tiles.map((tile: WorldBoundingBox & { path: string }) => ({
-            ...tile, path: new Path2D(tile.path)
-          }));
-          mapSurface.setOverview({ tiles, scale: data.scale });
-          overview = true;
-        }
+        const data: unknown = await response.json();
+        if (controller.signal.aborted) return;
+        const { scale, tiles } = railOverview(data, datasetVersion);
+        mapSurface.setOverview({
+          scale,
+          tiles: tiles.map(tile => ({ ...tile, path: new Path2D(tile.path) }))
+        });
+        overview = true;
       } catch (error) {
         diagnostics.warn("Falling back to geometry tiles", { error: summarizeError(error) });
       }
