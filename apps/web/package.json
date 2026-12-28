@@ -12,12 +12,14 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.node.json",
     "test:focused": "node --test --test-concurrency=2",
-    "test": "node --test \"src/**/*.test.ts\" \"src/**/*.test.js\" \"scripts/**/*.test.ts\" \"eslint-rules/**/*.test.mjs\"",
+    "test": "node --test \"src/**/*.test.ts\" \"scripts/**/*.test.ts\" \"eslint-rules/**/*.test.mjs\"",
     "e2e": "playwright test",
     "e2e:europe": "E2E_EUROPE=1 E2E_PREVIEW_PORT=2403 playwright test europe-preview.spec.ts --workers=1",
     "e2e:install": "playwright install chromium --with-deps",
     "lint": "eslint .",
-    "gen:attribution": "node scripts/gen-attribution.mjs"
+    "gen:attribution": "node scripts/gen-attribution.mjs",
+    "check:dead": "knip --include files,exports,types",
+    "check:assets": "node scripts/check-reachability.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
@@ -28,6 +30,9 @@
     "eslint": "^10.16.0",
     "fast-check": "^4.11.0",
     "globals": "^17.15.0",
+    "knip": "^6.59.0",
+    "postcss": "^8.5.35",
+    "postcss-selector-parser": "^7.2.1",
     "smol-toml": "^1.9.1",
     "typescript": "^5.8.0",
     "typescript-eslint": "^8.74.0",
