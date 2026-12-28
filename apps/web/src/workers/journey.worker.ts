@@ -1,26 +1,26 @@
 import { productionData } from "../config/env.ts";
-import { collect, DAY, iso, type Query, type Result, type Shard } from "../journey/timetable.ts";
+import { required } from "../lib/required.ts";
+import { collect, DAY, iso, type Result } from "../journey/timetable.ts";
+import { isIndex, isQuery, isShard, type Index } from "../journey/timetable-contracts.ts";
 
-interface Index {
-  start: string;
-  days: number;
-  files: string[];
-  cities: Record<string, number[]>;
-}
-async function load<T>(url: string): Promise<T> {
+async function load<T>(url: string, validate: (data: unknown) => data is T): Promise<T> {
   const response = await fetch(url);
   if (!response.ok) throw new Error("Missing timetable");
-  return response.json();
+  const data: unknown = await response.json();
+  if (!validate(data)) throw new Error("Invalid timetable");
+  return data;
 }
-async function search(q: Query): Promise<Result> {
+async function search(q: unknown): Promise<Result> {
+  if (!isQuery(q)) throw new Error("Invalid timetable request");
   const [base, regional] = await Promise.all([
-    load<Index>(q.base + "index.json").catch(() => null),
-    productionData ? load<Index>("/regional/index.json").catch(() => null) : null
+    load(q.base + "index.json", isIndex).catch(() => null),
+    productionData ? load("/regional/index.json", isIndex).catch(() => null) : null
   ]);
   if (!base && !regional) throw new Error("Missing schedules");
   const index: Index = { files: [], cities: Object.create(null), start: "", days: 0 };
   const calendars: string[] = [];
   const ranges: [string, string][] = [];
+  const { from, to } = q;
   function append(source: Index, root: string) {
     const offset = index.files.length;
     for (const file of source.files) {
@@ -30,7 +30,7 @@ async function search(q: Query): Promise<Result> {
     for (const [city, files] of Object.entries(source.cities)) {
       (index.cities[city] ??= []).push(...files.map((i) => i + offset));
     }
-    if (source.cities[q.from] || source.cities[q.to]) {
+    if (Object.hasOwn(source.cities, from) || Object.hasOwn(source.cities, to)) {
       ranges.push([
         iso(Date.parse(source.start) + 2 * DAY),
         iso(Date.parse(source.start) + (source.days - 3) * DAY)
@@ -66,16 +66,18 @@ async function search(q: Query): Promise<Result> {
   let done = 0;
   async function run() {
     while (files.length) {
-      const id = files.pop()!;
-      const file = index.files[id]!;
-      result.scan(await load<Shard>(file), file.split("/").pop()!, calendars[id]!);
+      const id = files.pop();
+      if (id === undefined) break;
+      const file = required(index.files[id], "timetable shard");
+      const calendar = required(calendars[id], "timetable calendar");
+      result.scan(await load(file, isShard), file.slice(file.lastIndexOf("/") + 1), calendar);
       self.postMessage({ progress: ++done, total: count });
     }
   }
   await Promise.all([run(), run(), run()]);
   return { options: result.finish(), start, end, covered };
 }
-self.onmessage = (event: MessageEvent<Query>) => {
+self.onmessage = (event: MessageEvent<unknown>) => {
   search(event.data)
     .then((result) => self.postMessage({ result }))
     .catch(() => self.postMessage({ error: true }));

@@ -1,3 +1,5 @@
+import { required } from "../lib/required.ts";
+
 type Stop = [city: string, station: string, name: string, timezone: string, zone: string];
 type Fare = [route: string, origin: string, destination: string, price: string, currency: string];
 export interface Shard {
@@ -26,8 +28,12 @@ export interface Ride {
   fare?: string;
   id: string;
 }
+export type RideOption = [Ride] | [Ride, Ride];
+export function lastRide(option: RideOption): Ride {
+  return option.length === 2 ? option[1] : option[0];
+}
 export interface Result {
-  options: Ride[][];
+  options: RideOption[];
   start: string;
   end: string;
   covered: boolean;
@@ -53,46 +59,50 @@ export function local(ms: number, timeZone: string) {
 const bases = new Map<string, number>();
 function serviceDay(day: number, zone: string) {
   const key = day + zone;
-  if (!bases.has(key)) {
-    const noon = day + DAY / 2;
-    bases.set(key, day + noon - Date.parse(local(noon, zone).replace(" ", "T") + ":00Z"));
-  }
-  return bases.get(key)!;
+  const cached = bases.get(key);
+  if (cached !== undefined) return cached;
+  const noon = day + DAY / 2;
+  const base = day + noon - Date.parse(local(noon, zone).replace(" ", "T") + ":00Z");
+  bases.set(key, base);
+  return base;
 }
 
 export function collect(query: Query, start: string) {
   const day = Date.parse(query.date);
 
-  const direct: Ride[][] = [];
+  const direct: RideOption[] = [];
   const first = new Map<string, Ride[]>(),
     last = new Map<string, Ride[]>();
   function add(map: Map<string, Ride[]>, id: string, ride: Ride) {
-    if (!map.has(id)) map.set(id, []);
-    map.get(id)!.push(ride);
+    const rides = map.get(id);
+    if (rides) rides.push(ride);
+    else map.set(id, [ride]);
   }
   function scan(data: Shard, file: string, calendarStart = start) {
     const offset = (day - Date.parse(calendarStart)) / DAY;
     const { stops, services, lines, fares } = data;
     for (const [index, [line, calendar, train, calls]] of data.trains.entries()) {
-      const [route, zone, operator, url] = lines[line]!;
-      const mask = services[calendar]!;
+      const [route, zone, operator, url] = required(lines[line], "timetable line");
+      const mask = required(services[calendar], "service calendar");
       for (let i = 0; i < calls.length - 3; i += 3) {
-        const a = stops[calls[i]!]!;
+        const a = required(stops[required(calls[i], "departure stop index")], "departure stop");
+        const departure = required(calls[i + 2], "departure time");
         const outgoing = a[0] === query.from;
-        if ((!outgoing && !query.connections) || calls[i + 2]! < 0 || a[0] === query.to) continue;
+        if ((!outgoing && !query.connections) || departure < 0 || a[0] === query.to) continue;
         for (let j = i + 3; j < calls.length; j += 3) {
-          const b = stops[calls[j]!]!;
+          const b = required(stops[required(calls[j], "arrival stop index")], "arrival stop");
+          const arrival = required(calls[j + 1], "arrival time");
           const incoming = b[0] === query.to;
           if (
             (!incoming && (!query.connections || !outgoing)) ||
             a[0] === b[0] ||
-            calls[j + 1]! <= calls[i + 2]!
+            arrival <= departure
           )
             continue;
           for (let d = -2; d <= (outgoing ? 1 : 2); d++) {
             if (mask[offset + d] !== "1") continue;
             const base = serviceDay(day + d * DAY, zone);
-            const depart = base + calls[i + 2]! * 1000;
+            const depart = base + departure * 1000;
             if (outgoing) {
               const when = local(depart, a[3]);
               if (!when.startsWith(query.date) || when.slice(-5) < query.time) continue;
@@ -106,7 +116,7 @@ export function collect(query: Query, start: string) {
               from: a,
               to: b,
               depart,
-              arrive: base + calls[j + 1]! * 1000,
+              arrive: base + arrival * 1000,
               operator,
               url,
               train,
@@ -130,10 +140,10 @@ export function collect(query: Query, start: string) {
       starts.sort((a, b) => a.arrive - b.arrive);
       let cursor = 0;
       for (const a of starts) {
-        while (ends[cursor] && ends[cursor]!.depart < a.arrive + 15 * 60000) cursor++;
+        while ((ends[cursor]?.depart ?? Infinity) < a.arrive + 15 * 60000) cursor++;
         const best = new Map<string, Ride>();
         for (let i = cursor; i < ends.length; i++) {
-          const b = ends[i]!;
+          const b = required(ends[i], "connection");
           if (b.depart > a.arrive + 180 * 60000) break;
           if (b.id === a.id || b.from[0] !== a.to[0]) continue;
           if ((best.get(b.operator)?.arrive ?? Infinity) > b.arrive) best.set(b.operator, b);
@@ -145,7 +155,7 @@ export function collect(query: Query, start: string) {
     return all
       .sort(
         (a, b) =>
-          a.at(-1)!.arrive - b.at(-1)!.arrive || a.length - b.length || b[0]!.depart - a[0]!.depart
+          lastRide(a).arrive - lastRide(b).arrive || a.length - b.length || b[0].depart - a[0].depart
       )
       .filter((option) => {
         const key = JSON.stringify(
