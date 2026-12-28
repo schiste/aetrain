@@ -8,16 +8,16 @@ import { serviceClassLabel, type LegViewModel } from "../../data/itinerary.ts";
 import { html } from "../runtime/html.ts";
 import { formatMinutes } from "../runtime/format.ts";
 
-export type LegChipKind = "direct" | "change" | "unknown" | "class" | "night";
+type LegChipKind = "direct" | "change" | "unknown" | "class" | "night";
 
-export interface LegChip {
+interface LegChip {
   kind: LegChipKind;
   text: string;
   /** Decorative glyph rendered aria-hidden before the text. */
   glyph?: string;
 }
 
-export interface LegBookLink {
+interface LegBookLink {
   href: string;
   text: string;
   /** Screen-reader suffix; the link opens a new tab. */

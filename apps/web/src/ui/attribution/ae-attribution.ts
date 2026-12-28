@@ -11,8 +11,8 @@ import { defineComponent } from "../runtime/component.ts";
 import { html } from "../runtime/html.ts";
 import { DATA_SOURCES } from "./sources.ts";
 
-export const SOURCE_REPO_URL = "https://github.com/schiste/aetrain";
-export const APP_LICENCE_URL = "https://www.gnu.org/licenses/agpl-3.0.html";
+const SOURCE_REPO_URL = "https://github.com/schiste/aetrain";
+const APP_LICENCE_URL = "https://www.gnu.org/licenses/agpl-3.0.html";
 
 const OSM_COPYRIGHT_URL = "https://www.openstreetmap.org/copyright";
 

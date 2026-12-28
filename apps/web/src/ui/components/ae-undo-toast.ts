@@ -13,10 +13,10 @@ import { signal } from "../runtime/signal.ts";
 
 const diagnostics = createDiagnostics("web/ui/undo-toast");
 
-export const UNDO_TOAST_EVENT = "aetrain:request-undo-toast";
-export const UNDO_TOAST_WINDOW_MS = 5000;
+const UNDO_TOAST_EVENT = "aetrain:request-undo-toast";
+const UNDO_TOAST_WINDOW_MS = 5000;
 
-export interface UndoToastEventDetail {
+interface UndoToastEventDetail {
   /** Canonical city id of the removed stop. */
   cityId: string;
   index: number;

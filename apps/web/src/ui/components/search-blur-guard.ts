@@ -29,7 +29,7 @@ export interface BlurCloseGuard {
   cancel(): void;
 }
 
-export const BLUR_CLOSE_DELAY_MS = 200;
+const BLUR_CLOSE_DELAY_MS = 200;
 
 export function createBlurCloseGuard({
   close,
