@@ -21,7 +21,7 @@ export function clampZoom(zoom: number, size: MapSize): number {
   return Math.min(MAX_ZOOM, Math.max(effectiveMinZoom(size), zoom));
 }
 
-export function effectiveMinZoom(size: MapSize): number {
+function effectiveMinZoom(size: MapSize): number {
   return Math.max(
     MIN_ZOOM,
     fitBoundsZoom(EUROPE_BOUNDS, size, EUROPE_VIEW_PADDING_PX)

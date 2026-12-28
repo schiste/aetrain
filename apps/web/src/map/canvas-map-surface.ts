@@ -13,8 +13,7 @@ import type { CanvasMapSurface, CreateCanvasMapSurfaceOptions } from "./surface-
 
 export type {
   CanvasMapSurface,
-  CreateCanvasMapSurfaceOptions,
-  MapViewportBounds
+  CreateCanvasMapSurfaceOptions
 } from "./surface-types.ts";
 export { isPlaceOnLoadedRoute, worldCellKey } from "./surface-places.ts";
 export type { WorldSegment } from "./surface-places.ts";

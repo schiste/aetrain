@@ -1,6 +1,6 @@
 import type { GeoPoint } from "../types/planner-dataset.ts";
 
-export type LandmassRing = GeoPoint[];
+type LandmassRing = GeoPoint[];
 export type LandmassPolygon = LandmassRing[];
 
 export interface RawBorderRecord {

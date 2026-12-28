@@ -49,10 +49,7 @@ export function updateHover(ctx: SurfaceContext, point: MapPoint, radius = 9): v
       ctx.formatPopulation,
       (cityId) => ctx.graph.cityMap[cityId]?.name ?? cityId
     ));
-    ctx.tooltip.style.display = "block";
-    ctx.tooltip.style.left = `${Math.round(point.x)}px`;
-    ctx.tooltip.style.top = `${Math.round(point.y - 12)}px`;
-    ctx.tooltip.style.transform = "translate(-50%, -100%)";
+    showTooltipAt(ctx, point);
     return;
   }
 
@@ -79,10 +76,7 @@ export function updateHover(ctx: SurfaceContext, point: MapPoint, radius = 9): v
       ctx.escapeHtml,
       ctx.formatMinutes
     ));
-    ctx.tooltip.style.display = "block";
-    ctx.tooltip.style.left = `${Math.round(point.x)}px`;
-    ctx.tooltip.style.top = `${Math.round(point.y - 12)}px`;
-    ctx.tooltip.style.transform = "translate(-50%, -100%)";
+    showTooltipAt(ctx, point);
     return;
   }
 
@@ -113,7 +107,7 @@ export function setTooltipHtml(target: HTMLElement, html: string): void {
 }
 
 /** Place the (already populated) tooltip above `point` and show it. */
-export function showTooltipAt(ctx: SurfaceContext, point: MapPoint): void {
+function showTooltipAt(ctx: SurfaceContext, point: MapPoint): void {
   ctx.tooltip.style.display = "block";
   ctx.tooltip.style.left = `${Math.round(point.x)}px`;
   ctx.tooltip.style.top = `${Math.round(point.y - 12)}px`;

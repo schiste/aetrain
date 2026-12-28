@@ -12,7 +12,7 @@ import { enterKeyboardNav, exitKeyboardNav, selectKeyboardFocusedCity, stepKeybo
 import { invalidateView, scheduleViewChangeNotification } from "./surface-scheduler.ts";
 import { dismissTooltipForEscape, hideTooltip, updateHover } from "./surface-tooltip.ts";
 
-export function handleWindowResize(ctx: SurfaceContext): void {
+function handleWindowResize(ctx: SurfaceContext): void {
   ctx.currentSize = readSize(ctx.mapRoot);
   ctx.camera = clampCamera(ctx.camera, ctx.currentSize);
   ctx.semanticZoom = clampZoom(ctx.semanticZoom, ctx.currentSize);
@@ -21,7 +21,7 @@ export function handleWindowResize(ctx: SurfaceContext): void {
   });
 }
 
-export function onWheel(ctx: SurfaceContext, event: WheelEvent): void {
+function onWheel(ctx: SurfaceContext, event: WheelEvent): void {
   event.preventDefault();
   stopFlyAnimation(ctx);
   const point = getLocalPoint(event, ctx.mapRoot);
@@ -48,7 +48,7 @@ export function onWheel(ctx: SurfaceContext, event: WheelEvent): void {
   scheduleZoomSettle(ctx);
 }
 
-export function onPointerDown(ctx: SurfaceContext, event: PointerEvent): void {
+function onPointerDown(ctx: SurfaceContext, event: PointerEvent): void {
   if (event.button !== 0) {
     return;
   }
@@ -75,7 +75,7 @@ export function onPointerDown(ctx: SurfaceContext, event: PointerEvent): void {
   ctx.surfaceRoot.style.cursor = "grabbing";
 }
 
-export function onPointerMove(ctx: SurfaceContext, event: PointerEvent): void {
+function onPointerMove(ctx: SurfaceContext, event: PointerEvent): void {
   const point = getLocalPoint(event, ctx.mapRoot);
 
   const active = ctx.pointerState;
@@ -125,7 +125,7 @@ export function onPointerMove(ctx: SurfaceContext, event: PointerEvent): void {
   invalidateView(ctx, "pointer-pan");
 }
 
-export function onPointerUp(ctx: SurfaceContext, event: PointerEvent): void {
+function onPointerUp(ctx: SurfaceContext, event: PointerEvent): void {
   if (ctx.pointerState?.second) {
     finishPointerInteraction(ctx, event.pointerId);
     return;
@@ -189,11 +189,11 @@ export function onPointerUp(ctx: SurfaceContext, event: PointerEvent): void {
   }
 }
 
-export function onPointerCancel(ctx: SurfaceContext, event: PointerEvent): void {
+function onPointerCancel(ctx: SurfaceContext, event: PointerEvent): void {
   finishPointerInteraction(ctx, event.pointerId);
 }
 
-export function onPointerLeave(ctx: SurfaceContext): void {
+function onPointerLeave(ctx: SurfaceContext): void {
   if (ctx.pointerState) {
     return;
   }
@@ -212,7 +212,7 @@ export function onPointerLeave(ctx: SurfaceContext): void {
   hideTooltip(ctx);
 }
 
-export function finishPointerInteraction(ctx: SurfaceContext, pointerId: number): void {
+function finishPointerInteraction(ctx: SurfaceContext, pointerId: number): void {
   const active = ctx.pointerState;
   if (!active || (active.id !== pointerId && active.second?.id !== pointerId)) return;
   if (ctx.surfaceRoot.hasPointerCapture(pointerId)) {
@@ -234,7 +234,7 @@ export function finishPointerInteraction(ctx: SurfaceContext, pointerId: number)
   ctx.surfaceRoot.style.cursor = "grab";
 }
 
-export function onKeyDown(ctx: SurfaceContext, event: KeyboardEvent): void {
+function onKeyDown(ctx: SurfaceContext, event: KeyboardEvent): void {
   // Don't hijack keys when the user is typing in an input that bubbled
   // here through composedPath() (defensive — the map isn't a form
   // container today, but a future inline edit could change that).
