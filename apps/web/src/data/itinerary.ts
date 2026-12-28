@@ -196,16 +196,15 @@ export function renderBookingUrl(provider: RawBookingProvider, query: BookingQue
   if (!provider.prefill || !template) {
     return provider.homepage;
   }
-  let complete = true;
-  const rendered = template.replaceAll(/\{(from|to|date|time)\}/g, (_match, key: keyof BookingQuery) => {
+  let rendered = template;
+  for (const key of ["from", "to", "date", "time"] as const) {
+    const placeholder = `{${key}}`;
+    if (!template.includes(placeholder)) continue;
     const value = query[key];
-    if (value === undefined || value === "") {
-      complete = false;
-      return "";
-    }
-    return percentEncode(value);
-  });
-  return complete && rendered.startsWith("https://") ? rendered : provider.homepage;
+    if (value === undefined || value === "") return provider.homepage;
+    rendered = rendered.replaceAll(placeholder, percentEncode(value));
+  }
+  return rendered.startsWith("https://") ? rendered : provider.homepage;
 }
 
 // ---- leg view model ---------------------------------------------------------

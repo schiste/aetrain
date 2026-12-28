@@ -327,12 +327,12 @@ async function loadProductionDataSourceFromWorker(): Promise<PlannerDataset> {
         worker.terminate();
       }
 
-      worker.addEventListener("message", (event: MessageEvent<WorkerLoadDatasetResponse>) => {
-        const message: WorkerLoadDatasetResponse = event.data || {};
+      worker.addEventListener("message", (event: MessageEvent<WorkerLoadDatasetResponse | null>) => {
+        const message = event.data;
         // Diagnostics envelopes share the message channel; the sibling
         // relay listener handles them. Bail before treating one as a
         // protocol response.
-        if ("__aetrain_diag" in message) {
+        if (typeof message !== "object" || !message || "__aetrain_diag" in message) {
           return;
         }
         if (message.requestId !== requestId) {
@@ -344,8 +344,8 @@ async function loadProductionDataSourceFromWorker(): Promise<PlannerDataset> {
           diagnostics.info("runtime data worker loaded production dataset", {
             request_id: requestId,
             dataset_version: message.dataset.meta?.dataset_version || null,
-            city_count: message.dataset.cities?.length || null,
-            route_count: Object.keys(message.dataset.routeData || {}).length
+            city_count: message.dataset.cities.length,
+            route_count: Object.keys(message.dataset.routeData).length
           });
           resolve(message.dataset);
           return;
@@ -403,9 +403,9 @@ async function loadRuntimePlacesFromWorker(
         worker.terminate();
       }
 
-      worker.addEventListener("message", async (event: MessageEvent<WorkerLoadPlacesResponse>) => {
-        const message: WorkerLoadPlacesResponse = event.data || {};
-        if ("__aetrain_diag" in message) {
+      worker.addEventListener("message", async (event: MessageEvent<WorkerLoadPlacesResponse | null>) => {
+        const message = event.data;
+        if (typeof message !== "object" || !message || "__aetrain_diag" in message) {
           return;
         }
         if (message.requestId !== requestId) {

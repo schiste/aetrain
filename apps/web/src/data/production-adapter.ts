@@ -65,8 +65,8 @@ export function buildProductionPlannerData({
   const cities: PlannerCity[] = rawCities.map((city): PlannerCity => {
     const degree = neighborMap.get(city.city_id)?.size || 0;
     const popDerived = city.population == null;
-    const row = index?.[city.city_id];
-    const wiki = Array.isArray(row) && row.length === 6 && row.every(n => Number.isSafeInteger(n) && n >= 0)
+    const row = index && Object.hasOwn(index, city.city_id) ? index[city.city_id] : undefined;
+    const wiki = row?.every(n => Number.isSafeInteger(n) && n >= 0)
       ? row : null;
     const interestDerived = index === undefined ? city.interest_score == null : !wiki;
     const population = city.population ?? derivePopulation(degree, (city.station_count ?? city.station_ids?.length) || 1);
@@ -89,7 +89,7 @@ export function buildProductionPlannerData({
   });
 
   const plannerStations: PlannerStation[] = rawStations?.stations
-    ?.map((station): PlannerStation | null => {
+    .map((station): PlannerStation | null => {
       const rawCity = rawCities[station.city_index];
       if (!rawCity) {
         return null;
