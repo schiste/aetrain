@@ -3,7 +3,12 @@
 import { chromium } from "@playwright/test";
 import { strict as assert } from "node:assert";
 
-const browser = await chromium.launch({ headless: !process.env.HEADED, channel: process.env.BROWSER_CHANNEL });
+const headed = process.env.HEADED?.trim().toLowerCase() || "false";
+if (!["0", "1", "true", "false"].includes(headed)) throw new Error("HEADED must be 0, 1, true or false");
+const browser = await chromium.launch({
+  headless: headed === "0" || headed === "false",
+  channel: process.env.BROWSER_CHANNEL
+});
 try {
   const page = await browser.newPage({ viewport: { width: 1366, height: 800 }, serviceWorkers: "block" });
   const assets = new Set(["/planner-snapshot.json", "/rail-overview.json"]);

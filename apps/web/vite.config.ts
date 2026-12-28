@@ -1,7 +1,8 @@
 import { cpSync, readFileSync } from "node:fs";
-import { packBorders } from "./src/data/border-codec.ts";
 import { resolve } from "node:path";
 import { defineConfig, type Plugin } from "vite";
+import { packBorders } from "./src/data/border-codec.ts";
+import { validatePublicEnv } from "./src/config/public-env.ts";
 
 // Local servers bind to uncommon fixed ports so they never collide with other
 // apps running on vite's usual 5173/4173 defaults. dev and preview get
@@ -57,7 +58,11 @@ export default defineConfig(({ mode, command }) => ({
     publicDir: resolve(import.meta.dirname, "../../data/build/europe-preview/public")
   } : {}),
   build: { copyPublicDir: false },
-  plugins: [packedBorders, copyWebAssets(mode)],
+  plugins: [
+    { name: "aetrain:public-env", configResolved: config => validatePublicEnv(config.env) },
+    packedBorders,
+    copyWebAssets(mode)
+  ],
   server: {
     port: DEV_PORT
   },
