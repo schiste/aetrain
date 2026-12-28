@@ -10,11 +10,23 @@ async function load<T>(url: string, validate: (data: unknown) => data is T): Pro
   if (!validate(data)) throw new Error("Invalid timetable");
   return data;
 }
+async function loadIndex(source: "base" | "regional", url: string) {
+  try {
+    return await load(url, isIndex);
+  } catch (error) {
+    // No diagnostics relay on this worker. Keep the error local and omit URLs and user input.
+    console.warn("[aetrain][journey] Timetable index unavailable", {
+      source, error: error instanceof Error ? error.name : "Unknown error"
+    });
+    return null;
+  }
+}
+
 async function search(q: unknown): Promise<Result> {
   if (!isQuery(q)) throw new Error("Invalid timetable request");
   const [base, regional] = await Promise.all([
-    load(q.base + "index.json", isIndex).catch(() => null),
-    productionData ? load("/regional/index.json", isIndex).catch(() => null) : null
+    loadIndex("base", q.base + "index.json"),
+    productionData ? loadIndex("regional", "/regional/index.json") : null
   ]);
   if (!base && !regional) throw new Error("Missing schedules");
   const index: Index = { files: [], cities: Object.create(null), start: "", days: 0 };
@@ -80,5 +92,11 @@ async function search(q: unknown): Promise<Result> {
 self.onmessage = (event: MessageEvent<unknown>) => {
   search(event.data)
     .then((result) => self.postMessage({ result }))
-    .catch(() => self.postMessage({ error: true }));
+    .catch((error: unknown) => {
+      console.error("[aetrain][journey] Timetable search failed", {
+        error: error instanceof Error ? error.name : "Unknown error"
+      });
+      self.postMessage({ error: true });
+    })
+    .catch((error: unknown) => self.reportError(error));
 };

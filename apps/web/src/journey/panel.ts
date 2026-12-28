@@ -23,7 +23,10 @@ let fullGuide: Promise<Sight[]> | undefined;
 const networks = new WeakMap<AppContext["graph"], ReturnType<typeof network>>();
 const indexes = new WeakMap<AppContext["cities"], Map<string, Nearby[]>>();
 async function catalogue() {
-  const dataset = await resolveDataset().catch(() => null);
+  const dataset = await resolveDataset().catch(error => {
+    diagnostics.warn("Using packaged guide", { error: summarizeError(error) });
+    return null;
+  });
   const sources = [fallbackUrl];
   if (dataset?.pointer?.journey_guide === true)
     sources.push(new URL("journey-guide.json", dataset.basePath).href);
@@ -36,8 +39,8 @@ function read() {
   try {
     const raw = localStorage.getItem(key);
     if (raw) memory = parseSaved(raw) ?? memory;
-  } catch {
-    /* Still usable for this visit. */
+  } catch (error) {
+    diagnostics.warn("Saved journey unavailable", { error: summarizeError(error) });
   }
   return memory;
 }
@@ -66,7 +69,7 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
       nearby = indexes.get(ctx.cities) ?? guide(ctx.cities, sights);
       if (items !== seed) indexes.set(ctx.cities, nearby);
       if (tab === "Places" || tab === "Explore") draw();
-    });
+    }).catch(reportFailure);
   }
   function retryGuide() {
     if (!dialog.open || guideState.phase !== "fallback") return;
@@ -131,7 +134,8 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
     data.saved = [...saved];
     try {
       localStorage.setItem(key, JSON.stringify(data));
-    } catch {
+    } catch (error) {
+      diagnostics.warn("Saving for this visit only", { error: summarizeError(error) });
       required(dialog.querySelector("output"), "journey status").textContent = "Saved for this visit only.";
     }
   }
@@ -191,10 +195,19 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
     dialog.close();
     ctx.search.requestInsertAt(trip.length);
   }
+  function reportFailure(error: unknown) {
+    diagnostics.error("Journey operation failed", { error: summarizeError(error) });
+    const output = dialog.querySelector("output");
+    if (output && dialog.open) output.textContent = "Couldn’t update your journey. Please try again.";
+  }
   async function insert(id: string, at = trip.length) {
-    if (await ctx.store.insertStop(at, id)) {
-      dialog.close();
-      ctx.fitTrip?.();
+    try {
+      if (await ctx.store.insertStop(at, id)) {
+        dialog.close();
+        ctx.fitTrip?.();
+      }
+    } catch (error) {
+      reportFailure(error);
     }
   }
   async function start(ids: string[]) {
@@ -206,6 +219,8 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
         ctx.fitTrip?.();
         go(tab, 0);
       }
+    } catch (error) {
+      reportFailure(error);
     } finally {
       pendingOrder = undefined;
     }
@@ -325,14 +340,19 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
   }
   let pendingOrder: string[] | undefined;
   async function apply(order: string[], previous?: string[]) {
+    if (pendingOrder) return;
     pendingOrder = order;
-    const applied = await ctx.store.applyOrder(order);
-    pendingOrder = undefined;
-    if (applied && dialog.open) {
-      trip.splice(0, trip.length, ...order);
-      undo = previous;
-      ctx.fitTrip?.();
-      go("Route", 0);
+    try {
+      if (await ctx.store.applyOrder(order) && dialog.open) {
+        trip.splice(0, trip.length, ...order);
+        undo = previous;
+        ctx.fitTrip?.();
+        go("Route", 0);
+      }
+    } catch (error) {
+      reportFailure(error);
+    } finally {
+      pendingOrder = undefined;
     }
   }
   function route() {

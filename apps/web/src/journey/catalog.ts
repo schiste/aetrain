@@ -1,7 +1,10 @@
+import { createDiagnostics, summarizeError } from "../app-shell/diagnostics.ts";
 import kinds from "./kinds.json" with { type: "json" };
 import categories from "./categories.json" with { type: "json" };
 import { record } from "./timetable-contracts.ts";
 import type { Sight } from "./route.ts";
+
+const diagnostics = createDiagnostics("web/guide");
 
 // The compact snapshot omits repeated URI prefixes, property names and duplicate article titles.
 export function decodeGuide(snapshot: unknown, curated: Sight[]): Sight[] {
@@ -60,8 +63,9 @@ export async function loadGuide(sources: string[], curated: Sight[], request: ty
     try {
       const response = await request(url, { signal: AbortSignal.timeout(8000) });
       if (response.ok) return decodeGuide(await response.json(), curated);
-    } catch {
-      /* Try the local snapshot if publication, validation or connectivity failed. */
+      diagnostics.warn("Guide source unavailable", { status: response.status });
+    } catch (error) {
+      diagnostics.warn("Could not load guide source", { error: summarizeError(error) });
     }
   }
   return curated;
