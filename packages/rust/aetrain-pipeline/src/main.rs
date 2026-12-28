@@ -198,15 +198,16 @@ fn run(args: Args) -> Result<()> {
         return Ok(());
     }
     let manifest = SourceManifest::load(&args.manifest_path)?;
+    // Validate the requested closure before checking credentials. Falling back
+    // to the entire manifest could obscure a target error in locked mode.
+    let scope = manifest.resolve_target_closure(&args.target_ids)?;
     // Credentials come from the process environment, optionally seeded by the
     // gitignored `.env.pipeline`. Sources with missing credentials or unaccepted
     // licences are skipped with a warning (an error with --locked).
     let env_file = env::var("AETRAIN_ENV_FILE").unwrap_or_else(|_| DEFAULT_ENV_FILE.to_string());
     let pipeline_env = PipelineEnv::from_process(Path::new(&env_file))?;
-    // Only the requested targets' closure is reported on (or fails --locked).
-    let scope = manifest.resolve_target_closure(&args.target_ids).ok();
     let (manifest, _skipped) =
-        manifest.without_unavailable_sources(&pipeline_env, args.locked, scope.as_deref())?;
+        manifest.without_unavailable_sources(&pipeline_env, args.locked, Some(&scope))?;
 
     match args.command {
         Command::Layout => unreachable!("handled above"),
@@ -552,6 +553,39 @@ mod tests {
             Some(PathBuf::from("apps/web/public/data/production"))
         );
         assert!(help_text().contains("--previous-runtime"));
+    }
+
+    #[test]
+    fn missing_target_dependency_is_reported_before_source_processing() -> Result<()> {
+        let path =
+            env::temp_dir().join(format!("aetrain-missing-input-{}.toml", std::process::id()));
+        std::fs::write(
+            &path,
+            r#"
+dataset_id = "test"
+schema_version = 1
+description = "invalid target closure"
+source = []
+[[target]]
+id = "aggregate"
+adapter = "aggregate"
+source_ids = []
+input_target_ids = ["missing-input"]
+active = true
+canonical_export = true
+web_debug_export = true
+"#,
+        )?;
+        for command in ["fetch", "build", "run"] {
+            let mut args = parse_args(&[command, "--target", "aggregate", "--locked"]);
+            args.manifest_path = path.clone();
+            assert_eq!(
+                run(args).unwrap_err().to_string(),
+                "unknown target dependency missing-input"
+            );
+        }
+        std::fs::remove_file(path)?;
+        Ok(())
     }
 
     #[test]

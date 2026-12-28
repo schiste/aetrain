@@ -500,11 +500,25 @@ pub fn convert_to_gtfs_zip(
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default()
     ));
-    let _ = fs::remove_dir_all(&work);
+    remove_work_dir(&work)?;
     fs::create_dir_all(&work)?;
     let result = convert_inner(input, output, options, &work);
-    let _ = fs::remove_dir_all(&work);
-    result
+    match (result, remove_work_dir(&work)) {
+        (result, Ok(())) => result,
+        (Ok(_), Err(cleanup)) => Err(cleanup),
+        (Err(error), Err(cleanup)) => {
+            Err(error.context(format!("cleanup also failed: {cleanup:#}")))
+        }
+    }
+}
+
+fn remove_work_dir(work: &Path) -> Result<()> {
+    match fs::remove_dir_all(work) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error)
+            .with_context(|| format!("failed to remove NeTEx work directory {}", work.display())),
+    }
 }
 
 fn convert_inner(

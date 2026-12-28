@@ -66,3 +66,13 @@ pub use wikidata_snapshot::{
     WIKIDATA_ADAPTER_ID, WIKIDATA_COUNTRY_QIDS, WIKIDATA_LANGUAGES, WikidataEntity,
     WikidataFetchOptions, WikidataSnapshot, fetch_wikidata_snapshot,
 };
+
+/// Cached files may already have been reclaimed. All other failures matter.
+fn remove_cached_file(path: &std::path::Path) -> anyhow::Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(anyhow::Error::new(error)
+            .context(format!("failed to remove cache file {}", path.display()))),
+    }
+}

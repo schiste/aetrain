@@ -896,13 +896,19 @@ fn read_geofabrik_railway_polylines(path: &Path) -> Result<GeofabrikRailwayPolyl
                     .extension()
                     .is_some_and(|extension| extension.eq_ignore_ascii_case("gpkg"))
                 {
-                    let _ = fs::remove_file(leftover);
+                    crate::remove_cached_file(&leftover)?;
                 }
                 return Ok(polylines);
             }
             // A truncated or outdated sidecar is rebuilt from the zip.
-            Err(_) => {
-                let _ = fs::remove_file(&sidecar_path);
+            Err(error) => {
+                if let Err(cleanup) = crate::remove_cached_file(&sidecar_path) {
+                    return Err(error.context(format!("cleanup also failed: {cleanup:#}")));
+                }
+                eprintln!(
+                    "rebuilding railway sidecar {}: {error:#}",
+                    sidecar_path.display()
+                );
             }
         }
     }
@@ -980,8 +986,12 @@ fn railway_sidecar_path(zip_path: &Path) -> std::path::PathBuf {
 }
 
 fn file_is_at_least_as_new(candidate: &Path, reference: &Path) -> Result<bool> {
-    let Ok(candidate_metadata) = fs::metadata(candidate) else {
-        return Ok(false);
+    let candidate_metadata = match fs::metadata(candidate) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => {
+            return Err(error).with_context(|| format!("failed to stat {}", candidate.display()));
+        }
     };
     let reference_modified = fs::metadata(reference)
         .with_context(|| format!("failed to stat {}", reference.display()))?
@@ -2374,6 +2384,12 @@ mod tests {
         let second = read_geofabrik_railway_polylines(&zip_path).expect("second read");
         assert_eq!(second, first);
         assert!(!extracted.exists(), "a leftover extract is removed");
+
+        // A failed cleanup must not look like a successful cache hit.
+        fs::create_dir(&extracted).expect("block leftover file removal");
+        let error = read_geofabrik_railway_polylines(&zip_path).unwrap_err();
+        fs::remove_dir(&extracted).expect("remove blocker");
+        assert!(error.to_string().contains("failed to remove cache file"));
 
         // A corrupt sidecar is rebuilt from the zip.
         fs::write(&sidecar, b"not a sidecar").expect("corrupt sidecar");

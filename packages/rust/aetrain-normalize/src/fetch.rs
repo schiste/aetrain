@@ -766,8 +766,7 @@ fn fetch_one(
     if definition.converter.is_none()
         && let Err(error) = verify_pin(definition, &sha256)
     {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(error);
+        return Err(remove_rejected_file(&tmp_path, error));
     }
     fs::rename(&tmp_path, &raw_path)
         .with_context(|| format!("failed to move {} into place", raw_path.display()))?;
@@ -778,8 +777,7 @@ fn fetch_one(
         sha256 = convert_source(client, converter, &raw_path, &local_path, options)
             .with_context(|| format!("failed to convert source {}", definition.id))?;
         if let Err(error) = verify_pin(definition, &sha256) {
-            let _ = fs::remove_file(&local_path);
-            return Err(error);
+            return Err(remove_rejected_file(&local_path, error));
         }
     }
 
@@ -878,6 +876,14 @@ fn fetch_wikidata_source(
     })
 }
 
+/// Keep the original error as the root cause if cleanup also fails.
+fn remove_rejected_file(path: &Path, error: anyhow::Error) -> anyhow::Error {
+    match crate::remove_cached_file(path) {
+        Ok(()) => error,
+        Err(cleanup) => error.context(format!("cleanup also failed: {cleanup:#}")),
+    }
+}
+
 /// Copies a `file://` source into the cache, hashing and validating it like a download.
 fn copy_local_file(
     definition: &SourceDefinition,
@@ -903,11 +909,11 @@ fn copy_local_file(
         total += read as u64;
         if total > max_bytes {
             drop(output);
-            let _ = fs::remove_file(tmp_path);
-            bail!(
+            let error = anyhow!(
                 "local source for {} exceeds the {max_bytes} byte limit",
                 definition.id
             );
+            return Err(remove_rejected_file(tmp_path, error));
         }
         if prefix.len() < 8 {
             let take = read.min(8 - prefix.len());
@@ -918,8 +924,8 @@ fn copy_local_file(
     }
     output.flush()?;
     if let Err(error) = validate_downloaded_payload(definition, path, path, &prefix) {
-        let _ = fs::remove_file(tmp_path);
-        return Err(error);
+        drop(output);
+        return Err(remove_rejected_file(tmp_path, error));
     }
     Ok((hex::encode(hasher.finalize()), header::HeaderMap::new()))
 }
@@ -997,9 +1003,9 @@ fn plain_download_attempt(
     .map_err(|error| AttemptError::Transient(anyhow!(error)))?;
     if copied > max_bytes {
         drop(file);
-        let _ = fs::remove_file(tmp_path);
-        return Err(AttemptError::Permanent(anyhow!(
-            "{url} exceeded the {max_bytes} byte download limit"
+        let error = anyhow!("{url} exceeded the {max_bytes} byte download limit");
+        return Err(AttemptError::Permanent(remove_rejected_file(
+            tmp_path, error,
         )));
     }
     Ok(())
@@ -1089,13 +1095,16 @@ fn download_attempt(
         max_bytes,
     ) {
         Ok(sha256) => Ok((sha256, headers)),
-        Err(error) => {
-            let _ = fs::remove_file(tmp_path);
-            Err(match error {
-                StreamError::Read(error) => AttemptError::Transient(error),
-                StreamError::Fatal(error) => AttemptError::Permanent(error),
-            })
-        }
+        Err(StreamError::Read(error)) => Err(match crate::remove_cached_file(tmp_path) {
+            Ok(()) => AttemptError::Transient(error),
+            // Retrying a network failure must not mask a local filesystem error.
+            Err(cleanup) => {
+                AttemptError::Permanent(error.context(format!("cleanup also failed: {cleanup:#}")))
+            }
+        }),
+        Err(StreamError::Fatal(error)) => Err(AttemptError::Permanent(remove_rejected_file(
+            tmp_path, error,
+        ))),
     }
 }
 
@@ -1711,6 +1720,26 @@ fn now_utc_rfc3339() -> Result<String> {
 mod tests {
     use super::*;
     use aetrain_domain::ServiceClass;
+
+    #[test]
+    fn rejected_file_cleanup_preserves_primary_error_and_reports_io_failures() -> Result<()> {
+        let path = crate::test_util::unique_temp_path("aetrain-download-cleanup");
+        fs::create_dir(&path)?;
+        let error = remove_rejected_file(&path, anyhow!("bad pin"));
+        fs::remove_dir(&path)?;
+        assert_eq!(error.root_cause().to_string(), "bad pin");
+        assert!(format!("{error:#}").contains("failed to remove cache file"));
+
+        let missing = remove_rejected_file(&path, anyhow!("bad pin"));
+        assert_eq!(missing.to_string(), "bad pin");
+        fs::write(&path, b"incomplete")?;
+        assert_eq!(
+            remove_rejected_file(&path, anyhow!("bad pin")).to_string(),
+            "bad pin"
+        );
+        assert!(!path.exists());
+        Ok(())
+    }
 
     fn source() -> SourceDefinition {
         SourceDefinition {
