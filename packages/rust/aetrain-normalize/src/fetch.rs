@@ -279,7 +279,8 @@ struct RemoteSourceState {
     content_length: Option<u64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+// A signed download URL may contain credentials. Only log the display URL.
+#[derive(Clone, PartialEq, Eq)]
 struct ResolvedRemoteSource {
     download_url: String,
     resolver_version: Option<String>,

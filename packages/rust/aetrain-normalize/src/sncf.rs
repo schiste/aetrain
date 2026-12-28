@@ -19,6 +19,7 @@ use deunicode::deunicode;
 use serde::{Deserialize, Serialize};
 use zip::ZipArchive;
 
+use crate::credentials::max_gtfs_calendar_service_days;
 use crate::geo::{
     IngestDropStats, derived_point, haversine_meters, polyline_is_degenerate, try_round_i32,
     try_round_u32, validate_lat_lon,
@@ -2995,7 +2996,7 @@ fn load_service_calendar_summaries_from_gtfs(
         let member = archive
             .by_name(&entry)
             .context("missing calendar.txt in GTFS archive")?;
-        expand_gtfs_calendar(member, &mut days, max_gtfs_calendar_service_days())?;
+        expand_gtfs_calendar(member, &mut days, max_gtfs_calendar_service_days()?)?;
     }
     if let Some(entry) = calendar_dates_entry {
         let member = archive
@@ -3019,19 +3020,6 @@ fn load_service_calendar_summaries_from_gtfs(
 
 /// Longest `calendar.txt` range expanded per service (guards hostile feeds).
 const MAX_GTFS_CALENDAR_SPAN_DAYS: i32 = 366 * 20;
-
-/// Default budget of expanded service-days across a whole `calendar.txt`. The
-/// per-row span cap alone still lets millions of rows amplify into billions of
-/// set entries.
-const DEFAULT_MAX_GTFS_CALENDAR_SERVICE_DAYS: u64 = 50_000_000;
-
-/// Budget override: `AETRAIN_MAX_CALENDAR_SERVICE_DAYS`.
-fn max_gtfs_calendar_service_days() -> u64 {
-    std::env::var("AETRAIN_MAX_CALENDAR_SERVICE_DAYS")
-        .ok()
-        .and_then(|value| value.trim().parse().ok())
-        .unwrap_or(DEFAULT_MAX_GTFS_CALENDAR_SERVICE_DAYS)
-}
 
 #[derive(Deserialize)]
 struct GtfsCalendarRow {

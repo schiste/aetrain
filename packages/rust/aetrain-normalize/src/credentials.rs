@@ -7,7 +7,7 @@
 //! error that could embed a request URL or header is passed through
 //! [`redact`].
 
-use std::{collections::HashMap, fmt, fs, path::Path};
+use std::{collections::HashMap, ffi::OsStr, fmt, fs, path::Path, sync::LazyLock};
 
 use anyhow::{Context, Result, bail};
 use reqwest::blocking::RequestBuilder;
@@ -17,6 +17,27 @@ use crate::{SourceDefinition, SourceKind, SourceManifest};
 
 /// Default name of the optional, gitignored credentials file.
 pub const DEFAULT_ENV_FILE: &str = ".env.pipeline";
+
+/// Bound the total expanded days across the whole calendar. A per-row span
+/// limit alone still lets millions of rows amplify into billions of entries.
+fn parse_calendar_budget(value: Option<&OsStr>) -> Result<u64, &'static str> {
+    let Some(value) = value else {
+        return Ok(50_000_000);
+    };
+    value
+        .to_str()
+        .and_then(|raw| raw.trim().parse().ok())
+        .ok_or("AETRAIN_MAX_CALENDAR_SERVICE_DAYS must be an unsigned 64-bit integer")
+}
+
+/// The CLI validates the process override at startup. Library callers that
+/// bypass the CLI use the same snapshot when they first expand a calendar.
+pub(crate) fn max_gtfs_calendar_service_days() -> Result<u64> {
+    static BUDGET: LazyLock<Result<u64, &'static str>> = LazyLock::new(|| {
+        parse_calendar_budget(std::env::var_os("AETRAIN_MAX_CALENDAR_SERVICE_DAYS").as_deref())
+    });
+    (*BUDGET).map_err(anyhow::Error::msg)
+}
 
 /// How a source authenticates. Only environment-variable *names* appear in the
 /// manifest, never values.
@@ -82,6 +103,7 @@ impl PipelineEnv {
     /// Environment backed by the real process environment plus `env_file`
     /// (missing file is fine).
     pub fn from_process(env_file: &Path) -> Result<Self> {
+        max_gtfs_calendar_service_days()?;
         let file_vars = if env_file.is_file() {
             let raw = fs::read_to_string(env_file)
                 .with_context(|| format!("failed to read {}", env_file.display()))?;
@@ -189,13 +211,22 @@ impl ResolvedAuth {
 }
 
 /// Everything resolved from the environment for one source.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct ResolvedSourceAccess {
     pub auth: Option<ResolvedAuth>,
     /// Real URL read from `url_env` (secret-bearing; redact before display).
     pub url_override: Option<String>,
     /// All secret strings associated with this source, for [`redact`].
     pub secrets: Vec<String>,
+}
+
+impl fmt::Debug for ResolvedSourceAccess {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ResolvedSourceAccess")
+            .field("auth", &self.auth)
+            .field("has_url_override", &self.url_override.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 /// Why a source cannot be fetched right now.
@@ -468,6 +499,18 @@ mod tests {
     }
 
     #[test]
+    fn calendar_budget_defaults_only_when_absent() {
+        assert_eq!(parse_calendar_budget(None), Ok(50_000_000));
+        assert_eq!(parse_calendar_budget(Some(OsStr::new("0"))), Ok(0));
+        assert_eq!(parse_calendar_budget(Some(OsStr::new(" 123 "))), Ok(123));
+        for invalid in ["", " ", "-1", "18446744073709551616", "sensitive-value"] {
+            let error = parse_calendar_budget(Some(OsStr::new(invalid))).unwrap_err();
+            assert!(error.contains("AETRAIN_MAX_CALENDAR_SERVICE_DAYS"));
+            assert!(!error.contains("sensitive-value"));
+        }
+    }
+
+    #[test]
     fn env_file_parser_handles_comments_quotes_and_export() {
         let vars = parse_env_file(
             "# comment\n\nA=1\nexport B = two \nC=\"quoted value\"\nD='single'\nE=x # trailing\nbad line\n=novalue\nF=a=b\n",
@@ -537,6 +580,15 @@ mod tests {
             value: "hunter2".to_string(),
         };
         assert!(!format!("{auth:?}").contains("hunter2"));
+        let access = ResolvedSourceAccess {
+            auth: Some(auth),
+            url_override: Some("https://example.invalid/?sig=private-url".into()),
+            secrets: vec!["private-key".into()],
+        };
+        let debug = format!("{access:#?}");
+        for secret in ["hunter2", "private-url", "private-key"] {
+            assert!(!debug.contains(secret));
+        }
         let env = PipelineEnv::from_pairs(&[("K", "hunter2")]);
         assert!(!format!("{env:?}").contains("hunter2"));
     }
