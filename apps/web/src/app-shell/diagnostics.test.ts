@@ -155,3 +155,81 @@ function installConsoleSpies(): { calls: ConsoleSpyCalls; restore: () => void } 
     }
   };
 }
+
+function readEvents(): DiagnosticsEvent[] {
+  const store = globalThis.__AETRAIN_DIAGNOSTICS__;
+  assert.ok(store);
+  return store.dump();
+}
+
+test("console, store and outgoing relay receive only redacted snapshots", () => {
+  const consoleSpy = installConsoleSpies();
+  delete globalThis.__AETRAIN_DIAGNOSTICS__;
+  try {
+    const diagnostics = createDiagnostics("test/planner");
+    const relayed: DiagnosticsEvent[] = [];
+    installRelayHook((event) => relayed.push(event));
+    const input = {
+      request_id: "planner-12",
+      query_length: 12,
+      result_count: 7,
+      nested: [{ Authorization: "private", "Set-Cookie": "private", api_key: "private",
+        accessToken: "private", password: "private", email: "private" }],
+      snapshot: { searchQuery: "private", trip: ["private"], daysInCity: { private: 3 } },
+      query: "private", search_query: "private", hash: "#ui.q=private",
+      before_trip: ["private"], resolved_trip: ["private"], city_name: "private",
+      base_paths: ["https://private@example.org/data?token=private#private"]
+    };
+    diagnostics.info("request failed with Bearer private", input);
+    const log = readEvents();
+    assert.equal(log[0]?.data?.request_id, "planner-12");
+    assert.equal(log[0]?.data?.query_length, 12);
+    assert.equal(relayed[0]?.data?.result_count, 7);
+    assert.ok(consoleSpy.calls.info.some((args) => String(args[0]).includes("request failed")));
+    assert.doesNotMatch(JSON.stringify([log, relayed, consoleSpy.calls]), /private/);
+    assert.equal(input.nested[0]?.Authorization, "private");
+  } finally {
+    delete globalThis.__AETRAIN_DIAGNOSTICS__;
+    consoleSpy.restore();
+  }
+});
+
+test("inbound worker diagnostics are redacted without losing timing or counts", () => {
+  const consoleSpy = installConsoleSpies();
+  delete globalThis.__AETRAIN_DIAGNOSTICS__;
+  try {
+    ingestRelayedEvent({
+      index: 42, iso: "2026-05-12T00:00:00.000Z", elapsedMs: 42,
+      level: "info", scope: "planner", message: "fetch https://example.org/?q=private",
+      data: { query: "private", details: [{ "x-api-key": "private" }], duration_ms: 11 }
+    }, "worker");
+    const event = readEvents()[0];
+    assert.equal(event?.elapsedMs, 42);
+    assert.equal(event?.data?.duration_ms, 11);
+    assert.doesNotMatch(JSON.stringify(event), /private/);
+  } finally {
+    delete globalThis.__AETRAIN_DIAGNOSTICS__;
+    consoleSpy.restore();
+  }
+});
+
+test("diagnostics preserve thrown errors and never stringify cyclic inputs as a fallback", () => {
+  const consoleSpy = installConsoleSpies();
+  delete globalThis.__AETRAIN_DIAGNOSTICS__;
+  try {
+    const diagnostics = createDiagnostics("test/errors");
+    const data: Record<string, unknown> = { toString: () => "private" };
+    data.self = data;
+    diagnostics.warn("cycle", data);
+    const cause = new Error("cause");
+    const error = new Error("HTTP 403 Authorization: Bearer private", { cause });
+    assert.throws(() => diagnostics.time("load", () => { throw error; }), (e) => e === error);
+    assert.equal(error.cause, cause);
+    const log = readEvents();
+    assert.match(JSON.stringify(log), /HTTP 403/);
+    assert.doesNotMatch(JSON.stringify([log, consoleSpy.calls]), /private/);
+  } finally {
+    delete globalThis.__AETRAIN_DIAGNOSTICS__;
+    consoleSpy.restore();
+  }
+});

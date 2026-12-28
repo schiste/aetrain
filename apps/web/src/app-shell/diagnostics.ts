@@ -1,3 +1,4 @@
+import { redactText, sanitizeData } from "./redact.ts";
 import type {
   Diagnostics,
   DiagnosticsData,
@@ -102,9 +103,9 @@ export function ingestRelayedEvent(
     iso: event.iso,
     elapsedMs: event.elapsedMs,
     level: event.level,
-    scope: `${scopePrefix}:${event.scope}`,
-    message: event.message,
-    data: event.data
+    scope: redactText(`${scopePrefix}:${event.scope}`),
+    message: redactText(event.message),
+    data: sanitizeData(event.data)
   };
   store.nextIndex += 1;
   store.events.push(normalized);
@@ -254,8 +255,8 @@ function logEvent(
     iso: new Date().toISOString(),
     elapsedMs: Math.round((now() - store.startedAtMs) * 1000) / 1000,
     level,
-    scope,
-    message,
+    scope: redactText(scope),
+    message: redactText(message),
     data: sanitizeData(data)
   };
   store.nextIndex += 1;
@@ -268,7 +269,7 @@ function logEvent(
   // relay should fail loud.
   store.relayHook?.(event);
 
-  const prefix = `[aetrain][${scope}][${level}] ${message}`;
+  const prefix = `[aetrain][${event.scope}][${level}] ${event.message}`;
   if (!shouldEmitToConsole(store, level)) {
     return;
   }
@@ -298,18 +299,6 @@ function selectConsoleMethod(level: DiagnosticsLevel): ConsoleMethod {
 
 function shouldEmitToConsole(store: DiagnosticsStore, level: DiagnosticsLevel): boolean {
   return LEVEL_PRIORITY[level] >= LEVEL_PRIORITY[store.consoleLevel];
-}
-
-function sanitizeData(data: DiagnosticsData | undefined): DiagnosticsData | undefined {
-  if (data === undefined) {
-    return undefined;
-  }
-
-  try {
-    return JSON.parse(JSON.stringify(data)) as DiagnosticsData;
-  } catch {
-    return { value: String(data) };
-  }
 }
 
 function now(): number {
