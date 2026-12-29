@@ -1,3 +1,4 @@
+import { haversine } from "../lib/geo.ts";
 import {
   decodeRawEdgeGeometriesById,
   decodeRawEdgeGeometryLods,
@@ -69,34 +70,8 @@ interface DeriveTripContext {
   ): PlannerSuggestion[];
 }
 
-export function formatMinutes(minutes: number | null | undefined): string {
-  if (minutes !== 0 && !minutes) {
-    return "—";
-  }
-
-  const hours = Math.floor(minutes / 60);
-  const remainder = minutes % 60;
-
-  if (hours > 0) {
-    return remainder > 0 ? `${hours}h${String(remainder).padStart(2, "0")}` : `${hours}h`;
-  }
-
-  return `${remainder}min`;
-}
-
-export function haversine(a: GeoPoint, b: GeoPoint): number {
-  const radiusKm = 6371;
-  const dLat = ((b.lat - a.lat) * Math.PI) / 180;
-  const dLon = ((b.lon - a.lon) * Math.PI) / 180;
-  const x =
-    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-    Math.cos((a.lat * Math.PI) / 180) *
-      Math.cos((b.lat * Math.PI) / 180) *
-      Math.sin(dLon / 2) *
-      Math.sin(dLon / 2);
-
-  return radiusKm * 2 * Math.atan2(Math.sqrt(x), Math.sqrt(1 - x));
-}
+export { haversine };
+export { formatMinutes } from "../lib/formatters/duration.ts";
 
 function buildPlannerGraph(
   cities: PlannerCity[],
