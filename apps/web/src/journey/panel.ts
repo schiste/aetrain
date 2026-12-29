@@ -1,6 +1,7 @@
 import { formatCount } from "../lib/formatters/display.ts";
 import { createDiagnostics, summarizeError } from "../app-shell/diagnostics.ts";
 import { assertNever } from "../lib/lifecycle.ts";
+import { createExplorer } from "./explore.ts";
 import { createGuideState } from "./guide-state.ts";
 import { required } from "../lib/required.ts";
 import { parseSaved, type Saved } from "./saved.ts";
@@ -254,26 +255,12 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
             : cities.map(c => html`<button onclick=${() => start([c.id])}>${c.name}</button>`)}
       </div>`;
   }
+  const destinations = createExplorer(ctx.graph);
   function explore() {
     const origin = trip.at(-1);
     if (origin === undefined) return needTrip();
     const times = ctx.store.getState().distFromLast;
-    const nonStop = new Map<string, number>();
-    for (const e of ctx.graph.edges)
-      if (e.from === origin && e.direct)
-        nonStop.set(e.to, Math.min(nonStop.get(e.to) ?? Infinity, e.minutes));
-    const rows = Object.entries(times)
-      .map(([id, t]) => ({ id, t: direct ? (nonStop.get(id) ?? Infinity) : t }))
-      .filter((x) => x.t > 0 && x.t <= hours * 60 && !trip.includes(x.id))
-      .sort((a, b) => (nearby.get(b.id)?.length ?? 0) - (nearby.get(a.id)?.length ?? 0) || a.t - b.t);
-    const unique = new Set(trip.flatMap((id) => nearby.get(id)?.map((s) => s.qid) ?? []));
-    const curated = rows.filter(({ id }) => {
-      const list = nearby.get(id) ?? [];
-      if (!list.length) return true;
-      if (list.every((s) => unique.has(s.qid))) return false;
-      for (const s of list) unique.add(s.qid);
-      return true;
-    });
+    const { count, curated, nonStop } = destinations({ trip, times, nearby, direct, hours });
     return html`<h3>From ${name(origin)}</h3>
       <div class="jr-row">
         ${[2, 4, 6, 8].map(
@@ -300,7 +287,7 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
         </button>
       </div>
       <p>
-        ${formatCount(rows.length)} destinations within ${hours}h · estimated rail time.
+        ${formatCount(count)} destinations within ${hours}h · estimated rail time.
         ${direct
           ? "Only routes marked direct in the map data."
           : "Check the timetable for transfers and waiting time."}

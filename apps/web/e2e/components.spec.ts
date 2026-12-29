@@ -167,3 +167,21 @@ test.describe("journey download", () => {
     await expect(dialog).toBeHidden();
   });
 });
+
+test("Explore recalculates destinations when time and direct filters change", async ({ page }) => {
+  await page.goto("/#v2;t=paris-fr-q90");
+  await expect(page.locator("#tl .ts")).toHaveCount(1);
+  await page.locator(".journey-open").click();
+  const dialog = page.locator("dialog.journey");
+  await expect(dialog.getByRole("heading", { name: "From Paris" })).toBeVisible();
+  await dialog.getByRole("button", { name: "8h", exact: true }).click();
+  await expect(dialog).toContainText("destinations within 8h");
+  const direct = dialog.getByRole("button", { name: "Direct only" });
+  await direct.click();
+  await expect(direct).toHaveAttribute("aria-pressed", "true");
+  await expect(dialog).toContainText("Only routes marked direct");
+  await direct.click();
+  await expect(dialog.locator("article").first()).toBeVisible();
+  await dialog.getByRole("button", { name: "2h", exact: true }).click();
+  await expect(dialog).toContainText("destinations within 2h");
+});
