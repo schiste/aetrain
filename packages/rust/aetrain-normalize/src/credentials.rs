@@ -13,6 +13,7 @@ use anyhow::{Context, Result, bail};
 use reqwest::blocking::RequestBuilder;
 use serde::{Deserialize, Serialize};
 
+use crate::url_encoding::percent_encode;
 use crate::{SourceDefinition, SourceKind, SourceManifest};
 
 /// Default name of the optional, gitignored credentials file.
@@ -339,18 +340,6 @@ pub fn redact(text: &str, secrets: &[String]) -> String {
     let mut out = text.to_string();
     for variant in variants {
         out = out.replace(&variant, "<redacted>");
-    }
-    out
-}
-
-fn percent_encode(value: &str) -> String {
-    let mut out = String::new();
-    for byte in value.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-            out.push(byte as char);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
     }
     out
 }

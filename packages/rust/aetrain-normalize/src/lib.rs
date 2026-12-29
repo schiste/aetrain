@@ -14,6 +14,7 @@ mod sncf;
 mod stable_id;
 #[cfg(test)]
 mod test_util;
+mod url_encoding;
 mod wikidata_snapshot;
 
 pub use booking::{
