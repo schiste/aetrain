@@ -45,6 +45,9 @@ pub struct FetchOptions {
     pub lock_path: Option<PathBuf>,
     /// Base delay for retry backoff (doubles per retry).
     pub retry_backoff: Duration,
+    /// Pause before each download that follows another one, to spare a free
+    /// server. Sources that are already up to date do not count.
+    pub pause_between_downloads: Duration,
     /// Where credentials and licence acceptances are read from.
     pub env: PipelineEnv,
 }
@@ -57,6 +60,7 @@ impl Default for FetchOptions {
             max_download_bytes: DEFAULT_MAX_DOWNLOAD_BYTES,
             lock_path: Some(PathBuf::from(DEFAULT_LOCK_FILE)),
             retry_backoff: DEFAULT_RETRY_BACKOFF,
+            pause_between_downloads: Duration::ZERO,
             env: PipelineEnv::default(),
         }
     }
@@ -447,8 +451,14 @@ pub fn fetch_sources_with_options(
         SourcesLock::load(path)?;
     }
 
-    let mut fetched_sources = Vec::new();
+    let mut fetched_sources = Vec::<FetchedSource>::new();
     for definition in manifest.active_sources() {
+        if fetched_sources
+            .last()
+            .is_some_and(|previous| previous.status == FetchStatus::Downloaded)
+        {
+            std::thread::sleep(options.pause_between_downloads);
+        }
         let access = match resolve_source_access(definition, &options.env) {
             Ok(access) => access,
             Err(unavailable) if options.locked => {

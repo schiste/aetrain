@@ -75,8 +75,8 @@ jobs:
         with:
           persist-credentials: false
 
-      # National feeds (Norway NeTEx alone is 319 MB zipped / 5.8 GB of XML)
-      # plus Geofabrik extracts, the raw cache, the build tree and the cargo
+      # National feeds (Norway NeTEx alone is 319 MB zipped / 5.8 GB of XML),
+      # the raw cache, the build tree and the cargo
       # target dir do not fit in the ~14 GB free on a stock hosted runner.
       # Remove preinstalled toolchains this job never uses (~25 GB total).
       # Skipped on self-hosted runners: never delete things on a machine we do
@@ -175,6 +175,9 @@ jobs:
       # the source) and rewrites data/manifests/sources.lock.toml. Not --locked:
       # a refresh must be able to move to newer upstream files; review of those
       # moves happens through the lock-file artifact / PR.
+      # Map data comes from our own R2 bucket, pinned by
+      # data/manifests/rail-extracts.lock.toml, never from Geofabrik: 133 files
+      # and 53 GB per run, which its server refuses (docs/data-refresh.md).
       - name: Fetch upstream sources
         timeout-minutes: 150
         run: |
