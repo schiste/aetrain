@@ -1,6 +1,8 @@
+import { artifactTransport } from "../data/artifact-transport.ts";
 import {
   createDiagnostics,
   installRelayHook,
+  serializeWorkerError,
   summarizeError
 } from "../app-shell/diagnostics.ts";
 import {
@@ -26,17 +28,10 @@ import { parseRuntimeRequest, replyAddress } from "./message-guards.ts";
 
 type IncomingMessage = ReturnType<typeof parseRuntimeRequest>;
 
-interface FetchAssetError extends Error {
-  artifactStatus?: number;
-}
-
-interface SerializedError {
-  name: string;
-  message: string;
-  stack: string | null;
-}
-
 const diagnostics = createDiagnostics("web/worker/runtime-data");
+const { fetchJsonWithFallback, fetchOptionalJsonWithFallback, fetchJsonFromBasePath } =
+  artifactTransport(diagnostics);
+
 // Mirror every diagnostics event to the main thread so artifact-fetch
 // timings + warn/error envelopes appear in the unified HUD. See the
 // equivalent hook in planner.worker.ts.
@@ -51,7 +46,7 @@ self.addEventListener("message", (event: MessageEvent<unknown>) => {
       diagnostics.error("Runtime request failed", {
         request_id: address.requestId, error: summarizeError(error)
       });
-      self.postMessage({ ...address, ok: false, error: serializeError(error) });
+      self.postMessage({ ...address, ok: false, error: serializeWorkerError(error) });
     })
     .catch((error: unknown) => self.reportError(error));
 });
@@ -106,7 +101,7 @@ async function handleLoadDataset(message: IncomingMessage): Promise<void> {
     self.postMessage({
       requestId,
       ok: false,
-      error: serializeError(error)
+      error: serializeWorkerError(error)
     });
   }
 }
@@ -183,7 +178,7 @@ async function handleLoadGeometries(message: IncomingMessage): Promise<void> {
     self.postMessage({
       requestId,
       ok: false,
-      error: serializeError(error)
+      error: serializeWorkerError(error)
     });
   }
 }
@@ -249,7 +244,7 @@ async function handleLoadServices(message: IncomingMessage): Promise<void> {
     self.postMessage({
       requestId,
       ok: false,
-      error: serializeError(error)
+      error: serializeWorkerError(error)
     });
   }
 }
@@ -328,104 +323,7 @@ async function handleLoadRuntimePlaces(
       requestId,
       ok: false,
       layerId,
-      error: serializeError(error)
+      error: serializeWorkerError(error)
     });
   }
-}
-
-async function fetchJsonWithFallback(
-  basePaths: string[],
-  fileName: string
-): Promise<unknown> {
-  const result = await fetchJsonAssetWithFallback(basePaths, fileName);
-  return result.json;
-}
-
-async function fetchOptionalJsonWithFallback<T>(
-  basePaths: string[],
-  fileName: string,
-  assertShape: (json: unknown, context: string) => asserts json is T
-): Promise<{ basePath: string; json: T } | null> {
-  let lastError: unknown = null;
-  let sawNonNotFoundError = false;
-  for (const basePath of basePaths) {
-    try {
-      const json = await fetchJsonFromBasePath(basePath, fileName);
-      assertShape(json, `${basePath}${fileName}`);
-      return { basePath, json };
-    } catch (error) {
-      if (!(error instanceof Error && "artifactStatus" in error && error.artifactStatus === 404)) {
-        sawNonNotFoundError = true;
-        lastError = error;
-      }
-    }
-  }
-
-  if (sawNonNotFoundError) {
-    throw lastError;
-  }
-  return null;
-}
-
-async function fetchJsonAssetWithFallback(
-  basePaths: string[],
-  fileName: string
-): Promise<{ basePath: string; json: unknown }> {
-  let lastError: unknown = null;
-  for (const basePath of basePaths) {
-    try {
-      const json = await fetchJsonFromBasePath(basePath, fileName);
-      return { basePath, json };
-    } catch (error) {
-      diagnostics.warn("worker artifact fetch failed", {
-        file_name: fileName,
-        base_path: basePath,
-        error: summarizeError(error)
-      });
-      lastError = error;
-    }
-  }
-
-  throw lastError || new Error(`Failed to load ${fileName}`);
-}
-
-async function fetchJsonFromBasePath(
-  basePath: string,
-  fileName: string
-): Promise<unknown> {
-  diagnostics.debug("worker fetching artifact", {
-    file_name: fileName,
-    base_path: basePath
-  });
-  // No cache: "no-store" — that would bypass the document-level
-  // preload hints in index.html, defeating the cold-load overlap.
-  // Dataset URLs are stable; meta.json carries the version; the
-  // service worker invalidates the data cache by dataset_version.
-  // credentials: "omit": data artifacts live on a cross-origin bucket and
-  // never need cookies. index.html preloads only datasets/current.json
-  // (versioned artifact paths are not known until the pointer resolves).
-  const response = await fetch(new URL(fileName, basePath), { credentials: "omit" });
-  if (!response.ok) {
-    const error: FetchAssetError = new Error(`HTTP ${response.status}`);
-    error.artifactStatus = response.status;
-    throw error;
-  }
-  // SPA-fallback hosts answer a missing artifact with 200 + index.html; that is
-  // "not found", not a corrupt artifact (matters for optional artifacts).
-  if ((response.headers.get("content-type") ?? "").toLowerCase().includes("text/html")) {
-    const error: FetchAssetError = new Error("HTTP 404 (HTML fallback)");
-    error.artifactStatus = 404;
-    throw error;
-  }
-  const json = await response.json();
-  diagnostics.debug("worker fetched artifact", {
-    file_name: fileName,
-    base_path: basePath
-  });
-  return json;
-}
-
-function serializeError(error: unknown): SerializedError {
-  const summary = summarizeError(error);
-  return { ...summary, stack: summary.stack ?? null };
 }

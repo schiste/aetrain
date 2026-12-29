@@ -1,9 +1,11 @@
+import { ArtifactHttpError, artifactTransport } from "./artifact-transport.ts";
 import { productionData, dataBaseUrl } from "../config/env.ts";
 import { parseSnapshot, decodeSnapshot, snapshotBytes } from "./planner-snapshot.ts";
 import { regionalTiles } from "./regional.ts";
 import {
   createDiagnostics,
   relayDiagnostic,
+  restoreWorkerError,
   summarizeError
 } from "../app-shell/diagnostics.ts";
 import type { PlannerDataset } from "../types/planner-dataset.ts";
@@ -89,12 +91,17 @@ async function getBasePaths(): Promise<string[]> {
 const diagnostics = createDiagnostics("web/data/runtime");
 const WORKER_DIAG_SCOPE_PREFIX = "worker:runtime-data";
 
-function tryIngestWorkerDiagnostic(message: unknown): boolean {
-  return relayDiagnostic(message, WORKER_DIAG_SCOPE_PREFIX);
-}
+const transport = artifactTransport(diagnostics);
 
-interface FetchAssetError extends Error {
-  artifactStatus?: number;
+function createRuntimeWorker() {
+  const worker = new Worker(new URL("../workers/runtime-data.worker.ts", import.meta.url), {
+    type: "module"
+  });
+  // Install the relay before protocol handling to capture startup diagnostics.
+  worker.addEventListener("message", (event: MessageEvent<unknown>) => {
+    relayDiagnostic(event.data, WORKER_DIAG_SCOPE_PREFIX);
+  });
+  return worker;
 }
 
 interface SerializedWorkerError {
@@ -262,9 +269,8 @@ async function loadProductionDataSourceInline(): Promise<PlannerDataset> {
     // straight-line fallback geometry per edge. The real curves arrive via
     // the geometry tile streamer once the shell is interactive.
     const { dataset, source } = await loadPlannerDatasetFromArtifacts({
-      fetchJson: fetchJsonWithFallback,
-      fetchOptionalJson: (fileName, assertShape) =>
-        fetchOptionalJsonWithFallback(fileName, assertShape)
+      fetchJson: async (fileName) => transport.fetchJsonWithFallback(await getBasePaths(), fileName),
+      fetchOptionalJson: fetchOptionalJsonWithFallback
     });
     diagnostics.info("built production dataset inline (no geometry)", {
       dataset_version: dataset.meta?.dataset_version || null,
@@ -286,7 +292,7 @@ async function loadRuntimePlacesInline(
         basePaths: basePaths,
         fetchOptionalJsonWithFallback: (fileName: string) =>
           fetchOptionalJsonWithFallback(fileName, assertRuntimePlaceManifest),
-        fetchJsonFromBasePath,
+        fetchJsonFromBasePath: transport.fetchJsonFromBasePath,
         diagnostics
       },
       {
@@ -311,15 +317,7 @@ async function loadProductionDataSourceFromWorker(): Promise<PlannerDataset> {
   const basePaths = await getBasePaths();
 
   return diagnostics.timeAsync("load-production-from-worker", async () => {
-    const worker = new Worker(new URL("../workers/runtime-data.worker.ts", import.meta.url), {
-      type: "module"
-    });
-    // Forward worker-side diagnostics into the main store. Installed
-    // before the protocol listener so events emitted before INITIALIZE
-    // (none today, but cheap insurance) are still captured.
-    worker.addEventListener("message", (event: MessageEvent<unknown>) => {
-      tryIngestWorkerDiagnostic(event.data);
-    });
+    const worker = createRuntimeWorker();
     diagnostics.debug("spawned runtime data worker");
 
     return new Promise<PlannerDataset>((resolve, reject) => {
@@ -346,7 +344,7 @@ async function loadProductionDataSourceFromWorker(): Promise<PlannerDataset> {
 
         cleanup();
         if (message.ok !== true) {
-          reject(message.ok === false ? deserializeWorkerError(message.error) : new Error("Invalid dataset response"));
+          reject(message.ok === false ? restoreWorkerError(message.error, "Unknown worker error") : new Error("Invalid dataset response"));
           return;
         }
         try {
@@ -396,12 +394,7 @@ async function loadRuntimePlacesFromWorker(
   const basePaths = await getBasePaths();
 
   return diagnostics.timeAsync("load-runtime-places-from-worker", async () => {
-    const worker = new Worker(new URL("../workers/runtime-data.worker.ts", import.meta.url), {
-      type: "module"
-    });
-    worker.addEventListener("message", (event: MessageEvent<unknown>) => {
-      tryIngestWorkerDiagnostic(event.data);
-    });
+    const worker = createRuntimeWorker();
     diagnostics.debug("spawned runtime data worker for places", {
       manifest_file: options.manifestFile
     });
@@ -449,7 +442,7 @@ async function loadRuntimePlacesFromWorker(
           return;
         }
 
-        if (message.ok === false) return fail(deserializeWorkerError(message.error));
+        if (message.ok === false) return fail(restoreWorkerError(message.error, "Unknown worker error"));
         const { places = [], loadedChunkFiles } = message;
         if (message.ok !== true || !Array.isArray(loadedChunkFiles) ||
             !loadedChunkFiles.every(file => typeof file === "string") ||
@@ -495,92 +488,11 @@ async function loadRuntimePlacesFromWorker(
   });
 }
 
-async function fetchJsonWithFallback(fileName: string): Promise<unknown> {
-  const result = await fetchJsonAssetWithFallback(fileName);
-  return result.json;
-}
-
 async function fetchOptionalJsonWithFallback<T>(
   fileName: string,
   assertShape: (json: unknown, context: string) => asserts json is T
-): Promise<{ basePath: string; json: T } | null> {
-  let lastError: unknown = null;
-  let sawNonNotFoundError = false;
-  const basePaths = await getBasePaths();
-  for (const basePath of basePaths) {
-    try {
-      const json = await fetchJsonFromBasePath(basePath, fileName);
-      assertShape(json, `${basePath}${fileName}`);
-      return { basePath, json };
-    } catch (error) {
-      const status = (error as FetchAssetError | null)?.artifactStatus;
-      if (status !== 404) {
-        sawNonNotFoundError = true;
-        lastError = error;
-      }
-    }
-  }
-
-  if (sawNonNotFoundError) {
-    throw lastError;
-  }
-  return null;
-}
-
-async function fetchJsonAssetWithFallback(
-  fileName: string
-): Promise<{ basePath: string; json: unknown }> {
-  let lastError: unknown = null;
-  const basePaths = await getBasePaths();
-  for (const basePath of basePaths) {
-    try {
-      const json = await fetchJsonFromBasePath(basePath, fileName);
-      return { basePath, json };
-    } catch (error) {
-      diagnostics.warn("runtime artifact fetch failed", {
-        file_name: fileName,
-        base_path: basePath,
-        error: summarizeError(error)
-      });
-      lastError = error;
-    }
-  }
-
-  throw lastError || new Error(`Failed to load ${fileName}`);
-}
-
-async function fetchJsonFromBasePath(
-  basePath: string,
-  fileName: string
-): Promise<unknown> {
-  diagnostics.debug("fetching runtime artifact", {
-    file_name: fileName,
-    base_path: basePath
-  });
-  // See worker counterpart: no cache: "no-store" so the document-level
-  // preload hints can satisfy these requests without a second round-trip.
-  // credentials: "omit": data artifacts live on a cross-origin bucket and
-  // never need cookies. index.html preloads only datasets/current.json
-  // (versioned artifact paths are not known until the pointer resolves).
-  const response = await fetch(new URL(fileName, basePath), { credentials: "omit" });
-  if (!response.ok) {
-    const error: FetchAssetError = new Error(`HTTP ${response.status}`);
-    error.artifactStatus = response.status;
-    throw error;
-  }
-  // SPA-fallback hosts answer a missing artifact with 200 + index.html; that is
-  // "not found", not a corrupt artifact (matters for optional artifacts).
-  if ((response.headers.get("content-type") ?? "").toLowerCase().includes("text/html")) {
-    const error: FetchAssetError = new Error("HTTP 404 (HTML fallback)");
-    error.artifactStatus = 404;
-    throw error;
-  }
-  const json = await response.json();
-  diagnostics.debug("fetched runtime artifact", {
-    file_name: fileName,
-    base_path: basePath
-  });
-  return json;
+) {
+  return transport.fetchOptionalJsonWithFallback(await getBasePaths(), fileName, assertShape);
 }
 
 /**
@@ -627,24 +539,7 @@ export async function fetchGeometryTile(file: string, signal: AbortSignal): Prom
   }
   const response = await fetch(new URL(file, basePath), { credentials: "omit", signal });
   if (!response.ok) {
-    const error: FetchAssetError = new Error(`HTTP ${response.status}`);
-    error.artifactStatus = response.status;
-    throw error;
+    throw new ArtifactHttpError(response.status);
   }
   return response.json();
-}
-
-function deserializeWorkerError(
-  error: SerializedWorkerError | undefined
-): Error {
-  if (!error) {
-    return new Error("Unknown worker error");
-  }
-
-  const restored = new Error(error.message || "Unknown worker error");
-  restored.name = error.name || "Error";
-  if (error.stack) {
-    restored.stack = error.stack;
-  }
-  return restored;
 }
