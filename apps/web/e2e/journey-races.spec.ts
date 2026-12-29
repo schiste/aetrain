@@ -38,3 +38,26 @@ test("old timetable events cannot overwrite a new search or a reset", async ({ p
   await page.evaluate(() => window.dispatchEvent(new Event("deliver-late")));
   await expect(results).toBeEmpty();
 });
+
+test("clearing saved data keeps an older Tickets dialog from restoring quotes", async ({ page }) => {
+  await page.goto("/#v2;t=lyon-fr-q456,paris-fr-q90");
+  await expect(page.locator("#tl .ts")).toHaveCount(2);
+  const dialog = page.locator("dialog.journey");
+  const open = async () => {
+    await page.locator(".journey-open").click();
+    await dialog.getByRole("button", { name: "Tickets", exact: true }).click();
+  };
+  const pass = dialog.getByLabel("Pass price");
+  await open();
+  await pass.fill("125");
+  await page.keyboard.press("Escape");
+  await open();
+  await expect(pass).toHaveValue("125");
+  await page.evaluate(() => localStorage.removeItem("aetrain.journey.v1"));
+  await pass.fill("145");
+  await expect(dialog.getByRole("status")).toContainText("Saved data changed");
+  await page.keyboard.press("Escape");
+  await open();
+  await expect(pass).toHaveValue("");
+  expect(await page.evaluate(() => localStorage.getItem("aetrain.journey.v1"))).toBeNull();
+});

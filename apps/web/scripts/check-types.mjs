@@ -109,6 +109,17 @@ for (const file of globSync("src/**/*.ts")) {
         break;
       }
     }
+    if (ts.isNewExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "Map"
+      && ts.isVariableDeclaration(node.parent) && !ts.findAncestor(node, ts.isFunctionLike)
+      && (file !== "src/ui/runtime/coverage.ts" || node.parent.name.getText(source) !== "COUNTRY_ALIASES")) {
+      issue = "bound mutable caches or scope them to a query";
+    }
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)
+      && node.expression.name.text === "setItem" && /(?:^|\.)localStorage$/.test(node.expression.expression.getText(source))) {
+      const preference = file === "src/ui/components/ae-debug-toggles.ts"
+        && ts.findAncestor(node, ts.isFunctionLike)?.name?.getText(source) === "storePreference";
+      if (!preference && file !== "src/journey/storage.ts") issue = "write localStorage through its versioned adapter";
+    }
     if (issue) {
       const { line, character } = source.getLineAndCharacterOfPosition(node.getStart());
       console.error(`${file}:${line + 1}:${character + 1} ${issue}`);

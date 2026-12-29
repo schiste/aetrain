@@ -18,7 +18,7 @@ Baseline `schiste/aetrain@60f2a74` (main). Each row runs A discovery and design,
 | 4 | 3 I/O dependencies | Yellow | ✓ | ✓ | ✓ | ✓ |
 | 4 | 6 Payloads and projections | Green | ✓ | ✓ | ✓ | ✓ |
 | 4 | 10 CPU and rendering | Yellow | ✓ | ✓ | ✓ | ✓ |
-| 4 | 15 Cache isolation and freshness | Yellow | | | | |
+| 4 | 15 Cache isolation and freshness | Yellow | ✓ | ✓ | ✓ | ✓ |
 
 Red audits require transition/interface design review before edits. Work one module at a time for yellow audits. After the audit sequence, verify the journey builder's usability, keyboard flow and responsive layouts.
 
@@ -558,3 +558,26 @@ Per-shard fare maps are built on the first eligible ride. Explore remembers one 
 ## 10 · D · Verification and review
 
 34,300 deterministic fare lookups matched the previous scan. 200 active trains now read one fare row once, inactive calendars zero times. Typechecks, lint, 61 web test files, static gates, fixture budget and four desktop/mobile checks passed. Reviewed identity-based invalidation against replacement distance tables, direct-only edge orientation and conflict handling for route-specific versus wildcard prices.
+
+## 15 · A · Journey storage and time caches
+
+Yellow scope is the journey module and its station clock formatter. Aetrain has no sign-in, tenant switch, server, or query client. Verify isolation between browser storage contexts and behavior after external storage removal instead.
+
+| Location | Risk and fix |
+| --- | --- |
+| src/journey/panel.ts:38–47,135–143 | A missing or malformed stored record reuses the last person's data from memory. Stale dialogs can restore a removed value. Put storage behind a version-aware adapter, check the last observed record before writing and retain session data only for failed saves. |
+| src/journey/saved.ts:27 | Existing v1 key has no payload version. Read legacy records, version new private records and avoid overwriting unknown versions. Keep journey URLs and existing fields stable. |
+| src/journey/timetable.ts:47–55, src/lib/formatters/station-time.ts:1–14 | Module-level maps retain service dates and international clocks. Scope service days to each query and bound reusable deterministic time formatters. |
+| src/journey/panel.ts:24–26,62–74 and route.ts:104 | Guide requests already coalesce, failed requests clear on completion, city-specific indexes are weakly held, graph distances have a 14-source bound. Preserve these behaviors. Debug preferences already use a dedicated writer. |
+
+## 15 · B · Gate evidence
+
+Syntax checks found both unbounded module maps and the raw journey storage write (1.11 s). Exclude the immutable country alias table and the named debug preference writer. Tests cover legacy and unknown versions, quota failure, two independent stores, deletion, stale writes and failed formatter construction.
+
+## 15 · C · Changes
+
+Read the versioned key afresh on each mount, preserving v1 records and adding schemaVersion on save. Prevent unknown records from being overwritten, warn when persistence fails or the observed record changes, and drop stale drafts. This read-before-write check is best effort across tabs. Web Storage has no atomic compare-and-swap. Retain at most 32 international clocks per browser or worker and release service day calculations with each search. Time zone formatting is deterministic for the lifetime of the runtime and needs no wall-clock expiration.
+
+## 15 · D · Verification and review
+
+All 63 web test files, typecheck, lint, dependency, asset, syntax and fixture size gates passed. Four browser cases exercised late timetable events and deleted storage on desktop and mobile. Checked timestamp calculations, storage failure feedback and legacy quote and ride restoration. No account or network contracts changed.
