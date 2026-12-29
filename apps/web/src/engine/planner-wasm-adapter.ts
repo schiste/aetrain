@@ -17,17 +17,20 @@ import { required } from "../lib/required.ts";
 //     both directions so a path traversal can look up the segment regardless
 //     of edge orientation)
 //   * stitching the pair-by-pair WASM path back into a deduplicated
-//     GeoPoint[] using the same join semantics as planner-core.ts'
-//     appendGeometry
+//     GeoPoint[] using the shared geometry helpers
 //   * an adjacency[] view + searchIndex view so legacy callers that read
 //     these PlannerModel fields directly keep working
 
-import { createDiagnostics, summarizeError } from "../app-shell/diagnostics.ts";
+import { createDiagnostics, elapsedSince, now, summarizeError } from "../app-shell/diagnostics.ts";
+import { geometryKey } from "../data/production-adapter.ts";
+import { createSearchIndex, deriveTripPlan as derivePlan } from "./planner-core.ts";
 import {
-  decodeRawEdgeGeometriesById,
-  decodeRawEdgeGeometryLods,
-  geometryKey
-} from "../data/production-adapter.ts";
+  appendGeometry,
+  augmentRouteGeometry,
+  defaultEdgeGeometry,
+  releaseRouteGeometry,
+  reverseGeometry
+} from "./planner-geometry.ts";
 import { makeRouteKey, parseRouteKey } from "../data/route-keys.ts";
 import type {
   GeoPoint,
@@ -35,8 +38,7 @@ import type {
   PlannerCity,
   PlannerRouteData,
   RawEdgeGeometries,
-  RoutePair,
-  SearchIndexEntry
+  RoutePair
 } from "../types/planner-dataset.ts";
 import {
   createHopResolver,
@@ -174,6 +176,7 @@ export async function createWasmPlannerModel(
     return adjacencyView = rows;
   }
   const edgeGeometryIndex = new Map<string, GeoPoint[]>();
+  const geometryViews = { adjacency, index: edgeGeometryIndex };
 
   for (const derived of derivedEdges) {
     const fromIndex = cityIndexById.get(derived.from);
@@ -360,29 +363,10 @@ export async function createWasmPlannerModel(
 
   function deriveTripPlan(trip: string[]): PlannerTripPlan {
     const callStartedAt = now();
-    const segments: (PlannerSegment | null)[] = [];
-    for (let index = 0; index < trip.length - 1; index += 1) {
-      const from = trip[index];
-      const to = trip[index + 1];
-      if (from === undefined || to === undefined) {
-        segments.push(null);
-        continue;
-      }
-      segments.push(dijkstra(from, to));
-    }
-
-    const lastStop = trip.length >= 1 ? trip[trip.length - 1] : undefined;
-    const distFromLast: PlannerReachableDistances =
-      lastStop !== undefined ? dijkstraAll(lastStop) : {};
-
-    const plan: PlannerTripPlan = {
-      distFromLast,
-      segments,
-      suggestions: findInterestingStops(segments, trip)
-    };
+    const plan = derivePlan({ dijkstra, dijkstraAll, findInterestingStops }, trip);
     diagnostics.info("wasm deriveTripPlan", {
       trip_length: trip.length,
-      segment_count: segments.length,
+      segment_count: plan.segments.length,
       suggestion_count: plan.suggestions.length,
       duration_ms: elapsedSince(callStartedAt)
     });
@@ -438,88 +422,12 @@ export async function createWasmPlannerModel(
 
   function augmentGeometry(rawEdgeGeometries: RawEdgeGeometries): PlannerEdge[] {
     const startedAt = now();
-    // Decode raw geometry into an id-keyed lookup. Geometries whose
-    // endpoints are not in the runtime city set never match an edge below.
-    const geometryById = decodeRawEdgeGeometriesById(rawEdgeGeometries);
-    const lodById = decodeRawEdgeGeometryLods(rawEdgeGeometries);
-
-    let updatedAdjacency = 0;
-    // Edges that received a real polyline this call. Returned to the worker so
-    // only these — not all ~13k — are echoed back across the boundary.
-    const touchedEdges: PlannerEdge[] = [];
-
-    // Index edge metadata + adjacency in place. The WASM PlannerGraph is
-    // geometry-agnostic, so no rebuild is required — only the JS-side
-    // views the map / segment renderer consult.
-    for (const edge of edgeView()) {
-      const directGeometry = geometryById.get(geometryKey(edge.from, edge.to));
-      if (directGeometry) {
-        edge.geometry = directGeometry;
-        edge.isStubGeometry = false;
-        edge.geometryLod = lodById.get(geometryKey(edge.from, edge.to));
-        edgeGeometryIndex.set(geometryKey(edge.from, edge.to), directGeometry);
-        const reversed = reverseGeometry(directGeometry);
-        if (reversed) {
-          edgeGeometryIndex.set(geometryKey(edge.to, edge.from), reversed);
-        }
-        touchedEdges.push(edge);
-      } else {
-        const reversedKey = geometryKey(edge.to, edge.from);
-        const reverseDirectGeometry = geometryById.get(reversedKey);
-        if (reverseDirectGeometry) {
-          // Geometry was provided in the opposite orientation; mirror it
-          // so the forward edge picks up the curves too.
-          const forward = reverseGeometry(reverseDirectGeometry);
-          if (forward) {
-            edge.geometry = forward;
-            edge.isStubGeometry = false;
-            edge.geometryLod = lodById.get(geometryKey(edge.to, edge.from));
-            edgeGeometryIndex.set(geometryKey(edge.from, edge.to), forward);
-            // Only echo edges that actually carry geometry now: the
-            // main-thread merge keys off fresh.geometry, so an edge left
-            // without a polyline (mirror failed) would be a no-op anyway.
-            touchedEdges.push(edge);
-          }
-          edgeGeometryIndex.set(reversedKey, reverseDirectGeometry);
-        }
-      }
-    }
-
-    // Mirror geometry into the adjacency entries used by both the inline
-    // findInterestingStops fast path and any consumer that walks adjacency
-    // directly. Use the canonical edge geometry as the source of truth.
-    for (const edge of touchedEdges) {
-      if (!edge.geometry) continue;
-      const fromAdj = adjacency()[edge.fromIndex];
-      const toAdj = adjacency()[edge.toIndex];
-      if (fromAdj) {
-        for (const entry of fromAdj) {
-          if (entry.toIndex === edge.toIndex) {
-            entry.geometry = edge.geometry;
-            entry.isStubGeometry = false;
-            updatedAdjacency += 1;
-            break;
-          }
-        }
-      }
-      if (toAdj) {
-        const reversed = reverseGeometry(edge.geometry);
-        if (reversed) {
-          for (const entry of toAdj) {
-            if (entry.toIndex === edge.fromIndex) {
-              entry.geometry = reversed;
-              entry.isStubGeometry = false;
-              updatedAdjacency += 1;
-              break;
-            }
-          }
-        }
-      }
-    }
+    const { touchedEdges, decodedCount, updatedAdjacency } =
+      augmentRouteGeometry(rawEdgeGeometries, edgeView(), geometryViews);
 
     diagnostics.info("augment-geometry:end", {
       geometry_count: rawEdgeGeometries.geometries.length,
-      decoded_geometry_count: geometryById.size,
+      decoded_geometry_count: decodedCount,
       updated_edge_count: touchedEdges.length,
       updated_adjacency_count: updatedAdjacency,
       duration_ms: elapsedSince(startedAt)
@@ -529,47 +437,7 @@ export async function createWasmPlannerModel(
   }
 
   function releaseGeometry(pairs: ReadonlyArray<readonly [string, string]>): PlannerEdge[] {
-    const keys = new Set<string>();
-    for (const [from, to] of pairs) {
-      keys.add(geometryKey(from, to));
-      keys.add(geometryKey(to, from));
-    }
-    const touchedEdges: PlannerEdge[] = [];
-    for (const edge of edgeView()) {
-      if (!keys.has(geometryKey(edge.from, edge.to))) {
-        continue;
-      }
-      const fromCity = cityMap[edge.from];
-      const toCity = cityMap[edge.to];
-      if (!fromCity || !toCity) {
-        continue;
-      }
-      // Same stub the data adapter synthesises for a not-yet-loaded corridor.
-      const stub = defaultEdgeGeometry(fromCity, toCity);
-      edge.geometry = stub;
-      edge.isStubGeometry = true;
-      edgeGeometryIndex.set(geometryKey(edge.from, edge.to), stub);
-      const reversed = reverseGeometry(stub);
-      if (reversed) {
-        edgeGeometryIndex.set(geometryKey(edge.to, edge.from), reversed);
-      }
-      for (const entry of adjacency()[edge.fromIndex] ?? []) {
-        if (entry.toIndex === edge.toIndex) {
-          entry.geometry = stub;
-          entry.isStubGeometry = true;
-          break;
-        }
-      }
-      for (const entry of adjacency()[edge.toIndex] ?? []) {
-        if (entry.toIndex === edge.fromIndex) {
-          entry.geometry = reversed;
-          entry.isStubGeometry = true;
-          break;
-        }
-      }
-      touchedEdges.push(edge);
-    }
-    return touchedEdges;
+    return releaseRouteGeometry(pairs, edgeView(), cityMap, geometryViews);
   }
 }
 
@@ -615,90 +483,4 @@ function deriveEdges(
   }
 
   return { derivedEdges, invalidFromInput };
-}
-
-function createSearchIndex(
-  cities: PlannerCity[],
-  searchEntries?: SearchIndexEntry[]
-): PlannerSearchIndexEntry[] {
-  if (Array.isArray(searchEntries) && searchEntries.length > 0) {
-    const entries: PlannerSearchIndexEntry[] = [];
-    for (const entry of searchEntries) {
-      const city = cities[entry.cityIndex];
-      if (!city) continue;
-      entries.push({
-        city,
-        cityNameNormalized: entry.cityNameNormalized,
-        countryNormalized: entry.countryNormalized,
-        aliasesNormalized: entry.aliasesNormalized ?? [],
-        searchText: entry.searchText
-      });
-    }
-    return entries;
-  }
-
-  return [...cities]
-    .sort(
-      (left, right) =>
-        right.interest - left.interest ||
-        right.pop - left.pop ||
-        left.name.localeCompare(right.name) ||
-        left.id.localeCompare(right.id)
-    )
-    .map((city): PlannerSearchIndexEntry => {
-      const cityNameNormalized = normalizeSearchQuery(city.name);
-      const countryNormalized = normalizeSearchQuery(city.country);
-      return {
-        city,
-        cityNameNormalized,
-        countryNormalized,
-        aliasesNormalized: [],
-        searchText: `${cityNameNormalized} ${countryNormalized}`
-      };
-    });
-}
-
-function normalizeSearchQuery(query: unknown): string {
-  return String(query ?? "")
-    .normalize("NFKD")
-    .replaceAll(/\p{Diacritic}/gu, "")
-    .toLowerCase()
-    .trim();
-}
-
-function reverseGeometry(geometry: GeoPoint[] | undefined): GeoPoint[] | undefined {
-  if (!Array.isArray(geometry)) return undefined;
-  return [...geometry].reverse();
-}
-
-function appendGeometry(target: GeoPoint[], segment: GeoPoint[]): GeoPoint[] {
-  if (!Array.isArray(segment) || segment.length === 0) {
-    return target;
-  }
-  for (const point of segment) {
-    const last = target[target.length - 1];
-    if (last && last.lat === point.lat && last.lon === point.lon) {
-      continue;
-    }
-    target.push(point);
-  }
-  return target;
-}
-
-function defaultEdgeGeometry(from: PlannerCity, to: PlannerCity): GeoPoint[] {
-  return [
-    { lat: from.lat, lon: from.lon },
-    { lat: to.lat, lon: to.lon }
-  ];
-}
-
-function now(): number {
-  if (typeof performance !== "undefined" && typeof performance.now === "function") {
-    return performance.now();
-  }
-  return Date.now();
-}
-
-function elapsedSince(startedAt: number): number {
-  return Math.round((now() - startedAt) * 1000) / 1000;
 }

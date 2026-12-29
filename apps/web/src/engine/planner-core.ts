@@ -1,9 +1,11 @@
 import { haversine } from "../lib/geo.ts";
 import {
-  decodeRawEdgeGeometriesById,
-  decodeRawEdgeGeometryLods,
-  geometryKey
-} from "../data/production-adapter.ts";
+  appendGeometry,
+  augmentRouteGeometry,
+  defaultEdgeGeometry,
+  releaseRouteGeometry,
+  reverseGeometry
+} from "./planner-geometry.ts";
 import { makeRouteKey, parseRouteKey } from "../data/route-keys.ts";
 import type {
   GeoPoint,
@@ -193,7 +195,7 @@ function buildPlannerGraph(
   }
 }
 
-function deriveTripPlan(
+export function deriveTripPlan(
   model: DeriveTripContext,
   trip: string[]
 ): PlannerTripPlan {
@@ -208,8 +210,8 @@ function deriveTripPlan(
     segments.push(model.dijkstra(from, to));
   }
 
-  const distFromLast: PlannerReachableDistances =
-    trip.length >= 1 ? model.dijkstraAll(trip[trip.length - 1] as string) : {};
+  const lastStop = trip.at(-1);
+  const distFromLast = lastStop !== undefined ? model.dijkstraAll(lastStop) : {};
 
   return {
     distFromLast,
@@ -442,118 +444,14 @@ export function createPlannerModel(
       });
   }
 
+  const geometryViews = { adjacency: () => adjacency };
+
   function augmentGeometry(rawEdgeGeometries: RawEdgeGeometries): PlannerEdge[] {
-    const geometryById = decodeRawEdgeGeometriesById(rawEdgeGeometries);
-    const lodById = decodeRawEdgeGeometryLods(rawEdgeGeometries);
-
-    // Edges that received a real polyline this call. Mirrors the wasm adapter:
-    // the worker echoes only these back, not the whole edge array.
-    const touchedEdges: PlannerEdge[] = [];
-
-    for (const edge of edges) {
-      const directGeometry = geometryById.get(geometryKey(edge.from, edge.to));
-      if (directGeometry) {
-        edge.geometry = directGeometry;
-        edge.isStubGeometry = false;
-        edge.geometryLod = lodById.get(geometryKey(edge.from, edge.to));
-        touchedEdges.push(edge);
-        const fromAdj = adjacency[edge.fromIndex];
-        if (fromAdj) {
-          for (const entry of fromAdj) {
-            if (entry.toIndex === edge.toIndex) {
-              entry.geometry = directGeometry;
-              entry.isStubGeometry = false;
-              break;
-            }
-          }
-        }
-        const toAdj = adjacency[edge.toIndex];
-        if (toAdj) {
-          const reversed = reverseGeometry(directGeometry);
-          for (const entry of toAdj) {
-            if (entry.toIndex === edge.fromIndex) {
-              entry.geometry = reversed;
-              entry.isStubGeometry = false;
-              break;
-            }
-          }
-        }
-      } else {
-        const reverseGeo = geometryById.get(geometryKey(edge.to, edge.from));
-        if (reverseGeo) {
-          const forward = reverseGeometry(reverseGeo);
-          if (forward) {
-            edge.geometry = forward;
-            edge.isStubGeometry = false;
-            edge.geometryLod = lodById.get(geometryKey(edge.to, edge.from));
-            touchedEdges.push(edge);
-            const fromAdj = adjacency[edge.fromIndex];
-            if (fromAdj) {
-              for (const entry of fromAdj) {
-                if (entry.toIndex === edge.toIndex) {
-                  entry.geometry = forward;
-                  entry.isStubGeometry = false;
-                  break;
-                }
-              }
-            }
-          }
-          const toAdj = adjacency[edge.toIndex];
-          if (toAdj) {
-            for (const entry of toAdj) {
-              if (entry.toIndex === edge.fromIndex) {
-                entry.geometry = reverseGeo;
-                entry.isStubGeometry = false;
-                break;
-              }
-            }
-          }
-        }
-      }
-    }
-
-    return touchedEdges;
+    return augmentRouteGeometry(rawEdgeGeometries, edges, geometryViews).touchedEdges;
   }
 
   function releaseGeometry(pairs: ReadonlyArray<readonly [string, string]>): PlannerEdge[] {
-    const keys = new Set<string>();
-    for (const [from, to] of pairs) {
-      keys.add(geometryKey(from, to));
-      keys.add(geometryKey(to, from));
-    }
-    const touchedEdges: PlannerEdge[] = [];
-    for (const edge of edges) {
-      if (!keys.has(geometryKey(edge.from, edge.to))) {
-        continue;
-      }
-      const fromCity = cityMap[edge.from];
-      const toCity = cityMap[edge.to];
-      if (!fromCity || !toCity) {
-        continue;
-      }
-      const stub: GeoPoint[] = [
-        { lat: fromCity.lat, lon: fromCity.lon },
-        { lat: toCity.lat, lon: toCity.lon }
-      ];
-      edge.geometry = stub;
-      edge.isStubGeometry = true;
-      touchedEdges.push(edge);
-      for (const entry of adjacency[edge.fromIndex] ?? []) {
-        if (entry.toIndex === edge.toIndex) {
-          entry.geometry = stub;
-          entry.isStubGeometry = true;
-          break;
-        }
-      }
-      for (const entry of adjacency[edge.toIndex] ?? []) {
-        if (entry.toIndex === edge.fromIndex) {
-          entry.geometry = reverseGeometry(stub);
-          entry.isStubGeometry = true;
-          break;
-        }
-      }
-    }
-    return touchedEdges;
+    return releaseRouteGeometry(pairs, edges, cityMap, geometryViews);
   }
 
   return {
@@ -601,13 +499,7 @@ export function createPlannerModel(
       const toCity = cities[toIndex];
       if (!fromAdj || !fromCity || !toCity) continue;
       const edge = fromAdj.find((candidate) => candidate.toIndex === toIndex);
-      const segmentGeometry: GeoPoint[] =
-        edge?.geometry ||
-        [
-          { lat: fromCity.lat, lon: fromCity.lon },
-          { lat: toCity.lat, lon: toCity.lon }
-        ];
-      appendGeometry(merged, segmentGeometry);
+      appendGeometry(merged, edge?.geometry ?? defaultEdgeGeometry(fromCity, toCity));
     }
     return merged;
   }
@@ -656,29 +548,6 @@ export function createSearchIndex(
         searchText: `${cityNameNormalized} ${countryNormalized}`
       };
     });
-}
-
-function reverseGeometry(geometry: GeoPoint[] | undefined): GeoPoint[] | undefined {
-  if (!Array.isArray(geometry)) {
-    return geometry;
-  }
-  return [...geometry].reverse();
-}
-
-function appendGeometry(target: GeoPoint[], segment: GeoPoint[]): GeoPoint[] {
-  if (!Array.isArray(segment) || segment.length === 0) {
-    return target;
-  }
-
-  for (const point of segment) {
-    const last = target[target.length - 1];
-    if (last && last.lat === point.lat && last.lon === point.lon) {
-      continue;
-    }
-    target.push(point);
-  }
-
-  return target;
 }
 
 function dijkstraIndexed(
