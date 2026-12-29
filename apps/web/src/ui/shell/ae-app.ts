@@ -52,7 +52,8 @@ import { snapshotInfo } from "../../data/planner-snapshot.ts";
 import { ShellLifecycle } from "./shell-lifecycle.ts";
 import { peekAppContext, setAppContext, type AppContext } from "../runtime/context.ts";
 import { beginMapLoading, updateMapLoadingLabel } from "./map-loading.ts";
-import { signal, type Signal } from "../runtime/signal.ts";
+import { temporaryText } from "./feedback.ts";
+import { signal } from "../runtime/signal.ts";
 import {
   escapeHtml,
   formatMinutes,
@@ -300,14 +301,9 @@ async function boot(host: HTMLElement, owner: AbortSignal): Promise<void> {
       }
     });
 
-    function announce(text: string): void {
-      // Clear first so repeating the same message is still announced.
-      announcement.set("");
-      window.setTimeout(() => announcement.set(text), 60);
-      window.setTimeout(() => {
-        if (announcement.peek() === text) announcement.set("");
-      }, 6000);
-    }
+    const announce = temporaryText(owner, announcement, 6000, 60);
+    const flashCopy = temporaryText(owner, copyButtonLabel, 1500);
+    const flashShare = temporaryText(owner, shareButtonLabel, 1500);
 
     release(() => mapSurface.dispose());
     const atlas = atlasModule?.railAtlas(host, mapSurface);
@@ -393,7 +389,7 @@ async function boot(host: HTMLElement, owner: AbortSignal): Promise<void> {
         const state = plannerStore.getState();
         if (state.trip.length === 0) {
           diagnostics.debug("ignored share for empty trip");
-          flashLabel(copyButtonLabel, "Add a stop first", "Copy summary");
+          flashCopy("Add a stop first");
           announce("Add at least one stop to copy a trip summary.");
           return;
         }
@@ -410,13 +406,13 @@ async function boot(host: HTMLElement, owner: AbortSignal): Promise<void> {
           showActionError("Could not copy automatically. Copy the link from the address bar instead.");
           return;
         }
-        flashLabel(copyButtonLabel, "Copied!", "Copy summary");
+        flashCopy("Copied!");
         announce("Trip summary copied to clipboard.");
       },
       async onShareLink() {
         const state = plannerStore.getState();
         if (state.trip.length === 0) {
-          flashLabel(shareButtonLabel, "Add a stop first", "Share link");
+          flashShare("Add a stop first");
           announce("Add at least one stop, then share the link.");
           return;
         }
@@ -432,7 +428,7 @@ async function boot(host: HTMLElement, owner: AbortSignal): Promise<void> {
           } catch (error) {
             // Dismissing the share sheet is not a failure; anything else
             // falls back to copying the link.
-            if (error instanceof DOMException && error.name === "AbortError") {
+            if (stopped() || (error instanceof DOMException && error.name === "AbortError")) {
               return;
             }
             diagnostics.warn("native share failed, copying link instead", {
@@ -447,7 +443,7 @@ async function boot(host: HTMLElement, owner: AbortSignal): Promise<void> {
           showActionError("Could not copy automatically. Copy the link from the address bar instead.");
           return;
         }
-        flashLabel(shareButtonLabel, "Link copied!", "Share link");
+        flashShare("Link copied!");
         announce("Link copied to clipboard.");
       },
       onClearTrip() {
@@ -803,17 +799,16 @@ async function copyText(text: string): Promise<void> {
   input.style.position = "absolute";
   input.style.left = "-9999px";
   document.body.appendChild(input);
-  input.select();
-  const copied = document.execCommand("copy");
-  document.body.removeChild(input);
-  if (!copied) {
-    throw new Error("Copy to clipboard is not available in this browser");
+  const previous = document.activeElement;
+  try {
+    input.select();
+    if (!document.execCommand("copy")) {
+      throw new Error("Copy to clipboard is not available in this browser");
+    }
+  } finally {
+    input.remove();
+    if (previous instanceof HTMLElement) previous.focus({ preventScroll: true });
   }
-}
-
-function flashLabel(label: Signal<string>, text: string, restore: string): void {
-  label.set(text);
-  window.setTimeout(() => label.set(restore), 1500);
 }
 
 function canUseNativeShare(): boolean {

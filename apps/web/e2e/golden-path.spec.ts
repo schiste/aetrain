@@ -78,3 +78,18 @@ test("reconnecting the same planner starts a usable new shell", async ({ page })
   await expect(page.locator("#tl .ts")).toHaveCount(1);
   expect(errors).toEqual([]);
 });
+
+test("failed clipboard fallback removes the temporary field", async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", { value: undefined });
+    document.execCommand = () => { throw new Error("Clipboard access denied"); };
+  });
+  await page.goto("/");
+  await expect(page.locator("#fi-txt")).toContainText(/cities shown/i);
+  await page.locator("#sinput").fill("Lyon");
+  await page.locator("#sr .sri").first().click();
+  await expect(page.locator("#tl .ts")).toHaveCount(1);
+  await page.locator("#copyBtn").dispatchEvent("click");
+  await expect(page.getByRole("alert")).toContainText("Could not copy");
+  await expect(page.locator("body > textarea")).toHaveCount(0);
+});
