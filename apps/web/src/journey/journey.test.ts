@@ -155,3 +155,10 @@ test("budget keeps exact cent totals and rejects malformed quotes", () => {
     assert.throws(() => compare([{ ...quote, ticket }], "0", "EUR"), RangeError);
   }
 });
+
+test("ticket inputs and saved plans use the same price precision and limit", () => {
+  for (const ticket of ["1.234", "100000000", "0x20", "  ", "-1"]) {
+    assert.throws(() => compare([{ currency: "EUR", ticket, extra: "0" }], "1", "EUR"), RangeError);
+  }
+  assert.equal(compare([{ currency: "EUR", ticket: "1e2", extra: "0" }], "1", "EUR").difference, 9900);
+});

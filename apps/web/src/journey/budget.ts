@@ -12,12 +12,17 @@ export function cents(value: number): Cents {
   return value as Cents;
 }
 
+export function isAmount(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  if (value === "") return true;
+  const price = Number(value);
+  return /^(?:\d+|\d*\.\d+)(?:e[+-]?\d+)?$/i.test(value) &&
+    price >= 0 && price <= 99999999 && Number(price.toFixed(2)) === price;
+}
+
 function amount(text: string): Cents {
-  const price = Number(text);
-  if (price < 0 || !Number.isFinite(price) || Number(price.toFixed(2)) !== price) {
-    throw new RangeError("Invalid journey price");
-  }
-  return cents(Math.round(price * 100));
+  if (!isAmount(text) || !text) throw new RangeError("Invalid journey price");
+  return cents(Math.round(Number(text) * 100));
 }
 
 export function compare(quotes: Quote[], pass: string, currency: string) {
