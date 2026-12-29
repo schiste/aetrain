@@ -1,5 +1,18 @@
 use super::*;
 
+pub(super) fn station_mappings_by_city(
+    report: &StationMappingReport,
+) -> BTreeMap<aetrain_domain::CityId, Vec<&crate::StationMappingRecord>> {
+    let mut grouped = BTreeMap::<_, Vec<_>>::new();
+    for record in &report.records {
+        grouped
+            .entry(record.city_id.clone())
+            .or_default()
+            .push(record);
+    }
+    grouped
+}
+
 pub(super) fn cleanup_station_like_and_zz_residual_cities(
     cities: &mut Vec<aetrain_domain::City>,
     city_id_remap: &mut BTreeMap<aetrain_domain::CityId, aetrain_domain::CityId>,
@@ -7,13 +20,7 @@ pub(super) fn cleanup_station_like_and_zz_residual_cities(
     aggregate_source_id: &str,
     issues: &mut Vec<NormalizationIssue>,
 ) {
-    let mapping_by_city = station_mappings.records.iter().fold(
-        BTreeMap::<aetrain_domain::CityId, Vec<&crate::StationMappingRecord>>::new(),
-        |mut acc, record| {
-            acc.entry(record.city_id.clone()).or_default().push(record);
-            acc
-        },
-    );
+    let mapping_by_city = station_mappings_by_city(station_mappings);
     let snapshot = cities.clone();
     let effective_country_by_city = snapshot
         .iter()

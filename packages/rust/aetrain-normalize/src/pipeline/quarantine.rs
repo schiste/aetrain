@@ -10,6 +10,66 @@ pub(super) struct AggregateDatasetMut<'a> {
     pub(super) station_mappings: &'a mut StationMappingReport,
 }
 
+impl AggregateDatasetMut<'_> {
+    fn apply_quarantine<'a>(
+        self,
+        records: impl Iterator<Item = (&'a aetrain_domain::CityId, &'a str, &'a str)>,
+        reason: &str,
+        services: Option<&ServicePatternArtifact>,
+        aggregate_source_id: &str,
+        issues: &mut Vec<NormalizationIssue>,
+    ) {
+        let mut quarantined_city_ids = BTreeSet::new();
+        for (city_id, display_name, classification) in records {
+            quarantined_city_ids.insert(city_id.clone());
+            issues.push(NormalizationIssue {
+                severity: crate::IssueSeverity::Warning,
+                source_id: aggregate_source_id.to_string(),
+                entity_ref: city_id.to_string(),
+                message: format!("quarantined {reason} {display_name} ({classification})"),
+            });
+        }
+        if quarantined_city_ids.is_empty() {
+            return;
+        }
+
+        let AggregateDatasetMut {
+            cities,
+            aliases,
+            stations,
+            edges,
+            edge_geometries,
+            station_mappings,
+        } = self;
+        if let Some(services) = services {
+            bridge_service_links_through_removed_cities(
+                &quarantined_city_ids,
+                services,
+                cities,
+                edges,
+                edge_geometries,
+                aggregate_source_id,
+                issues,
+            );
+        }
+        cities.retain(|city| !quarantined_city_ids.contains(&city.city_id));
+        stations.retain(|station| !quarantined_city_ids.contains(&station.city_id));
+        edges.retain(|edge| {
+            !quarantined_city_ids.contains(&edge.from_city_id)
+                && !quarantined_city_ids.contains(&edge.to_city_id)
+        });
+        edge_geometries.geometries.retain(|geometry| {
+            !quarantined_city_ids.contains(&geometry.from_city_id)
+                && !quarantined_city_ids.contains(&geometry.to_city_id)
+        });
+        station_mappings
+            .records
+            .retain(|record| !quarantined_city_ids.contains(&record.city_id));
+
+        *aliases = rebuild_alias_records(cities);
+    }
+}
+
 /// The municipality a multi-locality stop label names first ("Marignac -
 /// Saint-Béat" is in Marignac), when that part alone is the name of a
 /// Wikidata settlement near the city. All of the city's labels must agree.
@@ -42,28 +102,14 @@ pub(super) fn quarantine_unresolved_fallback_gap_pseudo_cities(
     aggregate_source_id: &str,
     issues: &mut Vec<NormalizationIssue>,
 ) -> Vec<PipelineQuarantinedFallbackGapCityRecord> {
-    let AggregateDatasetMut {
-        cities,
-        aliases,
-        stations,
-        edges,
-        edge_geometries,
-        station_mappings,
-    } = data;
-    let mapping_by_city = station_mappings.records.iter().fold(
-        BTreeMap::<aetrain_domain::CityId, Vec<&crate::StationMappingRecord>>::new(),
-        |mut acc, record| {
-            acc.entry(record.city_id.clone()).or_default().push(record);
-            acc
-        },
-    );
+    let mapping_by_city = station_mappings_by_city(data.station_mappings);
 
     // A multi-locality label whose first place is a known settlement has its
     // authoritative parent municipality: name the city after it instead of
     // quarantining it (and the line through it).
     let mut resolved = BTreeSet::new();
     if let Some(settlements) = settlements {
-        for city in cities.iter_mut() {
+        for city in data.cities.iter_mut() {
             let Some(records) = mapping_by_city.get(&city.city_id) else {
                 continue;
             };
@@ -92,7 +138,8 @@ pub(super) fn quarantine_unresolved_fallback_gap_pseudo_cities(
         }
     }
 
-    let quarantined = cities
+    let quarantined = data
+        .cities
         .iter()
         .filter(|city| !resolved.contains(&city.city_id))
         .filter_map(|city| {
@@ -113,51 +160,19 @@ pub(super) fn quarantine_unresolved_fallback_gap_pseudo_cities(
         })
         .collect::<Vec<_>>();
 
-    if quarantined.is_empty() {
-        return quarantined;
-    }
-
-    let quarantined_city_ids = quarantined
-        .iter()
-        .map(|record| record.city_id.clone())
-        .collect::<BTreeSet<_>>();
-    for record in &quarantined {
-        issues.push(NormalizationIssue {
-            severity: crate::IssueSeverity::Warning,
-            source_id: aggregate_source_id.to_string(),
-            entity_ref: record.city_id.to_string(),
-            message: format!(
-                "quarantined unresolved fallback-gap pseudo-city {} ({})",
-                record.display_name, record.classification
-            ),
-        });
-    }
-
-    bridge_service_links_through_removed_cities(
-        &quarantined_city_ids,
-        services,
-        cities,
-        edges,
-        edge_geometries,
+    data.apply_quarantine(
+        quarantined.iter().map(|row| {
+            (
+                &row.city_id,
+                row.display_name.as_str(),
+                row.classification.as_str(),
+            )
+        }),
+        "unresolved fallback-gap pseudo-city",
+        Some(services),
         aggregate_source_id,
         issues,
     );
-    cities.retain(|city| !quarantined_city_ids.contains(&city.city_id));
-    aliases.retain(|alias| !quarantined_city_ids.contains(&alias.city_id));
-    stations.retain(|station| !quarantined_city_ids.contains(&station.city_id));
-    edges.retain(|edge| {
-        !quarantined_city_ids.contains(&edge.from_city_id)
-            && !quarantined_city_ids.contains(&edge.to_city_id)
-    });
-    edge_geometries.geometries.retain(|geometry| {
-        !quarantined_city_ids.contains(&geometry.from_city_id)
-            && !quarantined_city_ids.contains(&geometry.to_city_id)
-    });
-    station_mappings
-        .records
-        .retain(|record| !quarantined_city_ids.contains(&record.city_id));
-
-    *aliases = rebuild_alias_records(cities);
     quarantined
 }
 
@@ -166,22 +181,8 @@ pub(super) fn quarantine_authoritative_zero_edge_fallback_gap_cities(
     aggregate_source_id: &str,
     issues: &mut Vec<NormalizationIssue>,
 ) -> Vec<PipelineQuarantinedAuthoritativeZeroEdgeCityRecord> {
-    let AggregateDatasetMut {
-        cities,
-        aliases,
-        stations,
-        edges,
-        edge_geometries,
-        station_mappings,
-    } = data;
-    let mapping_by_city = station_mappings.records.iter().fold(
-        BTreeMap::<aetrain_domain::CityId, Vec<&crate::StationMappingRecord>>::new(),
-        |mut acc, record| {
-            acc.entry(record.city_id.clone()).or_default().push(record);
-            acc
-        },
-    );
-    let edge_degree_by_city = edges.iter().fold(
+    let mapping_by_city = station_mappings_by_city(data.station_mappings);
+    let edge_degree_by_city = data.edges.iter().fold(
         BTreeMap::<aetrain_domain::CityId, u64>::new(),
         |mut acc, edge| {
             *acc.entry(edge.from_city_id.clone()).or_default() += 1;
@@ -190,7 +191,8 @@ pub(super) fn quarantine_authoritative_zero_edge_fallback_gap_cities(
         },
     );
 
-    let quarantined = cities
+    let quarantined = data
+        .cities
         .iter()
         .filter_map(|city| {
             classify_quarantined_authoritative_zero_edge_fallback_gap_city(
@@ -201,42 +203,19 @@ pub(super) fn quarantine_authoritative_zero_edge_fallback_gap_cities(
         })
         .collect::<Vec<_>>();
 
-    if quarantined.is_empty() {
-        return quarantined;
-    }
-
-    let quarantined_city_ids = quarantined
-        .iter()
-        .map(|record| record.city_id.clone())
-        .collect::<BTreeSet<_>>();
-    for record in &quarantined {
-        issues.push(NormalizationIssue {
-            severity: crate::IssueSeverity::Warning,
-            source_id: aggregate_source_id.to_string(),
-            entity_ref: record.city_id.to_string(),
-            message: format!(
-                "quarantined authoritative zero-edge fallback-gap city {} ({})",
-                record.display_name, record.classification
-            ),
-        });
-    }
-
-    cities.retain(|city| !quarantined_city_ids.contains(&city.city_id));
-    aliases.retain(|alias| !quarantined_city_ids.contains(&alias.city_id));
-    stations.retain(|station| !quarantined_city_ids.contains(&station.city_id));
-    edges.retain(|edge| {
-        !quarantined_city_ids.contains(&edge.from_city_id)
-            && !quarantined_city_ids.contains(&edge.to_city_id)
-    });
-    edge_geometries.geometries.retain(|geometry| {
-        !quarantined_city_ids.contains(&geometry.from_city_id)
-            && !quarantined_city_ids.contains(&geometry.to_city_id)
-    });
-    station_mappings
-        .records
-        .retain(|record| !quarantined_city_ids.contains(&record.city_id));
-
-    *aliases = rebuild_alias_records(cities);
+    data.apply_quarantine(
+        quarantined.iter().map(|row| {
+            (
+                &row.city_id,
+                row.display_name.as_str(),
+                row.classification.as_str(),
+            )
+        }),
+        "authoritative zero-edge fallback-gap city",
+        None,
+        aggregate_source_id,
+        issues,
+    );
     quarantined
 }
 
@@ -299,13 +278,7 @@ pub(super) fn promote_plain_name_fallback_gap_registry_cities(
     aggregate_source_id: &str,
     issues: &mut Vec<NormalizationIssue>,
 ) -> Result<Vec<PipelinePlainNameFallbackGapRegistryRecord>> {
-    let mapping_by_city = station_mappings.records.iter().fold(
-        BTreeMap::<aetrain_domain::CityId, Vec<&crate::StationMappingRecord>>::new(),
-        |mut acc, record| {
-            acc.entry(record.city_id.clone()).or_default().push(record);
-            acc
-        },
-    );
+    let mapping_by_city = station_mappings_by_city(station_mappings);
     let registry_index = build_registry_exact_city_name_index(registry_overlay);
     let mut records = Vec::new();
 
@@ -482,26 +455,13 @@ pub(super) fn quarantine_placeholder_promoted_attachment_gap_cities(
     aggregate_source_id: &str,
     issues: &mut Vec<NormalizationIssue>,
 ) -> Vec<PipelineQuarantinedPromotedAttachmentGapCityRecord> {
-    let AggregateDatasetMut {
-        cities,
-        aliases,
-        stations,
-        edges,
-        edge_geometries,
-        station_mappings,
-    } = data;
     let Some(authority_registry) = authority_registry else {
         return Vec::new();
     };
-    let mapping_by_city = station_mappings.records.iter().fold(
-        BTreeMap::<aetrain_domain::CityId, Vec<&crate::StationMappingRecord>>::new(),
-        |mut acc, record| {
-            acc.entry(record.city_id.clone()).or_default().push(record);
-            acc
-        },
-    );
+    let mapping_by_city = station_mappings_by_city(data.station_mappings);
 
-    let quarantined = cities
+    let quarantined = data
+        .cities
         .iter()
         .filter_map(|city| {
             classify_quarantined_promoted_attachment_gap_city(
@@ -513,51 +473,19 @@ pub(super) fn quarantine_placeholder_promoted_attachment_gap_cities(
         })
         .collect::<Vec<_>>();
 
-    if quarantined.is_empty() {
-        return quarantined;
-    }
-
-    let quarantined_city_ids = quarantined
-        .iter()
-        .map(|record| record.city_id.clone())
-        .collect::<BTreeSet<_>>();
-    for record in &quarantined {
-        issues.push(NormalizationIssue {
-            severity: crate::IssueSeverity::Warning,
-            source_id: aggregate_source_id.to_string(),
-            entity_ref: record.city_id.to_string(),
-            message: format!(
-                "quarantined promoted attachment-gap placeholder city {} ({})",
-                record.display_name, record.classification
-            ),
-        });
-    }
-
-    bridge_service_links_through_removed_cities(
-        &quarantined_city_ids,
-        services,
-        cities,
-        edges,
-        edge_geometries,
+    data.apply_quarantine(
+        quarantined.iter().map(|row| {
+            (
+                &row.city_id,
+                row.display_name.as_str(),
+                row.classification.as_str(),
+            )
+        }),
+        "promoted attachment-gap placeholder city",
+        Some(services),
         aggregate_source_id,
         issues,
     );
-    cities.retain(|city| !quarantined_city_ids.contains(&city.city_id));
-    aliases.retain(|alias| !quarantined_city_ids.contains(&alias.city_id));
-    stations.retain(|station| !quarantined_city_ids.contains(&station.city_id));
-    edges.retain(|edge| {
-        !quarantined_city_ids.contains(&edge.from_city_id)
-            && !quarantined_city_ids.contains(&edge.to_city_id)
-    });
-    edge_geometries.geometries.retain(|geometry| {
-        !quarantined_city_ids.contains(&geometry.from_city_id)
-            && !quarantined_city_ids.contains(&geometry.to_city_id)
-    });
-    station_mappings
-        .records
-        .retain(|record| !quarantined_city_ids.contains(&record.city_id));
-
-    *aliases = rebuild_alias_records(cities);
     quarantined
 }
 

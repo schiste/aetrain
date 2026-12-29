@@ -22,6 +22,52 @@ pub(super) fn adapter_for(adapter_id: &str) -> Option<&'static dyn PipelineAdapt
     }
 }
 
+fn gtfs_counters(
+    station_count: usize,
+    drops: &crate::geo::IngestDropStats,
+    rejected: &crate::RejectedCityCandidateReport,
+    service_pattern_count: usize,
+    replacement_bus_pattern_count: usize,
+) -> BTreeMap<String, u64> {
+    let total = rejected.records.len() as u64;
+    let demoted = rejected
+        .records
+        .iter()
+        .filter(|record| {
+            record.resolution == crate::RejectedCityCandidateResolution::DemotedToParentCity
+        })
+        .count() as u64;
+    BTreeMap::from([
+        ("gtfs_station_count".to_string(), station_count as u64),
+        ("source_rejected_city_candidate_count".to_string(), total),
+        ("source_demoted_city_candidate_count".to_string(), demoted),
+        (
+            "source_unresolved_city_candidate_count".to_string(),
+            total - demoted,
+        ),
+        (
+            "gtfs_invalid_coordinate_row_count".to_string(),
+            drops.invalid_coordinate_count,
+        ),
+        (
+            "gtfs_placeholder_station_name_count".to_string(),
+            drops.placeholder_station_name_count,
+        ),
+        (
+            "gtfs_duplicate_station_key_count".to_string(),
+            drops.duplicate_station_key_count,
+        ),
+        (
+            "service_pattern_count".to_string(),
+            service_pattern_count as u64,
+        ),
+        (
+            "replacement_bus_pattern_count".to_string(),
+            replacement_bus_pattern_count as u64,
+        ),
+    ])
+}
+
 /// Path of the GTFS archive for a schedule source. NeTEx sources are converted
 /// once into a sibling `<name>.gtfs.zip` cache file (reused while newer than the
 /// raw delivery); GTFS sources are used as fetched.
@@ -294,14 +340,17 @@ impl PipelineAdapter for SncfAdapter {
             rail_geometry.fallback_tier(),
         )?;
 
-        let counters = BTreeMap::from([
+        let mut counters = gtfs_counters(
+            output.summary.gtfs_station_count,
+            &output.summary.gtfs_stop_drops,
+            &output.rejected_city_candidates,
+            output.summary.service_pattern_count,
+            output.summary.replacement_bus_pattern_count,
+        );
+        counters.extend([
             (
                 "station_reference_count".to_string(),
                 output.summary.station_reference_count as u64,
-            ),
-            (
-                "gtfs_station_count".to_string(),
-                output.summary.gtfs_station_count as u64,
             ),
             (
                 "matched_station_count".to_string(),
@@ -312,62 +361,11 @@ impl PipelineAdapter for SncfAdapter {
                 output.summary.unmatched_station_count as u64,
             ),
             (
-                "source_rejected_city_candidate_count".to_string(),
-                output.rejected_city_candidates.records.len() as u64,
-            ),
-            (
-                "source_demoted_city_candidate_count".to_string(),
-                output
-                    .rejected_city_candidates
-                    .records
-                    .iter()
-                    .filter(|record| {
-                        record.resolution
-                            == crate::RejectedCityCandidateResolution::DemotedToParentCity
-                    })
-                    .count() as u64,
-            ),
-            (
-                "source_unresolved_city_candidate_count".to_string(),
-                output
-                    .rejected_city_candidates
-                    .records
-                    .iter()
-                    .filter(|record| {
-                        record.resolution
-                            != crate::RejectedCityCandidateResolution::DemotedToParentCity
-                    })
-                    .count() as u64,
-            ),
-            (
                 "station_reference_invalid_coordinate_count".to_string(),
                 output
                     .summary
                     .station_reference_drops
                     .invalid_coordinate_count,
-            ),
-            (
-                "gtfs_invalid_coordinate_row_count".to_string(),
-                output.summary.gtfs_stop_drops.invalid_coordinate_count,
-            ),
-            (
-                "gtfs_placeholder_station_name_count".to_string(),
-                output
-                    .summary
-                    .gtfs_stop_drops
-                    .placeholder_station_name_count,
-            ),
-            (
-                "gtfs_duplicate_station_key_count".to_string(),
-                output.summary.gtfs_stop_drops.duplicate_station_key_count,
-            ),
-            (
-                "service_pattern_count".to_string(),
-                output.summary.service_pattern_count as u64,
-            ),
-            (
-                "replacement_bus_pattern_count".to_string(),
-                output.summary.replacement_bus_pattern_count as u64,
             ),
         ]);
 
@@ -428,63 +426,13 @@ impl PipelineAdapter for GtfsBasicAdapter {
             },
         )?;
 
-        let counters = BTreeMap::from([
-            (
-                "gtfs_station_count".to_string(),
-                output.summary.gtfs_station_count as u64,
-            ),
-            (
-                "source_rejected_city_candidate_count".to_string(),
-                output.rejected_city_candidates.records.len() as u64,
-            ),
-            (
-                "source_demoted_city_candidate_count".to_string(),
-                output
-                    .rejected_city_candidates
-                    .records
-                    .iter()
-                    .filter(|record| {
-                        record.resolution
-                            == crate::RejectedCityCandidateResolution::DemotedToParentCity
-                    })
-                    .count() as u64,
-            ),
-            (
-                "source_unresolved_city_candidate_count".to_string(),
-                output
-                    .rejected_city_candidates
-                    .records
-                    .iter()
-                    .filter(|record| {
-                        record.resolution
-                            != crate::RejectedCityCandidateResolution::DemotedToParentCity
-                    })
-                    .count() as u64,
-            ),
-            (
-                "gtfs_invalid_coordinate_row_count".to_string(),
-                output.summary.gtfs_stop_drops.invalid_coordinate_count,
-            ),
-            (
-                "gtfs_placeholder_station_name_count".to_string(),
-                output
-                    .summary
-                    .gtfs_stop_drops
-                    .placeholder_station_name_count,
-            ),
-            (
-                "gtfs_duplicate_station_key_count".to_string(),
-                output.summary.gtfs_stop_drops.duplicate_station_key_count,
-            ),
-            (
-                "service_pattern_count".to_string(),
-                output.summary.service_pattern_count as u64,
-            ),
-            (
-                "replacement_bus_pattern_count".to_string(),
-                output.summary.replacement_bus_pattern_count as u64,
-            ),
-        ]);
+        let counters = gtfs_counters(
+            output.summary.gtfs_station_count,
+            &output.summary.gtfs_stop_drops,
+            &output.rejected_city_candidates,
+            output.summary.service_pattern_count,
+            output.summary.replacement_bus_pattern_count,
+        );
 
         Ok(AdapterBuildArtifacts {
             canonical: bundle_from_basic_output(&output),
