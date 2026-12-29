@@ -1,8 +1,8 @@
 use std::{
     collections::HashSet,
-    env,
+    env, fs,
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use aetrain_normalize::{
@@ -372,6 +372,7 @@ fn build_targets(
     };
     let mut artifacts = Vec::new();
     for target in targets {
+        let started = Instant::now();
         let artifact = build_pipeline_target_with_options(
             manifest,
             args.manifest_path.parent().unwrap_or(Path::new(".")),
@@ -384,6 +385,13 @@ fn build_targets(
             &build_options,
         )
         .with_context(|| format!("failed to build target {}", target.id))?;
+        // Printed as it happens: a runner that dies later has shown this much.
+        println!(
+            "built {} in {} s{}",
+            target.id,
+            started.elapsed().as_secs(),
+            peak_memory_mb().map_or(String::new(), |mb| format!(", peak memory so far {mb} MB"))
+        );
         artifacts.push(artifact);
     }
 
@@ -419,6 +427,16 @@ fn build_targets(
     }
 
     Ok(artifacts)
+}
+
+/// Highest resident memory of this process so far; known on Linux only.
+fn peak_memory_mb() -> Option<u64> {
+    let status = fs::read_to_string("/proc/self/status").ok()?;
+    let line = status
+        .lines()
+        .find_map(|line| line.strip_prefix("VmHWM:"))?;
+    let kilobytes: u64 = line.trim().strip_suffix("kB")?.trim().parse().ok()?;
+    Some(kilobytes / 1024)
 }
 
 fn sync_runtime_projections(

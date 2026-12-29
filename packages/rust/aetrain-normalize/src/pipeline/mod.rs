@@ -31,7 +31,9 @@ use crate::{
     GeometryAuthorityRoutePolicyAction, GeometryAuthorityStatus, GtfsBasicBuildInputs,
     ManualOverrideRegistry, NormalizationIssue, SourceKind, SourceManifest, StationMappingReport,
     TargetDefinition, bundle_from_basic_output, bundle_from_output,
-    rail_geometry::{RailGeometryNetwork, RailNetworkArtifact, RailRouteTopologyDiagnostics},
+    rail_geometry::{
+        RailGeometryNetwork, RailNetworkArtifact, RailNetworkMerge, RailRouteTopologyDiagnostics,
+    },
     sncf::{
         RailGeometryTier, RailGeometryTiers, SncfBuildInputs,
         build_gtfs_basic_dataset_with_rail_geometry_tiers,

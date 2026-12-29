@@ -183,6 +183,26 @@ fn load_rail_geometry_source(
     )
 }
 
+/// Merges `base` (if any) with each source in order, holding one source network
+/// at a time. Returns the ids of everything merged, `base_ids` first.
+fn merge_rail_geometry_sources(
+    base: Option<&RailGeometryNetwork>,
+    base_ids: &[String],
+    sources: &[&crate::FetchedSource],
+    mut load: impl FnMut(&crate::FetchedSource) -> Result<RailGeometryNetwork>,
+) -> Result<(Vec<String>, RailGeometryNetwork)> {
+    let mut merge = RailNetworkMerge::default();
+    if let Some(base) = base {
+        merge.add(base);
+    }
+    let mut ids = base_ids.to_vec();
+    for source in sources {
+        merge.add(&load(source)?);
+        ids.push(source.definition.id.clone());
+    }
+    Ok((ids, merge.finish()))
+}
+
 /// Loads the target's rail geometry sources into the two geometry tiers.
 ///
 /// `primary_override` lets an adapter supply an already-loaded primary
@@ -202,74 +222,57 @@ fn load_target_rail_geometry(
         .into_iter()
         .partition(|source| fallback_ids.contains(&source.definition.id));
 
-    let mut primary_ids = Vec::new();
-    let mut primary_networks = Vec::new();
     let mut light_rail_networks = Vec::new();
     let mut light_rail_source_ids = Vec::new();
-    if let Some((source_id, network)) = primary_override {
-        primary_ids.push(source_id);
-        primary_networks.push(network);
-    } else {
-        for source in &primary_sources {
-            let (network, light_rail) =
-                load_rail_geometry_source(authority_registry, request.target, source)?;
-            primary_networks.push(network);
-            primary_ids.push(source.definition.id.clone());
-            if let Some(light_rail) = light_rail {
-                light_rail_networks.push(light_rail);
-                light_rail_source_ids.push(source.definition.id.clone());
-            }
-        }
-    }
-    let primary_network = match primary_networks.len() {
-        0 => None,
-        1 => primary_networks.pop(),
-        _ => Some(RailGeometryNetwork::merge(
-            &primary_networks.iter().collect::<Vec<_>>(),
-        )),
-    };
-
-    let mut fallback_networks = Vec::new();
-    let mut fallback_source_ids = Vec::new();
-    for source in &fallback_sources {
+    // Loads one source and keeps only its small light-rail layer; the caller
+    // merges and drops the network, so two regional networks never coexist.
+    let mut load = |source: &crate::FetchedSource| -> Result<RailGeometryNetwork> {
         let (network, light_rail) =
             load_rail_geometry_source(authority_registry, request.target, source)?;
-        fallback_networks.push(network);
-        fallback_source_ids.push(source.definition.id.clone());
         if let Some(light_rail) = light_rail {
             light_rail_networks.push(light_rail);
             light_rail_source_ids.push(source.definition.id.clone());
         }
-    }
-    let fallback = if fallback_networks.is_empty() {
-        None
-    } else {
-        let mut refs = primary_network.iter().collect::<Vec<_>>();
-        refs.extend(fallback_networks.iter());
-        let mut all_ids = primary_ids.clone();
-        all_ids.extend(fallback_source_ids);
-        let merged = RailGeometryNetwork::merge(&refs);
-        rail_geometry_network_id(&all_ids).map(|source_id| (source_id, merged))
+        Ok(network)
     };
 
-    let mut out_of_service_networks = Vec::new();
-    let mut out_of_service_source_ids = Vec::new();
-    for source in &out_of_service_sources {
-        let (network, _) = load_rail_geometry_source(authority_registry, request.target, source)?;
-        out_of_service_networks.push(network);
-        out_of_service_source_ids.push(source.definition.id.clone());
-    }
-    let out_of_service = if out_of_service_networks.is_empty() {
+    let (primary_ids, primary_network) = match (primary_override, primary_sources.as_slice()) {
+        (Some((source_id, network)), _) => (vec![source_id], Some(network)),
+        (None, []) => (Vec::new(), None),
+        (None, [source]) => (vec![source.definition.id.clone()], Some(load(source)?)),
+        (None, sources) => {
+            let (ids, network) = merge_rail_geometry_sources(None, &[], sources, &mut load)?;
+            (ids, Some(network))
+        }
+    };
+
+    let fallback = if fallback_sources.is_empty() {
         None
     } else {
-        // Merged with the primary authority only (not the fallback tier):
-        // out-of-service sections connect to the operating track around them.
-        let mut refs = primary_network.iter().collect::<Vec<_>>();
-        refs.extend(out_of_service_networks.iter());
-        let mut all_ids = primary_ids.clone();
-        all_ids.extend(out_of_service_source_ids);
-        let merged = RailGeometryNetwork::merge(&refs);
-        rail_geometry_network_id(&all_ids).map(|source_id| (source_id, merged))
+        let (ids, network) = merge_rail_geometry_sources(
+            primary_network.as_ref(),
+            &primary_ids,
+            &fallback_sources,
+            &mut load,
+        )?;
+        rail_geometry_network_id(&ids).map(|source_id| (source_id, network))
+    };
+
+    // Merged with the primary authority only (not the fallback tier):
+    // out-of-service sections connect to the operating track around them.
+    let out_of_service = if out_of_service_sources.is_empty() {
+        None
+    } else {
+        let (ids, network) = merge_rail_geometry_sources(
+            primary_network.as_ref(),
+            &primary_ids,
+            &out_of_service_sources,
+            |source| {
+                load_rail_geometry_source(authority_registry, request.target, source)
+                    .map(|(network, _)| network)
+            },
+        )?;
+        rail_geometry_network_id(&ids).map(|source_id| (source_id, network))
     };
 
     let light_rail = if light_rail_networks.is_empty() {

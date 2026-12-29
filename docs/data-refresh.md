@@ -178,7 +178,7 @@ size of the cache directory.
 |---|---|---|---|
 | Wall clock | 1.5-4 h (downloads, NeTEx conversion for Norway, aggregation, brotli of the layout during publish) | 6 h hard limit | Fits, with margin; the job timeout is 345 min. |
 | Disk | roughly 20-30 GB: raw cache 4-8 GB (national GTFS/NeTEx, no full maps), build tree and layout 5-10 GB, cargo target 3-5 GB, brotli staging | ~14 GB free (about 25 GB more after the cleanup step) | Tight. The cleanup step is what makes it feasible; if it still runs out, use a larger runner. |
-| RAM | 8-12 GB peak for the aggregate (Norway's 5.8 GB of XML needs about 250 MB; the aggregate holds every city, station and geometry in memory) | 16 GB on current 4-core Linux runners; 7 GB on older/public-repo images | Probably fits on 16 GB; not on 7 GB. |
+| RAM | Not yet measured for a whole run. `at-national` (75 regional maps) peaks at 1.8 GB on macOS; the aggregate holds every city, station and geometry in memory | 16 GB, plus 12 GB of swap the job adds | The build prints the peak after each target. It stops with an error at 26 GB of address space, because a runner that runs out of memory loses contact with GitHub and its log. |
 | Cache | raw sources are the large part | 10 GB per repository, LRU eviction | See below. |
 
 Why the disk cleanup exists: the preinstalled .NET, Android SDK, GHC and CodeQL
