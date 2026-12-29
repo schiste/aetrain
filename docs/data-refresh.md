@@ -168,17 +168,17 @@ against a live account from this repository; check the first dry run
 
 ## Runner requirements
 
-These are **estimates** from the source sizes in
-[europe-rail-data-onboarding.md](./europe-rail-data-onboarding.md) and the
-pipeline's streaming behaviour; nothing here was measured on a hosted runner.
-Calibrate with the first run: the fetch and build steps print `df -h` and the
-size of the cache directory.
+Time up to the quality gates and memory were measured on a standard hosted
+runner on 2026-12-29 (run 52539029829, without Sweden). Disk, and the departures
+and publish steps, are still **estimates** from the source sizes in
+[europe-rail-data-onboarding.md](./europe-rail-data-onboarding.md). The fetch
+and build steps print `df -h` and the size of the cache directory.
 
 | Resource | Estimate | Standard hosted runner | Verdict |
 |---|---|---|---|
-| Wall clock | 1.5-4 h (downloads, NeTEx conversion for Norway, aggregation, brotli of the layout during publish) | 6 h hard limit | Fits, with margin; the job timeout is 345 min. |
+| Wall clock | Measured: 1 h 14 min up to the quality gates (fetch 25 min, build 42 min, of which Germany 21 min). Departures and publish come on top | 6 h hard limit | Fits, with margin; the job timeout is 345 min. |
 | Disk | roughly 20-30 GB: raw cache 4-8 GB (national GTFS/NeTEx, no full maps), build tree and layout 5-10 GB, cargo target 3-5 GB, brotli staging | ~14 GB free (about 25 GB more after the cleanup step) | Tight. The cleanup step is what makes it feasible; if it still runs out, use a larger runner. |
-| RAM | Not yet measured for a whole run. `at-national` (75 regional maps) peaks at 1.8 GB on macOS; the aggregate holds every city, station and geometry in memory | 16 GB, plus 12 GB of swap the job adds | The build prints the peak after each target. It stops with an error at 26 GB of address space, because a runner that runs out of memory loses contact with GitHub and its log. |
+| RAM | Measured: 15.0 GB peak, reached while building `de-national`; no later target, the aggregate included, went above it | 16 GB, plus 12 GB of swap the job adds | Fits, but Germany uses nearly all of the RAM, so keep the swap. The build prints the peak after each target. It stops with an error at 26 GB of address space, because a runner that runs out of memory loses contact with GitHub and its log. |
 | Cache | raw sources are the large part | 10 GB per repository, LRU eviction | See below. |
 
 Why the disk cleanup exists: the preinstalled .NET, Android SDK, GHC and CodeQL
@@ -372,7 +372,8 @@ prune versions older than a few releases periodically.
   checker also accepts `boot.json`, but a dataset published with `--boot-only`
   (no `cities.json`) would break the previous-dataset download until those two
   learn the boot format. The workflow does not use `--boot-only`.
-- Disk, RAM and wall-clock numbers are estimates until the first real run.
+- Disk use, and the time for departures and publish, are estimates until the
+  first complete run.
 - The default target is `europe-validated`, the manifest's default.
   `europe-customer-facing` (release-scope aggregate) can be built by setting
   `DATA_REFRESH_TARGET`, but it exports no web-debug projection, so
