@@ -16,7 +16,7 @@ Baseline `schiste/aetrain@60f2a74` (main). Each row runs A discovery and design,
 | 3 | 9 Business rules and semantic drift | Red | ✓ | ✓ | ✓ | ✓ |
 | 4 | 2 Resource cleanup | Yellow | ✓ | ✓ | ✓ | ✓ |
 | 4 | 3 I/O dependencies | Yellow | ✓ | ✓ | ✓ | ✓ |
-| 4 | 6 Payloads and projections | Green | | | | |
+| 4 | 6 Payloads and projections | Green | ✓ | ✓ | ✓ | ✓ |
 | 4 | 10 CPU and rendering | Yellow | | | | |
 | 4 | 15 Cache isolation and freshness | Yellow | | | | |
 
@@ -518,3 +518,21 @@ Load and validate the graph in one promise. Start the cities/edges pair on a com
 ## 3 · D · Verification and review
 
 Seven focused boot tests, all 59 web test files, lint, typechecks, static gates, fixture budget, desktop and mobile startup/search/reload passed. Checked that missing optional compact data still triggers exactly one fallback pair, malformed data fails validation and no result is published before metadata validation.
+
+## 6 · A · Payload manifest
+
+- No SQL, ORM, GraphQL or SSR execution paths found. The Rust compiler produces immutable files. The browser boots from a compact graph and lazily loads detail. Preserve published columns and URLs.
+- `apps/web/src/workers/journey.worker.ts:32–74` duplicates all cities, file URLs and calendars even for a direct journey. The regional index alone has 15,740 cities and 239 files. Project endpoints for direct searches, retain all candidate transfer cities when connections are requested, and resolve filenames only for selected shards.
+- `apps/web/vite.config.ts:36–37` preloads a 5,296,418-byte snapshot with no payload ceiling. Add production and fixture boot budgets and prohibit eager fetching of station overlays, guides and details. Keep optional layers at their existing demand thresholds in `src/map/snapshot-stations.ts:12`, `src/ui/shell/ae-app.ts:519` and `src/journey/panel.ts:59`.
+
+## 6 · B · Gate evidence
+
+The build scan rejected both a synthetic 242,476-byte fixture and a station preload. Production permits 5,632 KiB raw and 1,920 KiB gzip, fixture 128 and 32 KiB. Gates measure local boot artifacts, excluding the remote release pointer body. Tests reject a direct search that enumerates cities or reads unused filenames.
+
+## 6 · C · Changes
+
+Project query endpoints, then select filenames and calendars only for relevant shards. Preserve the union over transfer cities from multiple sources. Input validation still inspects the full untrusted index. Downloading an index remains necessary under the existing release format.
+
+## 6 · D · Verification and review
+
+64 selections using the checked-in regional index matched the prior implementation. Checked source offsets, missing keys, dates and transfer order. 60 web test files, lint, typecheck, static gates, both build budgets, production search smoke and 10 Chromium checks passed. Gzipped local data measured 1,740,530 bytes in production and 17,525 bytes for the fixture.

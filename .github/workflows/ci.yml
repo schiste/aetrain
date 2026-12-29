@@ -160,14 +160,14 @@ jobs:
         run: npm run build
 
       - name: Production bundle budgets
-        run: npm run check:size && node scripts/check-env.mjs --dist
+        run: npm run check:size && node scripts/check-env.mjs --dist && node scripts/check-payloads.mjs
 
       # Use the checked-in fixture for hermetic browser tests.
       - name: E2E build (fixture data root)
         run: npm run build:e2e
 
       - name: Fixture bundle budgets
-        run: npm run check:size && node scripts/check-env.mjs --dist
+        run: npm run check:size && node scripts/check-env.mjs --dist && node scripts/check-payloads.mjs
 
       - name: Upload dist artifacts (for downstream e2e job)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
