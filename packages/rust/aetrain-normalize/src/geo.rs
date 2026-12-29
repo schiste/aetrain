@@ -172,6 +172,32 @@ impl IngestDropStats {
     }
 }
 
+pub(crate) fn route_geometry_distance_metrics_are_plausible(
+    geometry_meters: f64,
+    direct_meters: f64,
+) -> bool {
+    if direct_meters < 1.0 {
+        return geometry_meters <= 1_000.0;
+    }
+    geometry_meters <= max_plausible_route_geometry_meters(direct_meters)
+}
+
+pub(crate) fn max_plausible_route_geometry_meters(direct_meters: f64) -> f64 {
+    if direct_meters < 1_000.0 {
+        return direct_meters + 20_000.0;
+    }
+    if direct_meters < 30_000.0 {
+        return (direct_meters * 6.0).max(direct_meters + 5_000.0);
+    }
+    if direct_meters < 100_000.0 {
+        return direct_meters * 4.0;
+    }
+    if direct_meters < 300_000.0 {
+        return direct_meters * 3.0;
+    }
+    direct_meters * 2.5
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

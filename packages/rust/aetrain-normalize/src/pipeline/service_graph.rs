@@ -783,6 +783,24 @@ mod tests {
                 arrival_seconds: Some(stop_index as u32 * 600),
                 departure_seconds: Some(stop_index as u32 * 600),
             };
+        // A loop, repeated city and unlinked platform must produce the
+        // same counts before and after the aggregate remaps city IDs.
+        let mut stops = vec![
+            service_stop(0, &alpha, "Alpha"),
+            service_stop(1, &alpha, "Alpha"),
+            service_stop(2, &beta, "Beta"),
+            service_stop(3, &gamma, "Gamma"),
+            service_stop(4, &alpha, "Alpha"),
+        ];
+        stops[3].city_id = None;
+        assert_eq!(crate::sncf::service_counts(&stops), (2, 3));
+        for n in 0..=stops.len() {
+            let prefix = &stops[..n];
+            assert_eq!(
+                crate::sncf::service_counts(prefix).1 as usize,
+                build_journey_pairs_from_service_stops(prefix).len()
+            );
+        }
         let reachable_direct_pattern = ServicePatternRecord {
             pattern_id: "service-test-reachable".to_string(),
             source_id: "test-gtfs".to_string(),

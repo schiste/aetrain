@@ -7,8 +7,8 @@ use std::{
 
 use aetrain_dataset::{
     AliasRecord, DatasetBundle, DatasetMeta, EdgeGeometryArtifact, EdgeGeometryRecord,
-    EdgeGeometrySource, PolylinePointE5, ServicePatternArtifact, ServicePatternJourneyPairRecord,
-    ServicePatternMode, ServicePatternRecord, ServicePatternStopRecord, SourceSnapshot,
+    EdgeGeometrySource, PolylinePointE5, ServicePatternArtifact, ServicePatternMode,
+    ServicePatternRecord, ServicePatternStopRecord, SourceSnapshot,
 };
 use aetrain_domain::{
     City, CityId, GeoPoint, ServiceClass, ServiceKind, SourceRef, Station, StationId, TravelEdge,
@@ -21,7 +21,8 @@ use zip::ZipArchive;
 
 use crate::credentials::max_gtfs_calendar_service_days;
 use crate::geo::{
-    IngestDropStats, derived_point, haversine_meters, polyline_is_degenerate, try_round_i32,
+    IngestDropStats, derived_point, haversine_meters, max_plausible_route_geometry_meters,
+    polyline_is_degenerate, route_geometry_distance_metrics_are_plausible, try_round_i32,
     try_round_u32, validate_lat_lon,
 };
 use crate::stable_id::stable_hash;
@@ -2351,29 +2352,6 @@ fn route_geometry_distance_is_plausible(
     route_geometry_distance_metrics_are_plausible(geometry_meters, direct_meters)
 }
 
-fn route_geometry_distance_metrics_are_plausible(geometry_meters: f64, direct_meters: f64) -> bool {
-    if direct_meters < 1.0 {
-        return geometry_meters <= 1_000.0;
-    }
-    geometry_meters <= max_plausible_route_geometry_meters(direct_meters)
-}
-
-fn max_plausible_route_geometry_meters(direct_meters: f64) -> f64 {
-    if direct_meters < 1_000.0 {
-        return direct_meters + 20_000.0;
-    }
-    if direct_meters < 30_000.0 {
-        return (direct_meters * 6.0).max(direct_meters + 5_000.0);
-    }
-    if direct_meters < 100_000.0 {
-        return direct_meters * 4.0;
-    }
-    if direct_meters < 300_000.0 {
-        return direct_meters * 3.0;
-    }
-    direct_meters * 2.5
-}
-
 /// Minutes of a GTFS hop, rounded up, with a floor of one minute: stops that
 /// share the same published minute are less than a minute apart.
 pub(crate) fn gtfs_hop_duration_min(duration_seconds: u32) -> u32 {
@@ -3252,16 +3230,6 @@ fn service_pattern_record(
     let service_ids = accumulator.service_ids.into_iter().collect::<Vec<_>>();
     let (service_date_count, first_service_date, last_service_date) =
         summarize_pattern_calendar(&service_ids, calendar_summaries);
-    let direct_journey_pair_count = build_service_journey_pairs(&accumulator.stops)
-        .len()
-        .min(u32::MAX as usize) as u32;
-    let mapped_city_count = accumulator
-        .stops
-        .iter()
-        .filter_map(|stop| stop.city_id.clone())
-        .collect::<BTreeSet<_>>()
-        .len()
-        .min(u16::MAX as usize) as u16;
     let stops = accumulator
         .stops
         .iter()
@@ -3283,6 +3251,7 @@ fn service_pattern_record(
         })
         .collect::<Result<Vec<_>>>()?;
 
+    let (mapped_city_count, direct_journey_pair_count) = service_counts(&stops);
     Ok(ServicePatternRecord {
         pattern_id: format!(
             "service-{}-{}",
@@ -3343,50 +3312,25 @@ fn summarize_pattern_calendar(
     (service_date_count, first_service_date, last_service_date)
 }
 
-fn build_service_journey_pairs(stops: &[RawServiceStop]) -> Vec<ServicePatternJourneyPairRecord> {
-    let mut pairs = Vec::new();
-    for from_index in 0..stops.len() {
-        let from = &stops[from_index];
-        let Some(from_city_id) = from.city_id.clone() else {
-            continue;
-        };
-        for to_index in from_index + 1..stops.len() {
-            let to = &stops[to_index];
-            let Some(to_city_id) = to.city_id.clone() else {
-                continue;
-            };
-            if from_city_id == to_city_id {
-                continue;
-            }
-            let duration_min =
-                from.departure_seconds
-                    .zip(to.arrival_seconds)
-                    .and_then(|(departure, arrival)| {
-                        (arrival >= departure).then(|| (arrival - departure).div_ceil(60))
-                    });
-            let mut intermediate_city_ids = Vec::<CityId>::new();
-            for intermediate in &stops[from_index + 1..to_index] {
-                let Some(city_id) = intermediate.city_id.clone() else {
-                    continue;
-                };
-                if city_id == from_city_id || city_id == to_city_id {
-                    continue;
-                }
-                if intermediate_city_ids.last() != Some(&city_id) {
-                    intermediate_city_ids.push(city_id);
-                }
-            }
-            pairs.push(ServicePatternJourneyPairRecord {
-                from_stop_index: from_index.min(u16::MAX as usize) as u16,
-                to_stop_index: to_index.min(u16::MAX as usize) as u16,
-                from_city_id: from_city_id.clone(),
-                to_city_id,
-                duration_min,
-                intermediate_city_ids,
-            });
-        }
+/// Count the same ordered stop pairs as the detailed service graph without
+/// allocating every intermediate itinerary just to discard it. Each mapped
+/// stop contributes all previous mapped stops except those in its own city.
+pub(crate) fn service_counts(stops: &[ServicePatternStopRecord]) -> (u16, u32) {
+    let mut frequencies = HashMap::<&CityId, usize>::new();
+    let mut pairs = 0usize;
+    for (prior, city) in stops
+        .iter()
+        .filter_map(|stop| stop.city_id.as_ref())
+        .enumerate()
+    {
+        let visits = frequencies.entry(city).or_default();
+        pairs = pairs.saturating_add(prior - *visits);
+        *visits += 1;
     }
-    pairs
+    (
+        frequencies.len().min(u16::MAX as usize) as u16,
+        pairs.min(u32::MAX as usize) as u32,
+    )
 }
 
 fn service_mode_label(mode: &ServicePatternMode) -> &'static str {
@@ -4158,216 +4102,115 @@ fn resolve_gtfs_basic_ineligible_clusters(
         .collect::<Vec<_>>();
 
     let mut resolutions = CityEligibilityResolution::default();
-    for (cluster_key, display_name, location, eligibility, _) in &cluster_details {
-        match eligibility {
-            CityEligibility::Eligible => {}
+    for (cluster_key, display_name, location, eligibility, station_count) in &cluster_details {
+        let (tag, label, derived_parent_key, parent_cluster_key) = match eligibility {
+            CityEligibility::Eligible => continue,
             CityEligibility::StationOnlyFeedStopLabel => {
-                resolutions.drop_cluster_keys.insert(cluster_key.clone());
-                resolutions
-                    .report
-                    .records
-                    .push(RejectedCityCandidateRecord {
-                        cluster_key: cluster_key.clone(),
-                        display_name: display_name.clone(),
-                        country_code: clusters
-                            .get(cluster_key)
-                            .map(|cluster| cluster.country_code.clone())
-                            .unwrap_or_else(|| "ZZ".to_string()),
-                        station_count: clusters
-                            .get(cluster_key)
-                            .map(|cluster| cluster.station_ids.len())
-                            .unwrap_or(0),
-                        eligibility: "station_only_feed_stop_label".to_string(),
-                        resolution: RejectedCityCandidateResolution::UnresolvedStationOnly,
-                        derived_parent_key: None,
-                        parent_cluster_key: None,
-                    });
-                issues.push(NormalizationIssue {
-                    severity: IssueSeverity::Warning,
-                    source_id: source_id.to_string(),
-                    entity_ref: cluster_key.clone(),
-                    message: format!(
-                        "GTFS-basic cluster {} remains station-only because no authoritative parent-city match exists",
-                        display_name
-                    ),
-                });
+                ("station_only_feed_stop_label", "station-only", None, None)
             }
-            CityEligibility::UrbanInterchangeOrHub { parent_key } => {
-                let Some(parent_cluster_key) = resolve_gtfs_basic_urban_parent_cluster_key(
+            CityEligibility::UrbanInterchangeOrHub { parent_key } => (
+                "urban_interchange_or_hub",
+                "urban interchange",
+                parent_key.clone(),
+                resolve_gtfs_basic_urban_parent_cluster_key(
                     cluster_key,
                     parent_key.as_deref(),
                     *location,
                     &cluster_details,
-                ) else {
-                    if let Some(parent_key) = parent_key.as_deref() {
-                        if let Some(derived_display_name) =
-                            derived_fallback_urban_city_display_name(parent_key)
-                        {
-                            resolutions
-                                .rename_display_name
-                                .insert(cluster_key.clone(), derived_display_name);
-                        } else {
-                            resolutions.drop_cluster_keys.insert(cluster_key.clone());
-                        }
-                    } else {
-                        resolutions.drop_cluster_keys.insert(cluster_key.clone());
-                    }
-                    resolutions
-                        .report
-                        .records
-                        .push(RejectedCityCandidateRecord {
-                            cluster_key: cluster_key.clone(),
-                            display_name: display_name.clone(),
-                            country_code: clusters
-                                .get(cluster_key)
-                                .map(|cluster| cluster.country_code.clone())
-                                .unwrap_or_else(|| "ZZ".to_string()),
-                            station_count: clusters
-                                .get(cluster_key)
-                                .map(|cluster| cluster.station_ids.len())
-                                .unwrap_or(0),
-                            eligibility: "urban_interchange_or_hub".to_string(),
-                            resolution: RejectedCityCandidateResolution::UnresolvedStationOnly,
-                            derived_parent_key: parent_key.clone(),
-                            parent_cluster_key: None,
-                        });
-                    issues.push(NormalizationIssue {
-                        severity: IssueSeverity::Warning,
-                        source_id: source_id.to_string(),
-                        entity_ref: cluster_key.clone(),
-                        message: format!(
-                            "GTFS-basic urban interchange cluster {} has no deterministic parent-city match",
-                            display_name
-                        ),
-                    });
-                    continue;
-                };
-                resolutions
-                    .remap
-                    .insert(cluster_key.clone(), parent_cluster_key.clone());
-                resolutions
-                    .report
-                    .records
-                    .push(RejectedCityCandidateRecord {
-                        cluster_key: cluster_key.clone(),
-                        display_name: display_name.clone(),
-                        country_code: clusters
-                            .get(cluster_key)
-                            .map(|cluster| cluster.country_code.clone())
-                            .unwrap_or_else(|| "ZZ".to_string()),
-                        station_count: clusters
-                            .get(cluster_key)
-                            .map(|cluster| cluster.station_ids.len())
-                            .unwrap_or(0),
-                        eligibility: "urban_interchange_or_hub".to_string(),
-                        resolution: RejectedCityCandidateResolution::DemotedToParentCity,
-                        derived_parent_key: parent_key.clone(),
-                        parent_cluster_key: Some(parent_cluster_key.clone()),
-                    });
-                let parent_display_name = cluster_details
-                    .iter()
-                    .find(|(candidate_cluster_key, _, _, _, _)| {
-                        candidate_cluster_key == &parent_cluster_key
-                    })
-                    .map(|(_, parent_display_name, _, _, _)| parent_display_name.clone())
-                    .unwrap_or_else(|| parent_cluster_key.clone());
-                issues.push(NormalizationIssue {
-                    severity: IssueSeverity::Info,
-                    source_id: source_id.to_string(),
-                    entity_ref: cluster_key.clone(),
-                    message: format!(
-                        "demoted GTFS-basic urban interchange cluster {} into parent city {}",
-                        display_name, parent_display_name
-                    ),
-                });
-            }
-            CityEligibility::RouteLikeLocalStop { parent_key } => {
-                let Some(parent_cluster_key) = parent_key.as_deref().and_then(|parent_key| {
+                ),
+            ),
+            CityEligibility::RouteLikeLocalStop { parent_key } => (
+                "route_like_local_stop",
+                "route-like",
+                parent_key.clone(),
+                parent_key.as_deref().and_then(|key| {
                     resolve_gtfs_basic_parent_cluster_key(
                         cluster_key,
-                        parent_key,
+                        key,
                         *location,
                         &cluster_details,
                     )
-                }) else {
-                    if let Some(derived_display_name) = parent_key
-                        .as_deref()
-                        .and_then(derived_parent_display_name_from_key)
-                    {
-                        resolutions
-                            .rename_display_name
-                            .insert(cluster_key.clone(), derived_display_name);
-                    }
-                    resolutions
-                        .report
-                        .records
-                        .push(RejectedCityCandidateRecord {
-                            cluster_key: cluster_key.clone(),
-                            display_name: display_name.clone(),
-                            country_code: clusters
-                                .get(cluster_key)
-                                .map(|cluster| cluster.country_code.clone())
-                                .unwrap_or_else(|| "ZZ".to_string()),
-                            station_count: clusters
-                                .get(cluster_key)
-                                .map(|cluster| cluster.station_ids.len())
-                                .unwrap_or(0),
-                            eligibility: "route_like_local_stop".to_string(),
-                            resolution: RejectedCityCandidateResolution::UnresolvedReferenceGap,
-                            derived_parent_key: parent_key.clone(),
-                            parent_cluster_key: None,
-                        });
-                    issues.push(NormalizationIssue {
-                        severity: IssueSeverity::Warning,
-                        source_id: source_id.to_string(),
-                        entity_ref: cluster_key.clone(),
-                        message: format!(
-                            "GTFS-basic route-like cluster {} has no deterministic parent-city match",
-                            display_name
-                        ),
-                    });
-                    continue;
-                };
+                }),
+            ),
+        };
+
+        let (resolution, severity, message) = if let Some(parent) = &parent_cluster_key {
+            resolutions
+                .remap
+                .insert(cluster_key.clone(), parent.clone());
+            let parent_display_name = cluster_details
+                .iter()
+                .find(|(key, ..)| key == parent)
+                .map(|(_, name, ..)| name)
+                .unwrap_or(parent);
+            (
+                RejectedCityCandidateResolution::DemotedToParentCity,
+                IssueSeverity::Info,
+                format!(
+                    "demoted GTFS-basic {label} cluster {display_name} into parent city {parent_display_name}"
+                ),
+            )
+        } else if matches!(eligibility, CityEligibility::StationOnlyFeedStopLabel) {
+            resolutions.drop_cluster_keys.insert(cluster_key.clone());
+            (
+                RejectedCityCandidateResolution::UnresolvedStationOnly,
+                IssueSeverity::Warning,
+                format!(
+                    "GTFS-basic cluster {display_name} remains {label} because no authoritative parent-city match exists"
+                ),
+            )
+        } else {
+            // Unmatched urban hubs need a usable city name. Route-like stops
+            // remain visible as reference gaps even without a derived name.
+            let urban = matches!(eligibility, CityEligibility::UrbanInterchangeOrHub { .. });
+            let fallback = if urban {
+                derived_parent_key
+                    .as_deref()
+                    .and_then(derived_fallback_urban_city_display_name)
+            } else {
+                derived_parent_key
+                    .as_deref()
+                    .and_then(derived_parent_display_name_from_key)
+            };
+            if let Some(name) = fallback {
                 resolutions
-                    .remap
-                    .insert(cluster_key.clone(), parent_cluster_key.clone());
-                resolutions
-                    .report
-                    .records
-                    .push(RejectedCityCandidateRecord {
-                        cluster_key: cluster_key.clone(),
-                        display_name: display_name.clone(),
-                        country_code: clusters
-                            .get(cluster_key)
-                            .map(|cluster| cluster.country_code.clone())
-                            .unwrap_or_else(|| "ZZ".to_string()),
-                        station_count: clusters
-                            .get(cluster_key)
-                            .map(|cluster| cluster.station_ids.len())
-                            .unwrap_or(0),
-                        eligibility: "route_like_local_stop".to_string(),
-                        resolution: RejectedCityCandidateResolution::DemotedToParentCity,
-                        derived_parent_key: parent_key.clone(),
-                        parent_cluster_key: Some(parent_cluster_key.clone()),
-                    });
-                let parent_display_name = cluster_details
-                    .iter()
-                    .find(|(candidate_cluster_key, _, _, _, _)| {
-                        candidate_cluster_key == &parent_cluster_key
-                    })
-                    .map(|(_, parent_display_name, _, _, _)| parent_display_name.clone())
-                    .unwrap_or_else(|| parent_cluster_key.clone());
-                issues.push(NormalizationIssue {
-                    severity: IssueSeverity::Info,
-                    source_id: source_id.to_string(),
-                    entity_ref: cluster_key.clone(),
-                    message: format!(
-                        "demoted GTFS-basic route-like cluster {} into parent city {}",
-                        display_name, parent_display_name
-                    ),
-                });
+                    .rename_display_name
+                    .insert(cluster_key.clone(), name);
+            } else if urban {
+                resolutions.drop_cluster_keys.insert(cluster_key.clone());
             }
-        }
+            (
+                if urban {
+                    RejectedCityCandidateResolution::UnresolvedStationOnly
+                } else {
+                    RejectedCityCandidateResolution::UnresolvedReferenceGap
+                },
+                IssueSeverity::Warning,
+                format!(
+                    "GTFS-basic {label} cluster {display_name} has no deterministic parent-city match"
+                ),
+            )
+        };
+
+        resolutions
+            .report
+            .records
+            .push(RejectedCityCandidateRecord {
+                cluster_key: cluster_key.clone(),
+                display_name: display_name.clone(),
+                country_code: clusters[cluster_key].country_code.clone(),
+                station_count: *station_count,
+                eligibility: tag.to_string(),
+                resolution,
+                derived_parent_key,
+                parent_cluster_key,
+            });
+        issues.push(NormalizationIssue {
+            severity,
+            source_id: source_id.to_string(),
+            entity_ref: cluster_key.clone(),
+            message,
+        });
     }
 
     resolutions

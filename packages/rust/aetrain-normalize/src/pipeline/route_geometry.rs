@@ -1,4 +1,6 @@
 use super::*;
+pub(super) use crate::geo::max_plausible_route_geometry_meters;
+pub(super) use crate::geo::route_geometry_distance_metrics_are_plausible;
 
 pub(super) fn build_rejected_geometry_metrics_provenance(
     prefix: &str,
@@ -629,32 +631,6 @@ pub(super) fn polyline_point_to_geo(point: &PolylinePointE5) -> GeoPoint {
 
 pub(super) fn meters_to_km_u32(meters: f64) -> u32 {
     (meters / 1_000.0).round().clamp(0.0, u32::MAX as f64) as u32
-}
-
-pub(super) fn route_geometry_distance_metrics_are_plausible(
-    geometry_meters: f64,
-    direct_meters: f64,
-) -> bool {
-    if direct_meters < 1.0 {
-        return geometry_meters <= 1_000.0;
-    }
-    geometry_meters <= max_plausible_route_geometry_meters(direct_meters)
-}
-
-pub(super) fn max_plausible_route_geometry_meters(direct_meters: f64) -> f64 {
-    if direct_meters < 1_000.0 {
-        return direct_meters + 20_000.0;
-    }
-    if direct_meters < 30_000.0 {
-        return (direct_meters * 6.0).max(direct_meters + 5_000.0);
-    }
-    if direct_meters < 100_000.0 {
-        return direct_meters * 4.0;
-    }
-    if direct_meters < 300_000.0 {
-        return direct_meters * 3.0;
-    }
-    direct_meters * 2.5
 }
 
 pub(super) fn is_railway_layer_geometry_source(source: &EdgeGeometrySource) -> bool {

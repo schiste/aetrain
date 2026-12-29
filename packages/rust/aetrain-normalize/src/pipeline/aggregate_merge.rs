@@ -159,16 +159,8 @@ pub(super) fn filter_service_patterns_to_cities(
                 stop.city_id = None;
             }
         }
-        pattern.mapped_city_count = pattern
-            .stops
-            .iter()
-            .filter_map(|stop| stop.city_id.clone())
-            .collect::<BTreeSet<_>>()
-            .len()
-            .min(u16::MAX as usize) as u16;
-        pattern.direct_journey_pair_count = service_pattern_journey_pairs(pattern)
-            .len()
-            .min(u32::MAX as usize) as u32;
+        (pattern.mapped_city_count, pattern.direct_journey_pair_count) =
+            crate::sncf::service_counts(&pattern.stops);
     }
 }
 
