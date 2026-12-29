@@ -20,10 +20,10 @@ test("combineChunkedEdgeGeometryArtifact merges chunk arrays into one artifact",
     },
     [
       [
-        { from_city_id: "paris-fr", to_city_id: "lyon-fr", points: [] },
-        { from_city_id: "lyon-fr", to_city_id: "marseille-fr", points: [] }
+        { from_city_id: "paris-fr", to_city_id: "lyon-fr", source: "rail", points: [] },
+        { from_city_id: "lyon-fr", to_city_id: "marseille-fr", source: "rail", points: [] }
       ],
-      [{ from_city_id: "paris-fr", to_city_id: "lille-fr", points: [] }]
+      { geometries: [{ from_city_id: "paris-fr", to_city_id: "lille-fr", source: "rail", points: [] }] }
     ]
   );
 
@@ -40,7 +40,7 @@ test("combineChunkedEdgeGeometryArtifact rejects mismatched geometry totals", ()
           total_geometry_count: 2,
           chunks: [{ file: "edge-geometries/chunk-0000.json", geometry_count: 1 }]
         },
-        [[{ from_city_id: "paris-fr", to_city_id: "lyon-fr", points: [] }]]
+        [[{ from_city_id: "paris-fr", to_city_id: "lyon-fr", source: "rail", points: [] }]]
       ),
     /geometry count/
   );
@@ -60,9 +60,9 @@ function streamingDeps(chunkDelays: Record<string, number>): EdgeGeometryFetcher
     ]
   };
   const payloads: Record<string, unknown> = {
-    "chunk-0000.json": [{ from_city_id: "a", to_city_id: "b", points: [] }],
-    "chunk-0001.json": [{ from_city_id: "c", to_city_id: "d", points: [] }],
-    "chunk-0002.json": [{ from_city_id: "e", to_city_id: "f", points: [] }]
+    "chunk-0000.json": [{ from_city_id: "a", to_city_id: "b", source: "rail", points: [] }],
+    "chunk-0001.json": [{ from_city_id: "c", to_city_id: "d", source: "rail", points: [] }],
+    "chunk-0002.json": [{ from_city_id: "e", to_city_id: "f", source: "rail", points: [] }]
   };
   return {
     basePaths: ["/data/"],
@@ -132,4 +132,19 @@ test("fetchEdgeGeometryArtifact serializes onChunk even when applies are async",
     "start:chunk-0002.json",
     "end:chunk-0002.json"
   ]);
+});
+
+test("invalid coordinates fail before a streamed or legacy geometry is published", async () => {
+  const invalid = { geometries: [{ from_city_id: "a", to_city_id: "b", source: "rail", points: [
+    { lat_e5: "0", lon_e5: 0 }, { lat_e5: 1, lon_e5: 1 }
+  ] }] };
+  const deps = streamingDeps({});
+  let published = 0;
+  await assert.rejects(fetchEdgeGeometryArtifact({
+    ...deps, fetchJsonFromBasePath: async () => invalid
+  }, { onChunk: () => { published++; } }), /lat_e5/);
+  assert.equal(published, 0);
+  await assert.rejects(fetchEdgeGeometryArtifact({
+    ...deps, fetchOptionalJsonWithFallback: async () => null, fetchJsonWithFallback: async () => invalid
+  }), /lat_e5/);
 });

@@ -1,3 +1,4 @@
+import { assertRuntimeEdgeGeometries } from "./planner-dataset-contracts.ts";
 import type { Diagnostics } from "../types/diagnostics.ts";
 import type { RawEdgeGeometries, RawEdgeGeometry } from "../types/planner-dataset.ts";
 
@@ -166,8 +167,8 @@ export async function fetchEdgeGeometryArtifact(
     const chunkPayloads = await Promise.all(
       visible.map(async (chunk, index) => {
         const payload = await fetchJsonFromBasePath(manifestResult.basePath, chunk.file);
+        const geometries = chunkPayloadToGeometries(payload, index);
         if (onChunk) {
-          const geometries = chunkPayloadToGeometries(payload, index);
           emitChain = emitChain.then(() => {
             loadedCount += 1;
             return onChunk({
@@ -179,7 +180,7 @@ export async function fetchEdgeGeometryArtifact(
           });
           await emitChain;
         }
-        return payload;
+        return geometries;
       })
     );
     return {
@@ -195,26 +196,20 @@ export async function fetchEdgeGeometryArtifact(
   diagnostics?.info("loading legacy edge geometry artifact", {
     base_path_count: basePaths.length
   });
-  return {
-    geometries: (await fetchJsonWithFallback(EDGE_GEOMETRY_LEGACY_FILE)) as RawEdgeGeometries,
-    loadedChunkFiles: []
-  };
+  const geometries = await fetchJsonWithFallback(EDGE_GEOMETRY_LEGACY_FILE);
+  assertRuntimeEdgeGeometries(geometries, EDGE_GEOMETRY_LEGACY_FILE, true);
+  return { geometries, loadedChunkFiles: [] };
 }
 
 export function combineChunkedEdgeGeometryArtifact(
   manifest: EdgeGeometryManifest,
-  chunkPayloads: readonly unknown[],
+  chunks: readonly (RawEdgeGeometry[] | { geometries: RawEdgeGeometry[] })[],
   options: { skipTotalCheck?: boolean } = {}
 ): RawEdgeGeometries {
-  const chunks = manifest.chunks;
-  if (chunks.length !== chunkPayloads.length) {
+  if (manifest.chunks.length !== chunks.length) {
     throw new Error("Edge geometry chunk payload count does not match manifest");
   }
-
-  const geometries: RawEdgeGeometry[] = [];
-  for (let index = 0; index < chunkPayloads.length; index += 1) {
-    geometries.push(...chunkPayloadToGeometries(chunkPayloads[index], index));
-  }
+  const geometries = chunks.flatMap(chunk => Array.isArray(chunk) ? chunk : chunk.geometries);
 
   if (
     !options.skipTotalCheck
@@ -237,11 +232,7 @@ function chunkPayloadToGeometries(
   chunkPayload: unknown,
   index: number
 ): RawEdgeGeometry[] {
-  const chunkGeometries = Array.isArray(chunkPayload)
-    ? (chunkPayload as RawEdgeGeometry[])
-    : (chunkPayload as { geometries?: RawEdgeGeometry[] } | undefined)?.geometries;
-  if (!Array.isArray(chunkGeometries)) {
-    throw new Error(`Edge geometry chunk ${index} is not an array payload`);
-  }
-  return chunkGeometries;
+  const wrapped = Array.isArray(chunkPayload) ? { geometries: chunkPayload } : chunkPayload;
+  assertRuntimeEdgeGeometries(wrapped, `Edge geometry chunk ${index}`, true);
+  return wrapped.geometries;
 }

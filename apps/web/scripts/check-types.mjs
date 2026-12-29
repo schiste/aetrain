@@ -9,6 +9,8 @@ for (const file of globSync("src/**/*.ts")) {
     let issue;
     if (ts.isNonNullExpression(node)) issue = "non-null assertion";
     if (node.kind === ts.SyntaxKind.AnyKeyword) issue = "explicit any";
+    if (ts.isAsExpression(node) && file.startsWith("src/data/") && file.endsWith("-artifacts.ts")
+      && /\bRaw[A-Z]/.test(node.type.getText(source))) issue = "parse artifact rows before returning or emitting them";
     if (ts.isAsExpression(node) && ts.isAsExpression(node.expression)
       && node.expression.type.kind === ts.SyntaxKind.UnknownKeyword) issue = "double cast";
     if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)

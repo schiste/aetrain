@@ -69,7 +69,7 @@ test("combineChunkedServicePatternArtifact merges chunk arrays into one artifact
     },
     [
       [servicePattern("a"), servicePattern("b", true)],
-      [servicePattern("c")]
+      { patterns: [servicePattern("c")] }
     ]
   );
 
@@ -146,4 +146,19 @@ test("fetchServicePatternArtifact streams onChunk in resolution order", async ()
     "chunk-0001.json",
     "chunk-0002.json"
   ]);
+});
+
+test("invalid service stop fields are rejected before streaming or returning legacy services", async () => {
+  const pattern = servicePattern("bad");
+  const invalid = { ...pattern, stops: [{ ...pattern.stops[0], lat_e5: "north" }] };
+  const deps = streamingDeps({});
+  let published = 0;
+  await assert.rejects(fetchServicePatternArtifact({
+    ...deps, fetchJsonFromBasePath: async () => ({ patterns: [invalid] })
+  }, { onChunk: () => { published++; } }), /Invalid service/);
+  assert.equal(published, 0);
+  await assert.rejects(fetchServicePatternArtifact({
+    ...deps, fetchOptionalJsonWithFallback: async () => null,
+    fetchJsonWithFallback: async () => ({ schema_version: 1, patterns: [invalid] })
+  }), /Invalid service/);
 });

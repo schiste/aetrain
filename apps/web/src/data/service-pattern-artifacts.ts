@@ -1,3 +1,4 @@
+import { chunkRows, e5Coordinates, isRow, optionalString, stringArray, unsigned } from "./artifact-rows.ts";
 import type { Diagnostics } from "../types/diagnostics.ts";
 
 type RawServicePatternMode = "rail" | "replacement_bus";
@@ -137,8 +138,8 @@ export async function fetchServicePatternArtifact(
     const chunkPayloads = await Promise.all(
       pending.map(async (chunk, index) => {
         const payload = await fetchJsonFromBasePath(manifestResult.basePath, chunk.file);
+        const patterns = chunkPayloadToPatterns(payload, index);
         if (onChunk) {
-          const patterns = chunkPayloadToPatterns(payload, index);
           emitChain = emitChain.then(() => {
             loadedCount += 1;
             return onChunk({
@@ -153,7 +154,7 @@ export async function fetchServicePatternArtifact(
           });
           await emitChain;
         }
-        return payload;
+        return patterns;
       })
     );
 
@@ -170,26 +171,20 @@ export async function fetchServicePatternArtifact(
   diagnostics?.info("loading legacy service pattern artifact", {
     base_path_count: basePaths.length
   });
-  return {
-    services: (await fetchJsonWithFallback(SERVICE_PATTERN_LEGACY_FILE)) as RawServicePatternArtifact,
-    loadedChunkFiles: []
-  };
+  const services = await fetchJsonWithFallback(SERVICE_PATTERN_LEGACY_FILE);
+  if (!isServiceArtifact(services)) throw new Error("Invalid service pattern artifact");
+  return { services, loadedChunkFiles: [] };
 }
 
 export function combineChunkedServicePatternArtifact(
   manifest: ServicePatternManifest,
-  chunkPayloads: readonly unknown[],
+  chunks: readonly (RawServicePattern[] | { patterns: RawServicePattern[] })[],
   options: { skipTotalCheck?: boolean } = {}
 ): RawServicePatternArtifact {
-  const chunks = manifest.chunks;
-  if (chunks.length !== chunkPayloads.length) {
+  if (manifest.chunks.length !== chunks.length) {
     throw new Error("Service pattern chunk payload count does not match manifest");
   }
-
-  const patterns: RawServicePattern[] = [];
-  for (let index = 0; index < chunkPayloads.length; index += 1) {
-    patterns.push(...chunkPayloadToPatterns(chunkPayloads[index], index));
-  }
+  const patterns = chunks.flatMap(chunk => Array.isArray(chunk) ? chunk : chunk.patterns);
 
   if (
     !options.skipTotalCheck
@@ -209,11 +204,30 @@ function chunkPayloadToPatterns(
   chunkPayload: unknown,
   index: number
 ): RawServicePattern[] {
-  const chunkPatterns = Array.isArray(chunkPayload)
-    ? (chunkPayload as RawServicePattern[])
-    : (chunkPayload as { patterns?: RawServicePattern[] } | undefined)?.patterns;
-  if (!Array.isArray(chunkPatterns)) {
-    throw new Error(`Service pattern chunk ${index} is not an array payload`);
-  }
-  return chunkPatterns;
+  return chunkRows(chunkPayload, "patterns", `service pattern chunk ${index}`, isPattern);
+}
+
+function isStop(row: unknown): row is RawServicePatternStop {
+  return isRow(row) && unsigned(row.stop_index) && unsigned(row.stop_sequence) &&
+    typeof row.source_stop_id === "string" && typeof row.station_key === "string" &&
+    optionalString(row.station_id) && optionalString(row.city_id) &&
+    typeof row.display_name === "string" && e5Coordinates(row) &&
+    (row.arrival_seconds == null || unsigned(row.arrival_seconds)) &&
+    (row.departure_seconds == null || unsigned(row.departure_seconds));
+}
+
+function isPattern(row: unknown): row is RawServicePattern {
+  return isRow(row) && typeof row.pattern_id === "string" && typeof row.source_id === "string" &&
+    typeof row.route_id === "string" && Number.isInteger(row.route_type) &&
+    (row.mode === "rail" || row.mode === "replacement_bus") && typeof row.replacement_bus === "boolean" &&
+    unsigned(row.trip_count) && stringArray(row.sample_trip_ids) && stringArray(row.service_ids) &&
+    stringArray(row.headsigns) && unsigned(row.service_date_count) &&
+    optionalString(row.first_service_date) && optionalString(row.last_service_date) &&
+    unsigned(row.stop_count) && unsigned(row.mapped_city_count) && unsigned(row.direct_journey_pair_count) &&
+    Array.isArray(row.stops) && Math.min(row.stops.length, 65535) === row.stop_count && row.stops.every(isStop);
+}
+
+function isServiceArtifact(value: unknown): value is RawServicePatternArtifact {
+  return isRow(value) && unsigned(value.schema_version) &&
+    Array.isArray(value.patterns) && value.patterns.every(isPattern);
 }
