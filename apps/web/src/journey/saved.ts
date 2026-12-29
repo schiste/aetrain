@@ -16,7 +16,8 @@ function currency(value: unknown): value is string {
 }
 
 function isSaved(value: unknown): value is Saved {
-  return record(value) && Array.isArray(value.saved) && value.saved.every((id) => typeof id === "string") &&
+  return record(value) && (value.schemaVersion === undefined || value.schemaVersion === 1) &&
+    Array.isArray(value.saved) && value.saved.every((id) => typeof id === "string") &&
     record(value.rides) && validOptions(Object.values(value.rides)) &&
     record(value.quotes) && Object.values(value.quotes).every((quote) =>
       record(quote) && isAmount(quote.ticket) && isAmount(quote.extra) && currency(quote.currency)

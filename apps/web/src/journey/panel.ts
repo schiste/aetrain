@@ -4,7 +4,7 @@ import { assertNever } from "../lib/lifecycle.ts";
 import { createExplorer } from "./explore.ts";
 import { createGuideState } from "./guide-state.ts";
 import { required } from "../lib/required.ts";
-import { parseSaved, type Saved } from "./saved.ts";
+import { createJourneyStorage } from "./storage.ts";
 import { journeyStarters } from "./starters.ts";
 import { cityInterest } from "./interest.ts";
 import { html } from "../ui/runtime/html.ts";
@@ -35,20 +35,11 @@ async function catalogue() {
   return loadGuide(sources, seed);
 }
 
-const key = "aetrain.journey.v1";
-let memory: Saved = { saved: [], rides: {}, quotes: {}, pass: "", currency: "EUR" };
-function read() {
-  try {
-    const raw = localStorage.getItem(key);
-    if (raw) memory = parseSaved(raw) ?? memory;
-  } catch (error) {
-    diagnostics.warn("Saved journey unavailable", { error: summarizeError(error) });
-  }
-  return memory;
-}
+const openStorage = createJourneyStorage(() => globalThis.localStorage);
 export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: string, focusId?: string, tool?: Tab) {
-  const data = read(),
-    saved = new Set(data.saved);
+  const storage = openStorage();
+  const { data } = storage;
+  const saved = new Set(data.saved);
   const city = (id: string) => required(ctx.graph.cityMap[id], "trip city");
   const name = (id: string) => city(id).name;
   const trip = [...ctx.store.getState().trip];
@@ -134,12 +125,11 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
   };
   function save() {
     data.saved = [...saved];
-    try {
-      localStorage.setItem(key, JSON.stringify(data));
-    } catch (error) {
-      diagnostics.warn("Saving for this visit only", { error: summarizeError(error) });
-      required(dialog.querySelector("output"), "journey status").textContent = "Saved for this visit only.";
-    }
+    const result = storage.save();
+    const status = required(dialog.querySelector("output"), "journey status");
+    status.textContent = result === "changed"
+      ? "Saved data changed in another tab. Reopen the planner before editing."
+      : result === "session" ? "Saved for this visit only." : "";
   }
   dialog.replaceChildren(
     html`<header>
@@ -149,7 +139,7 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
       <nav aria-label="Journey tools">
         ${tabs.map((t) => html`<button onclick=${() => go(t)}>${t}</button>`)}
       </nav>
-      <output role="status"></output>
+      <output role="status">${storage.unavailable ? "Saved data unavailable. Changes stay in this tab." : ""}</output>
       <section tabindex="-1"></section>`
   );
   const body = required(dialog.querySelector("section"), "journey panel");
