@@ -14,7 +14,7 @@ Baseline `schiste/aetrain@60f2a74` (main). Each row runs A discovery and design,
 | 3 | 7 Error handling | Green | ✓ | ✓ | ✓ | ✓ |
 | 3 | 8 Concurrency | Red | ✓ | ✓ | ✓ | ✓ |
 | 3 | 9 Business rules and semantic drift | Red | ✓ | ✓ | ✓ | ✓ |
-| 4 | 2 Resource cleanup | Yellow | | | | |
+| 4 | 2 Resource cleanup | Yellow | ✓ | ✓ | ✓ | ✓ |
 | 4 | 3 I/O dependencies | Yellow | | | | |
 | 4 | 6 Payloads and projections | Green | | | | |
 | 4 | 10 CPU and rendering | Yellow | | | | |
@@ -473,3 +473,25 @@ jscpd at 60 tokens and a 2% ceiling rejected the production baseline. The TypeSc
 ## 9 · D · Verification and review
 
 All 514 Rust tests, fmt and Clippy passed. Three registry outputs were byte-identical to their pre-change equivalents. Web typechecks, lint, 58 test files, static gates, both build budgets and production search smoke passed. Chromium ran 19 passing checks with one desktop-only performance check skipped on mobile. Reviewed direction reversal, lazy geometry, status and fallback handling, price round-trips and the ordering of rejection records. No wire or identifier migration.
+
+## 2 · A · Shell resource ownership
+
+Yellow scope is `apps/web/src/ui/shell`. No server, React effects, Node stream handlers, or request pools in this module.
+
+| Location | Risk and fix |
+| --- | --- |
+| ae-app.ts:306–310,816 | Two announcement timeouts and one label timeout retain signals after disconnect. A stale timeout can erase a later identical message. Use cancellable timeouts per label, owned by the connection. |
+| ae-app.ts:407–451,800–810 | Clipboard promises can finish after teardown. An exception in select or execCommand leaks a textarea. Stop late feedback and always detach the temporary field. |
+| ae-app.ts:139–144,508,614 and rail-atlas.ts:53,197,263, preview-infrastructure.ts:31–47 | Listener, map, atlas and track work already has scoped cancellation or explicit release. Boot waits for shared data and cancels worker ownership. Preserve these paths. |
+
+## 2 · B · Gate evidence
+
+Syntax checks caught the three live timers. Check for unowned shell listeners, raw pipe calls and missing Blob/observer disposal. The surface's observer is handed off for disconnect in `src/map/surface-lifecycle.ts:21`. A synthetic MaxListenersExceededWarning failed the Node preload with exit 1.
+
+## 2 · C · Changes
+
+Replace free-standing timers with a resettable handler per feedback channel. Disconnect cancels pending resets and suppresses late replies. Restore focus and remove the clipboard field in a finally block. Cover repeated messages, aborted timers and a throwing clipboard command.
+
+## 2 · D · Verification and review
+
+59 web test files, typecheck, lint, dependency and asset gates, fixture budget and eight Chromium shell checks passed. Syntax gate took 1.09 s in isolation. Verified the fallback still propagates clipboard failures to the alert, aborted shares cannot trigger clipboard writes, and no shell contracts changed.

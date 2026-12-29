@@ -69,6 +69,22 @@ for (const file of globSync("src/**/*.ts")) {
           && /^toLocale(?:Date|Time)?String$/.test(node.expression.name.text)))) {
       issue = "keep locale policy in lib/formatters";
     }
+    if (ts.isCallExpression(node)) {
+      const call = node.expression;
+      const name = ts.isPropertyAccessExpression(call) ? call.name.text : ts.isIdentifier(call) ? call.text : "";
+      if (name === "pipe") issue = "use a pipeline with error handling";
+      if (name === "createObjectURL" && !source.text.includes(".revokeObjectURL(")) issue = "missing Blob URL release";
+      if (file.startsWith("src/ui/shell/")) {
+        if (["setTimeout", "setInterval", "requestAnimationFrame"].includes(name)
+          && file !== "src/ui/shell/feedback.ts") issue = "use connection-owned feedback timers";
+        if (name === "addEventListener" && !/\b(?:signal|once:\s*true)\b/.test(node.arguments[2]?.getText(source) ?? "")
+          && !source.text.includes(".removeEventListener(")) issue = "unowned shell listener";
+      }
+    }
+    if (ts.isNewExpression(node) && /^(?:Mutation|Intersection|Resize)Observer$/.test(node.expression.getText(source))
+      && !source.text.includes(".disconnect(")
+      && !(file === "src/map/surface-input.ts" && source.text.includes("ctx.resizeObserver = observer;")
+        && readFileSync("src/map/surface-lifecycle.ts", "utf8").includes("ctx.resizeObserver?.disconnect()"))) issue = "missing observer disconnect";
     if (issue) {
       const { line, character } = source.getLineAndCharacterOfPosition(node.getStart());
       console.error(`${file}:${line + 1}:${character + 1} ${issue}`);
