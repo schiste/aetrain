@@ -1,5 +1,6 @@
 mod artifacts;
 mod audit;
+mod city_build;
 mod city_identity;
 mod country_inference;
 mod cursor;

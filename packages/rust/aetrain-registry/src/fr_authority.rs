@@ -9,16 +9,19 @@ use csv::{ReaderBuilder, StringRecord, Trim};
 use deunicode::deunicode;
 
 use crate::{
-    ExternalRecordRef, GeoBounds, InseeCommuneObservation, NameRuleSet, RegistryAuditFinding,
+    ExternalRecordRef, InseeCommuneObservation, NameRuleSet, RegistryAuditFinding,
     RegistryAuditFindingKind, RegistryAuditSeverity, RegistryAuthorityRole, RegistryBuildLayout,
     RegistryCanonicalBundle, RegistryCity, RegistryCityAuthorityEvidence,
-    RegistryCityAuthorityEvidenceCollection, RegistryCityCollection, RegistryCityFacts,
-    RegistryCityFactsCollection, RegistryCitySignals, RegistryCitySignalsCollection,
-    RegistryCityStationMembership, RegistryEvidenceKind, RegistryMeta, RegistryNameVariant,
-    RegistryNameVariantCollection, RegistryNameVariantKind, RegistryStation,
+    RegistryCityAuthorityEvidenceCollection, RegistryCityStationMembership, RegistryEvidenceKind,
+    RegistryNameVariant, RegistryNameVariantKind, RegistryStation,
     RegistryStationCityMembershipEvidence, RegistryStationCityMembershipEvidenceCollection,
-    RegistryStationCollection, RegistryStatus, RegistryTrustTier, SncfStationReferenceObservation,
-    WikidataCityObservation, apply_name_rules, read_json_lines, write_json, write_json_lines,
+    RegistryStatus, RegistryTrustTier, SncfStationReferenceObservation, WikidataCityObservation,
+    apply_name_rules,
+    city_build::{
+        MapAnchor, attach_stations, bounding_box, city_layers, registry_meta, slugify,
+        wikidata_url, write_collections,
+    },
+    read_json_lines, write_json, write_json_lines,
 };
 
 const INSEE_SOURCE_ID: &str = "fr-insee-cog-municipalities";
@@ -88,12 +91,7 @@ pub fn build_france_authority_registry(
     let rules = NameRuleSet::load(rules_path)
         .with_context(|| format!("failed to load name rules from {}", rules_path.display()))?;
 
-    let meta = RegistryMeta {
-        schema_version: 1,
-        dataset_id: dataset_id.to_string(),
-        scope: scope.to_string(),
-        generated_at: generated_at.to_string(),
-    };
+    let meta = registry_meta(dataset_id, scope, generated_at);
 
     let wikidata_by_name = build_wikidata_lookup(&wikidata_cities, &rules);
     let mut city_id_by_code = BTreeMap::<String, CityId>::new();
@@ -139,12 +137,7 @@ pub fn build_france_authority_registry(
                 authority_role: Some(RegistryAuthorityRole::Enrichment),
                 trust_tier: Some(RegistryTrustTier::LinkedOpenData),
             });
-            external_refs.push(ExternalRecordRef {
-                source_id: "wikidata-entity-url".to_string(),
-                external_id: format!("https://www.wikidata.org/wiki/{}", observation.qid),
-                authority_role: Some(RegistryAuthorityRole::Enrichment),
-                trust_tier: Some(RegistryTrustTier::LinkedOpenData),
-            });
+            external_refs.push(wikidata_url(&observation.qid));
             for alias in &observation.aliases {
                 name_variants.push(RegistryNameVariant {
                     city_id: city_id.clone(),
@@ -174,12 +167,7 @@ pub fn build_france_authority_registry(
             country_code: "FR".to_string(),
             identity_point: commune.location,
             map_anchor_point: commune.location,
-            bbox: Some(GeoBounds {
-                min_lat: commune.location.lat(),
-                min_lon: commune.location.lon(),
-                max_lat: commune.location.lat(),
-                max_lon: commune.location.lon(),
-            }),
+            bbox: Some(bounding_box(commune.location, &[])),
             wikidata_qid: wikidata.map(|observation| observation.qid.clone()),
             population: wikidata.and_then(|observation| observation.population),
             status: RegistryStatus::Resolved,
@@ -258,15 +246,12 @@ pub fn build_france_authority_registry(
     }
 
     mark_primary_station_memberships(&mut memberships, &stations);
-    attach_city_bounds(&mut cities, &stations, &memberships);
-
-    let station_count_by_city =
-        memberships
-            .iter()
-            .fold(BTreeMap::<CityId, u32>::new(), |mut counts, membership| {
-                *counts.entry(membership.city_id.clone()).or_default() += 1;
-                counts
-            });
+    let station_count_by_city = attach_stations(
+        &mut cities,
+        &stations,
+        &memberships,
+        MapAnchor::Municipality,
+    );
     for city in &cities {
         if !station_count_by_city.contains_key(&city.city_id) {
             findings.push(RegistryAuditFinding {
@@ -281,39 +266,17 @@ pub fn build_france_authority_registry(
         }
     }
 
-    let city_facts = cities
-        .iter()
-        .map(|city| RegistryCityFacts {
-            city_id: city.city_id.clone(),
-            station_count: station_count_by_city.get(&city.city_id).copied(),
-            museum_count: None,
-            unesco_site_count: None,
-            protected_area_distance_km: None,
-            coastline_distance_km: None,
-            source_refs: city.external_refs.clone(),
-        })
-        .collect::<Vec<_>>();
-    let city_signals = cities
-        .iter()
-        .map(|city| RegistryCitySignals {
-            city_id: city.city_id.clone(),
-            nature_interest_score: None,
-            historical_interest_score: None,
-            museum_interest_score: None,
-            scenic_score: None,
-            score_version: None,
-            computed_at: None,
-        })
-        .collect::<Vec<_>>();
+    let (city_facts, city_signals) =
+        city_layers(&cities, |id| station_count_by_city.get(id).copied());
 
     let bundle = RegistryCanonicalBundle {
         meta: meta.clone(),
-        cities: cities.clone(),
-        stations: stations.clone(),
-        memberships: memberships.clone(),
-        name_variants: name_variants.clone(),
-        city_facts: city_facts.clone(),
-        city_signals: city_signals.clone(),
+        cities,
+        stations,
+        memberships,
+        name_variants,
+        city_facts,
+        city_signals,
         city_authority_evidence: city_authority_evidence.clone(),
         membership_evidence: membership_evidence.clone(),
     };
@@ -337,42 +300,7 @@ pub fn build_france_authority_registry(
         &wikidata_cities,
     )?;
     write_json(&layout.canonical_dir.join("bundle.json"), &bundle)?;
-    write_json(
-        &layout.canonical_dir.join("cities.json"),
-        &RegistryCityCollection {
-            meta: meta.clone(),
-            cities,
-        },
-    )?;
-    write_json(
-        &layout.canonical_dir.join("stations.json"),
-        &RegistryStationCollection {
-            meta: meta.clone(),
-            stations,
-        },
-    )?;
-    write_json(&layout.canonical_dir.join("memberships.json"), &memberships)?;
-    write_json(
-        &layout.canonical_dir.join("name-variants.json"),
-        &RegistryNameVariantCollection {
-            meta: meta.clone(),
-            variants: name_variants,
-        },
-    )?;
-    write_json(
-        &layout.canonical_dir.join("facts.json"),
-        &RegistryCityFactsCollection {
-            meta: meta.clone(),
-            facts: city_facts,
-        },
-    )?;
-    write_json(
-        &layout.canonical_dir.join("signals.json"),
-        &RegistryCitySignalsCollection {
-            meta: meta.clone(),
-            signals: city_signals,
-        },
-    )?;
+    write_collections(&layout, &bundle)?;
     write_json(
         &layout.canonical_dir.join("city-authority-evidence.json"),
         &RegistryCityAuthorityEvidenceCollection {
@@ -499,35 +427,6 @@ fn mark_primary_station_memberships(
     }
 }
 
-fn attach_city_bounds(
-    cities: &mut [RegistryCity],
-    stations: &[RegistryStation],
-    memberships: &[RegistryCityStationMembership],
-) {
-    let stations_by_id = stations
-        .iter()
-        .map(|station| (station.station_id.clone(), station))
-        .collect::<BTreeMap<_, _>>();
-    let stations_by_city = memberships.iter().fold(
-        BTreeMap::<CityId, Vec<&RegistryStation>>::new(),
-        |mut grouped, membership| {
-            if let Some(station) = stations_by_id.get(&membership.station_id) {
-                grouped
-                    .entry(membership.city_id.clone())
-                    .or_default()
-                    .push(station);
-            }
-            grouped
-        },
-    );
-    for city in cities {
-        let Some(city_stations) = stations_by_city.get(&city.city_id) else {
-            continue;
-        };
-        city.bbox = Some(bounding_box(city.identity_point, city_stations));
-    }
-}
-
 fn stable_station_id(reference: &SncfStationReferenceObservation) -> String {
     if let Some(uic) = reference.uic_codes.first() {
         format!("station-uic-{uic}")
@@ -539,25 +438,6 @@ fn stable_station_id(reference: &SncfStationReferenceObservation) -> String {
 fn parse_lat_lon_pair(value: &str) -> Option<GeoPoint> {
     let (lat, lon) = value.split_once(',')?;
     GeoPoint::new(lat.trim().parse().ok()?, lon.trim().parse().ok()?).ok()
-}
-
-fn bounding_box(identity_point: GeoPoint, stations: &[&RegistryStation]) -> GeoBounds {
-    let mut min_lat = identity_point.lat();
-    let mut min_lon = identity_point.lon();
-    let mut max_lat = identity_point.lat();
-    let mut max_lon = identity_point.lon();
-    for station in stations {
-        min_lat = min_lat.min(station.location.lat());
-        min_lon = min_lon.min(station.location.lon());
-        max_lat = max_lat.max(station.location.lat());
-        max_lon = max_lon.max(station.location.lon());
-    }
-    GeoBounds {
-        min_lat,
-        min_lon,
-        max_lat,
-        max_lon,
-    }
 }
 
 fn normalize_header(value: &str) -> String {
@@ -619,27 +499,6 @@ fn normalize_place_key(value: &str) -> String {
         }
     }
     normalized.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-fn slugify(value: &str) -> String {
-    let ascii = deunicode(value);
-    let mut slug = String::with_capacity(ascii.len());
-    let mut last_was_dash = false;
-    for ch in ascii.chars() {
-        let normalized = if ch.is_ascii_alphanumeric() {
-            last_was_dash = false;
-            Some(ch.to_ascii_lowercase())
-        } else if !last_was_dash {
-            last_was_dash = true;
-            Some('-')
-        } else {
-            None
-        };
-        if let Some(ch) = normalized {
-            slug.push(ch);
-        }
-    }
-    slug.trim_matches('-').to_string()
 }
 
 #[cfg(test)]

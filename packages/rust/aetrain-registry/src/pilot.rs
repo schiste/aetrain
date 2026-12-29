@@ -1,19 +1,18 @@
 use std::{collections::BTreeMap, path::Path};
 
-use aetrain_domain::{CityId, GeoPoint, StationId};
-use anyhow::{Context, Result, anyhow};
-use deunicode::deunicode;
-
 use crate::{
-    ExternalRecordRef, GeoBounds, NameRuleSet, OsmStationObservation, RegistryAuditFinding,
-    RegistryAuditFindingKind, RegistryAuditSeverity, RegistryAuthorityRole, RegistryBuildLayout,
-    RegistryCanonicalBundle, RegistryCity, RegistryCityCollection, RegistryCityFacts,
-    RegistryCityFactsCollection, RegistryCitySignals, RegistryCitySignalsCollection,
-    RegistryCityStationMembership, RegistryMeta, RegistryNameVariant,
-    RegistryNameVariantCollection, RegistryNameVariantKind, RegistryStation,
-    RegistryStationCollection, RegistryStatus, RegistryTrustTier, WikidataCityObservation,
-    apply_name_rules, read_json_lines, write_json, write_json_lines,
+    NameRuleSet, OsmStationObservation, RegistryAuditFinding, RegistryAuditFindingKind,
+    RegistryAuditSeverity, RegistryBuildLayout, RegistryCanonicalBundle,
+    RegistryCityStationMembership, RegistryNameVariant, RegistryNameVariantKind, RegistryStation,
+    RegistryStatus, WikidataCityObservation, apply_name_rules,
+    city_build::{
+        MapAnchor, WikidataSource, attach_stations, city_layers, registry_meta, slugify,
+        wikidata_city, write_collections,
+    },
+    read_json_lines, write_json, write_json_lines,
 };
+use aetrain_domain::{CityId, StationId};
+use anyhow::{Context, Result, anyhow};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PilotBuildSummary {
@@ -52,61 +51,20 @@ pub fn build_pilot_registry(
     let rules = NameRuleSet::load(rules_path)
         .with_context(|| format!("failed to load pilot rules from {}", rules_path.display()))?;
 
-    let meta = RegistryMeta {
-        schema_version: 1,
-        dataset_id: dataset_id.to_string(),
-        scope: scope.to_string(),
-        generated_at: generated_at.to_string(),
-    };
+    let meta = registry_meta(dataset_id, scope, generated_at);
 
     let mut cities = Vec::new();
     let mut city_lookup = BTreeMap::<(String, String), CityId>::new();
     for observation in &wikidata_cities {
-        let country_code = observation
-            .country_code
-            .clone()
-            .ok_or_else(|| anyhow!("pilot city {} is missing country_code", observation.qid))?;
-        let cleaned_name = apply_name_rules(
-            &observation.label,
-            Some(country_code.as_str()),
-            Some("wikidata-pilot"),
-            &rules,
-        )
-        .ok_or_else(|| anyhow!("pilot city {} was rejected by name rules", observation.qid))?;
-        let location = observation
-            .location
-            .ok_or_else(|| anyhow!("pilot city {} is missing coordinates", observation.qid))?;
-        let city_id = CityId::new(format!(
-            "{}-{}-{}",
-            slugify(&cleaned_name),
-            country_code.to_ascii_lowercase(),
-            observation.qid.to_ascii_lowercase()
-        ))?;
+        let city = wikidata_city(observation, &rules, WikidataSource::Pilot)?;
         city_lookup.insert(
             (
-                cleaned_name.to_ascii_lowercase(),
-                country_code.to_ascii_uppercase(),
+                city.display_name.to_ascii_lowercase(),
+                city.country_code.to_ascii_uppercase(),
             ),
-            city_id.clone(),
+            city.city_id.clone(),
         );
-        cities.push(RegistryCity {
-            city_id,
-            slug: slugify(&cleaned_name),
-            display_name: cleaned_name,
-            country_code,
-            identity_point: location,
-            map_anchor_point: location,
-            bbox: None,
-            wikidata_qid: Some(observation.qid.clone()),
-            population: normalize_population(observation.population),
-            status: RegistryStatus::Resolved,
-            external_refs: vec![ExternalRecordRef {
-                source_id: "wikidata-pilot".to_string(),
-                external_id: observation.qid.clone(),
-                authority_role: Some(RegistryAuthorityRole::Enrichment),
-                trust_tier: Some(RegistryTrustTier::LinkedOpenData),
-            }],
-        });
+        cities.push(city);
     }
 
     let mut stations = Vec::new();
@@ -189,60 +147,24 @@ pub fn build_pilot_registry(
         }
     }
 
-    let stations_by_id = stations
-        .iter()
-        .map(|station| (station.station_id.clone(), station))
-        .collect::<BTreeMap<_, _>>();
-    for city in &mut cities {
-        let linked_stations = memberships
-            .iter()
-            .filter(|membership| membership.city_id == city.city_id)
-            .filter_map(|membership| stations_by_id.get(&membership.station_id).copied())
-            .collect::<Vec<_>>();
-        if let Some(first_station) = linked_stations.first() {
-            city.map_anchor_point = first_station.location;
-            city.bbox = Some(bounding_box(city.identity_point, &linked_stations));
-        }
-    }
-
-    let city_facts = cities
-        .iter()
-        .map(|city| RegistryCityFacts {
-            city_id: city.city_id.clone(),
-            station_count: Some(
-                memberships
-                    .iter()
-                    .filter(|membership| membership.city_id == city.city_id)
-                    .count() as u32,
-            ),
-            museum_count: None,
-            unesco_site_count: None,
-            protected_area_distance_km: None,
-            coastline_distance_km: None,
-            source_refs: city.external_refs.clone(),
-        })
-        .collect::<Vec<_>>();
-    let city_signals = cities
-        .iter()
-        .map(|city| RegistryCitySignals {
-            city_id: city.city_id.clone(),
-            nature_interest_score: None,
-            historical_interest_score: None,
-            museum_interest_score: None,
-            scenic_score: None,
-            score_version: None,
-            computed_at: None,
-        })
-        .collect::<Vec<_>>();
+    let counts = attach_stations(
+        &mut cities,
+        &stations,
+        &memberships,
+        MapAnchor::FirstStation,
+    );
+    // The pilot reports a measured zero for cities without a station.
+    let (city_facts, city_signals) =
+        city_layers(&cities, |id| Some(counts.get(id).copied().unwrap_or(0)));
 
     let bundle = RegistryCanonicalBundle {
-        meta: meta.clone(),
-        cities: cities.clone(),
-        stations: stations.clone(),
-        memberships: memberships.clone(),
-        name_variants: variants.clone(),
-        city_facts: city_facts.clone(),
-        city_signals: city_signals.clone(),
+        meta,
+        cities,
+        stations,
+        memberships,
+        name_variants: variants,
+        city_facts,
+        city_signals,
         city_authority_evidence: Vec::new(),
         membership_evidence: Vec::new(),
     };
@@ -259,42 +181,7 @@ pub fn build_pilot_registry(
             .join("osm-station-observations.jsonl"),
         &osm_stations,
     )?;
-    write_json(
-        &layout.canonical_dir.join("cities.json"),
-        &RegistryCityCollection {
-            meta: meta.clone(),
-            cities,
-        },
-    )?;
-    write_json(
-        &layout.canonical_dir.join("stations.json"),
-        &RegistryStationCollection {
-            meta: meta.clone(),
-            stations,
-        },
-    )?;
-    write_json(&layout.canonical_dir.join("memberships.json"), &memberships)?;
-    write_json(
-        &layout.canonical_dir.join("name-variants.json"),
-        &RegistryNameVariantCollection {
-            meta: meta.clone(),
-            variants,
-        },
-    )?;
-    write_json(
-        &layout.canonical_dir.join("facts.json"),
-        &RegistryCityFactsCollection {
-            meta: meta.clone(),
-            facts: city_facts,
-        },
-    )?;
-    write_json(
-        &layout.canonical_dir.join("signals.json"),
-        &RegistryCitySignalsCollection {
-            meta: meta.clone(),
-            signals: city_signals,
-        },
-    )?;
+    write_collections(&layout, &bundle)?;
     write_json(&layout.canonical_dir.join("bundle.json"), &bundle)?;
     write_json(&layout.audit_dir.join("findings.json"), &findings)?;
 
@@ -304,50 +191,6 @@ pub fn build_pilot_registry(
         membership_count: bundle.memberships.len(),
         audit_count: findings.len(),
     })
-}
-
-fn slugify(value: &str) -> String {
-    let ascii = deunicode(value);
-    let mut slug = String::with_capacity(ascii.len());
-    let mut last_was_dash = false;
-    for ch in ascii.chars() {
-        let normalized = if ch.is_ascii_alphanumeric() {
-            last_was_dash = false;
-            Some(ch.to_ascii_lowercase())
-        } else if !last_was_dash {
-            last_was_dash = true;
-            Some('-')
-        } else {
-            None
-        };
-        if let Some(ch) = normalized {
-            slug.push(ch);
-        }
-    }
-    slug.trim_matches('-').to_string()
-}
-
-fn normalize_population(population: Option<u64>) -> Option<u64> {
-    population.filter(|value| *value >= 20_000)
-}
-
-fn bounding_box(identity_point: GeoPoint, stations: &[&RegistryStation]) -> GeoBounds {
-    let mut min_lat = identity_point.lat();
-    let mut min_lon = identity_point.lon();
-    let mut max_lat = identity_point.lat();
-    let mut max_lon = identity_point.lon();
-    for station in stations {
-        min_lat = min_lat.min(station.location.lat());
-        min_lon = min_lon.min(station.location.lon());
-        max_lat = max_lat.max(station.location.lat());
-        max_lon = max_lon.max(station.location.lon());
-    }
-    GeoBounds {
-        min_lat,
-        min_lon,
-        max_lat,
-        max_lon,
-    }
 }
 
 #[cfg(test)]
