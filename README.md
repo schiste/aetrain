@@ -9,24 +9,16 @@ Plan a multi-stop rail trip on an interactive map. Search for cities, compare co
 
 **Coverage varies by route.** The [local Europe preview](docs/europe-preview.md) adds candidate timetables, including Great Britain and Eurostar, to the existing network. Its data is separate from the public release.
 
+## Using the planner
+
+1. Search for a starting city or choose one from the suggestions. Press Enter for an exact match, or use the arrow keys to pick a different city.
+2. Open **Plan journey** to explore destinations by travel time. Add a stop to see your route. Use **Insert stop** to change one leg.
+3. Choose **Find trains** for a leg. Times use the local clock at each station. In **Tickets**, enter operator quotes to compare the cost of a rail pass.
+4. Use **Share link** to send the route. Train choices, ticket quotes and saved sights stay in the current browser. Remove the site's saved data to clear them.
+
 ## Project status
 
-Early Stage 1 build-out, in public. `apps/web/` is the modularized web app
-(the earlier single-file prototype has been removed), while shared Rust crates
-and generated static datasets take shape underneath it. Expect breaking
-changes; APIs, data contracts, and repo structure are intentionally still
-moving.
-
-The architectural direction is now explicit:
-
-- `Rust` is the shared performance-critical core
-- `apps/web` is a thin browser surface around generated datasets and the core
-- future `apps/ios` and `apps/android` are intended to be native clients, not
-  web wrappers
-
-The staged technical decisions are documented in
-[ARCHITECTURE.md](./ARCHITECTURE.md). Expect that document to evolve as the
-web renderer, worker boundary, and runtime dataset contracts harden.
+Aetrain is an early prototype. Rust powers the data pipeline and routing engine. The web app runs routing in a WebAssembly worker against versioned datasets. Native iOS and Android clients are planned. See [architecture](ARCHITECTURE.md) for the design and [audit ledger](AUDIT_LEDGER.md) for the checks, changes and known limits.
 
 ## Quick start
 

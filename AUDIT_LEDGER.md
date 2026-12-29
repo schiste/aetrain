@@ -581,3 +581,32 @@ Read the versioned key afresh on each mount, preserving v1 records and adding sc
 ## 15 · D · Verification and review
 
 All 63 web test files, typecheck, lint, dependency, asset, syntax and fixture size gates passed. Four browser cases exercised late timetable events and deleted storage on desktop and mobile. Checked timestamp calculations, storage failure feedback and legacy quote and ride restoration. No account or network contracts changed.
+
+## Usability review
+
+Production screenshots at desktop width and 375 px showed wraparound Add actions, duplicate actions on unscheduled legs and a vague time prompt. Show aligned destination rows, a numbered route with the primary action on the next leg, keyboard tool navigation, local quick dates, valid connection minima and recoverable worker failures. A 320 px viewport check covers all five tools. Exact city names can occur alongside alias matches. Honor a unique exact name on Enter, preserve arrow selection and composition, add a clear control and distinguish start, append and insert prompts.
+
+## 5 · Follow-up A · Legacy worker record validation
+
+Final review found three remaining cast-only record paths under `apps/web/src/data`. Prior envelope checks did not cover their nested payloads. Scope this follow-up to the existing wire shapes.
+
+- `edge-geometry-artifacts.ts:199,241–242` accepts malformed coordinates before streaming. Use the existing geometry guard for wrapped and raw arrays including empty placeholders.
+- `service-pattern-artifacts.ts:174,213–214` accepts arbitrary stop and timetable records. Check the Rust service schema before emission.
+- `runtime-place-artifacts.ts:219–220` can project invalid roles or non-numeric coordinates into the map. Validate place fields before conversion.
+
+## 5 · Follow-up B and C
+
+The gate identified eight raw artifact casts in 1.27 s. Three new regression cases failed with a missing rejection. Decode each row before its callback or combined return. Preserve bare and wrapped payloads, rejection propagation and manifest application order. The internal combining helpers now consume typed chunks. Updated geometry test placeholders to include the required source and retained support for empty polylines. Stop counts follow the Rust writer's u16 cap.
+
+## 5 · Follow-up D · Verification and review
+
+All 15 focused loader cases and 63 web test files passed. Reviewed single-pass validation before callback delivery, service stop fields against the Rust serializer, wrapped chunk compatibility and final count checks. Both TypeScript projects, ESLint, source and architecture gates and both builds passed. Real regional timetable smoke selected the 15:48 Bastia–Ajaccio service in desktop and phone Chromium using the checked-in timetable, a local matching dataset pointer and simulated missing remote files.
+
+## Completion review
+
+- Covered all 15 topics in the four requested waves. Yellow work targeted shell ownership, data loader dependencies, journey computation and journey storage. These are scoped audits. A static-site client plus offline Rust tooling has no HTTP controllers, multi-tenant database or server login to exercise. No changes to the SDK, public dataset files or visual baselines.
+- Production gzip measurements were 77.64 kB for the initial JS, 106.19 kB for borders, 28.49 kB for the journey panel, 30.67 kB for workers and 143.56 kB for routing WASM. The final clone scan reported 829 duplicated lines out of 63,977 (1.30%). The fast checks are measured individually on an idle runner. Full type-aware lint, builds and tests take longer.
+- Rust passed 514 tests, Clippy and formatting. Both TypeScript projects, 64 Node web test files, lint, dependency, syntax, budget, clone, environment and asset gates passed. Root dataset gate tests and four Python tests passed.
+- A full Playwright run passed 105 tests with 15 skipped across device-specific cases and opt-in Europe/release checks. A local production smoke test exercised the checked-in graph. Remote artifacts were unavailable, including optional overlays that returned 504 with the service worker enabled. The main route/search flow still worked. No live release was published or replaced.
+- On the final phone review, a qualified city label repeated its country and a one-leg journey reported time including stays. Hide the redundant country and show the station date once for same-day journeys. Verify overnight dates across the new year and across time zones. The production smoke test selected the local Corsican service on both device profiles and checked the resulting summary.
+- All 12 affected journey, race and train checks passed again on the final UI.

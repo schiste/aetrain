@@ -20,18 +20,37 @@ from this directory. The default development mode reads `public/data/production/
 
 ## Checks
 
-From this directory after the setup above, run these checks.
+From `apps/web` after setup, run the source checks and test suite.
 
 ```sh
 npm run check:dead
 npm run check:assets
+node scripts/check-env.mjs
+node scripts/check-types.mjs
+node scripts/check-architecture.mjs
+npm run check:layers
+npm run check:clones
+npm run lint
 npm run typecheck
 npm test
-npm run lint
-npm run build:e2e
-npx playwright install chromium
-npm run e2e -- --grep-invert "visual regression"
 ```
+
+Check the output after **each** build. The fixture build replaces the production files in `dist/`.
+
+```sh
+npm run build
+npm run check:size
+node scripts/check-payloads.mjs
+node scripts/check-env.mjs --dist
+npm run build:e2e
+npm run check:size
+node scripts/check-payloads.mjs
+node scripts/check-env.mjs --dist
+npx playwright install chromium
+npm run e2e -- --update-snapshots=none
+```
+
+The browser suite uses Chromium desktop and phone profiles. Visual baselines are platform-specific. Release schedules and the [Europe preview](../../docs/europe-preview.md) need additional local data. The [audit ledger](../../AUDIT_LEDGER.md) records the source checks, budgets and test scope.
 
 ## Where to start
 
