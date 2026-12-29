@@ -21,7 +21,8 @@
     "check:dead": "knip --include files,exports,types,dependencies,devDependencies,unlisted,unresolved",
     "check:assets": "node scripts/check-reachability.mjs",
     "check:size": "size-limit",
-    "check:layers": "depcruise src --config .dependency-cruiser.cjs --output-type err"
+    "check:layers": "depcruise src --config .dependency-cruiser.cjs --output-type err",
+    "check:clones": "node scripts/check-clones.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
@@ -34,6 +35,7 @@
     "eslint": "^10.16.0",
     "fast-check": "^4.11.0",
     "globals": "^17.15.0",
+    "jscpd": "5.5.0",
     "knip": "^6.59.0",
     "postcss": "^8.5.35",
     "postcss-selector-parser": "^7.2.1",
