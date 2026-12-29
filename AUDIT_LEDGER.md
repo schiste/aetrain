@@ -610,3 +610,8 @@ All 15 focused loader cases and 63 web test files passed. Reviewed single-pass v
 - A full Playwright run passed 105 tests with 15 skipped across device-specific cases and opt-in Europe/release checks. A local production smoke test exercised the checked-in graph. Remote artifacts were unavailable, including optional overlays that returned 504 with the service worker enabled. The main route/search flow still worked. No live release was published or replaced.
 - On the final phone review, a qualified city label repeated its country and a one-leg journey reported time including stays. Hide the redundant country and show the station date once for same-day journeys. Verify overnight dates across the new year and across time zones. The production smoke test selected the local Corsican service on both device profiles and checked the resulting summary.
 - All 12 affected journey, race and train checks passed again on the final UI.
+
+## 11 · Final checkout verification
+
+Moving the browser storage adapter invalidated the old panel-only Gitleaks exception. Gitleaks flagged the public storage name at `src/journey/storage.ts:4` and `storage.test.ts:13`. Name the two variables storageName to identify their purpose. Remove the obsolete exception, retaining the exact v1 key and the original secret detection rules.
+The checkout scan passed after removing this exception. Both TypeScript projects, all 64 web test files, source checks, fixture budgets and the two desktop/mobile storage regression tests passed.

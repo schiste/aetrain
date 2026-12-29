@@ -10,8 +10,3 @@ regexTarget = "match"
 regexes = [
   '''^(Papizios|KAPIKULE|OYMAPINAR|HALKAPINAR)","Europe/(Lisbon|Istanbul)"$''',
   '''(?i)^[a-z0-9-]*(?:api|key)[a-z0-9-]*-[a-z]{2}-[0-9a-f]{8}","[a-z0-9-]+"$''']
-
-[[allowlists]]
-condition = "AND"
-paths = ['''^apps/web/src/journey/panel\.ts$''']
-regexes = ['''^aetrain\.journey\.v1$''']

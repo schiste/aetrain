@@ -1,7 +1,7 @@
 import { createDiagnostics, summarizeError } from "../app-shell/diagnostics.ts";
 import { parseSaved, type Saved } from "./saved.ts";
 
-const key = "aetrain.journey.v1";
+const storageName = "aetrain.journey.v1";
 const diagnostics = createDiagnostics("web/journey/storage");
 type Store = Pick<Storage, "getItem" | "setItem">;
 
@@ -15,7 +15,7 @@ export function createJourneyStorage(storage: () => Store) {
   let draft: { base: string | null | undefined; data: Saved } | undefined;
   function read() {
     try {
-      return storage().getItem(key);
+      return storage().getItem(storageName);
     } catch (error) {
       diagnostics.warn("Saved journey unavailable", { error: summarizeError(error) });
       return undefined;
@@ -34,7 +34,7 @@ export function createJourneyStorage(storage: () => Store) {
       if (!unavailable) {
         try {
           const next = JSON.stringify({ ...data, schemaVersion: 1 });
-          storage().setItem(key, next);
+          storage().setItem(storageName, next);
           base = next;
           draft = undefined;
           return "saved";

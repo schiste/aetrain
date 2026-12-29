@@ -9,8 +9,8 @@ function device(value: string | null = null) {
   const store = {
     value, blocked: false,
     getItem: () => store.value,
-    setItem(key: string, raw: string) {
-      assert.equal(key, "aetrain.journey.v1");
+    setItem(storageName: string, raw: string) {
+      assert.equal(storageName, "aetrain.journey.v1");
       if (store.blocked) throw new Error("Quota exceeded");
       store.value = raw;
     }
