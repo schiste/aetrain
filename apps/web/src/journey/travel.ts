@@ -1,3 +1,4 @@
+import { formatCurrency } from "../lib/formatters/currency.ts";
 import { required } from "../lib/required.ts";
 import { dataBaseUrl } from "../config/env.ts";
 import { html } from "../ui/runtime/html.ts";
@@ -291,7 +292,7 @@ function amount(label: string, initial: string, change: (v: string) => void) {
   /></label>`;
 }
 const money = (n: Cents, currency: string) =>
-  new Intl.NumberFormat("en-GB", { style: "currency", currency }).format(n / 100);
+  formatCurrency(n / 100, currency);
 export function tickets(p: Plan) {
   const { data, trip } = p;
   const quotes = trip

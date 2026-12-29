@@ -1,3 +1,4 @@
+import { validZones } from "../lib/formatters/station-time.ts";
 import type { Query, Result, Ride, RideOption, Shard } from "./timetable.ts";
 
 export interface Index {
@@ -48,16 +49,6 @@ export function isIndex(value: unknown): value is Index {
 
 function tuple(row: unknown): row is Ride["from"] {
   return Array.isArray(row) && row.length === 5 && row.every((part) => typeof part === "string");
-}
-
-// Validate each distinct zone once per payload. Invalid zones throw in Intl.
-function validZones(zones: Set<string>) {
-  try {
-    for (const timeZone of zones) new Intl.DateTimeFormat("en", { timeZone });
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 export function isShard(value: unknown): value is Shard {

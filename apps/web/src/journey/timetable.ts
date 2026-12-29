@@ -1,3 +1,4 @@
+import { local } from "../lib/formatters/station-time.ts";
 import { required } from "../lib/required.ts";
 
 type Stop = [city: string, station: string, name: string, timezone: string, zone: string];
@@ -40,20 +41,7 @@ export interface Result {
 }
 export const DAY = 86400000;
 export const iso = (ms: number) => new Date(ms).toISOString().slice(0, 10);
-const clocks = new Map<string, Intl.DateTimeFormat>();
-export function local(ms: number, timeZone: string) {
-  let clock = clocks.get(timeZone);
-  if (!clock) {
-    clock = new Intl.DateTimeFormat("sv-SE", {
-      timeZone,
-      dateStyle: "short",
-      timeStyle: "short",
-      hourCycle: "h23"
-    });
-    clocks.set(timeZone, clock);
-  }
-  return clock.format(ms);
-}
+export { local };
 
 // GTFS defines day zero as local noon minus twelve elapsed hours, even on DST days.
 const bases = new Map<string, number>();
