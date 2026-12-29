@@ -10,6 +10,7 @@
 // answers do not flicker), and an answered-but-empty search explains itself
 // ("No station found for 'Lisbon'. Portugal isn't covered yet.").
 
+import "./ae-search.css";
 import { createDiagnostics, summarizeError } from "../../app-shell/diagnostics.ts";
 import { defineComponent } from "../runtime/component.ts";
 import { html } from "../runtime/html.ts";
@@ -96,10 +97,25 @@ defineComponent("ae-search", (host) => {
     syncActiveDescendant();
   }
 
+  function enterChoice(value: string) {
+    if (activeIndex >= 0) return visibleMatches[activeIndex];
+    if (visibleMatches.length === 1) return visibleMatches[0];
+    const query = normalizeForCoverage(value);
+    const exact = visibleMatches.filter(city => normalizeForCoverage(city.name) === query);
+    return exact.length === 1 ? exact[0] : undefined;
+  }
+
+  const blurGuard = createBlurCloseGuard({
+    close: () => {
+      tryUseAppContext()?.search.setOpen(false);
+      endSearchSession();
+    },
+    isFocused: () => host.contains(document.activeElement)
+  });
+
   function ensureScaffolding(): void {
     if (initialized) return;
 
-    const ctx = tryUseAppContext();
     const wrapper = document.createElement("div");
     wrapper.className = "sb";
 
@@ -114,15 +130,17 @@ defineComponent("ae-search", (host) => {
     input.setAttribute("aria-expanded", "false");
     input.setAttribute("aria-label", "Search for a city to add to your trip");
 
-    // A pending blur-close (scheduled when a result was clicked) must not
-    // outlive new interaction, or it closes the dropdown the user just
-    // reopened by typing the next query. See search-blur-guard.ts.
-    const blurGuard = createBlurCloseGuard({
-      close: () => {
-        tryUseAppContext()?.search.setOpen(false);
-        endSearchSession();
-      },
-      isFocused: () => wrapper.contains(document.activeElement)
+    wrapper.addEventListener("focusout", () => blurGuard.onBlur());
+    const clear = document.createElement("button");
+    clear.type = "button";
+    clear.className = "search-clear";
+    clear.setAttribute("aria-label", "Clear search");
+    clear.textContent = "×";
+    clear.addEventListener("mousedown", event => event.preventDefault());
+    clear.addEventListener("click", () => {
+      input.focus();
+      input.value = "";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
     });
 
     input.addEventListener("focus", () => {
@@ -151,26 +169,24 @@ defineComponent("ae-search", (host) => {
       liveCtx.search.setOpen(true);
       diagnostics.debug("search input changed", { query: input.value });
       window.clearTimeout(pendingSearchTimeoutId);
-      // Empty query bypasses the debounce so the dropdown clears
-      // instantly when the user backspaces to nothing.
-      const delay = pendingSearchValue.length === 0 ? 0 : SEARCH_DEBOUNCE_MS;
-      pendingSearchTimeoutId = window.setTimeout(() => {
+      const publish = () => {
         const query = pendingSearchValue ?? "";
         pendingSearchValue = null;
         pendingSearchTimeoutId = 0;
         void liveCtx.store.setSearchQuery(query).catch((error: unknown) => {
           diagnostics.error("setSearchQuery failed", { error: summarizeError(error) });
         });
-      }, delay);
-    });
-    input.addEventListener("blur", () => {
-      blurGuard.onBlur();
+      };
+      // Clearing bumps the store's search version before a late answer can land.
+      if (!input.value) publish();
+      else pendingSearchTimeoutId = window.setTimeout(publish, SEARCH_DEBOUNCE_MS);
     });
     input.addEventListener("keydown", (event: KeyboardEvent) => {
+      // Some IMEs finish composition just before the confirming keydown.
+      if (event.isComposing || event.keyCode === 229) return;
       const liveCtx = tryUseAppContext();
       if (!liveCtx) return;
       const matches = visibleMatches;
-      if (event.key === "Enter" && activeIndex < 0 && matches.length === 1) activeIndex = 0;
       if (event.key === "ArrowDown") {
         if (matches.length === 0) return;
         event.preventDefault();
@@ -186,8 +202,7 @@ defineComponent("ae-search", (host) => {
         return;
       }
       if (event.key === "Enter") {
-        if (activeIndex < 0 || activeIndex >= matches.length) return;
-        const picked = matches[activeIndex];
+        const picked = enterChoice(input.value);
         if (!picked) return;
         event.preventDefault();
         diagnostics.info("selected search result via keyboard", {
@@ -237,7 +252,6 @@ defineComponent("ae-search", (host) => {
     const note = document.createElement("div");
     note.className = "sr-note";
     note.id = "sr-note";
-    note.addEventListener("focusout", () => blurGuard.onBlur());
     note.style.display = "none";
 
     const live = document.createElement("div");
@@ -250,14 +264,13 @@ defineComponent("ae-search", (host) => {
     const field = document.createElement("div");
     field.className = "search-field";
     field.append(input);
-    wrapper.append(field, dropdown, note, live);
+    wrapper.append(field, dropdown, note, live, clear);
     host.replaceChildren(wrapper);
     inputNode = input;
     dropdownNode = dropdown;
     noteNode = note;
     liveNode = live;
     initialized = true;
-    void ctx;
   }
 
   function setSearchingTimer(active: boolean): void {
@@ -275,6 +288,12 @@ defineComponent("ae-search", (host) => {
   }
 
   return {
+    dispose() {
+      blurGuard.cancel();
+      window.clearTimeout(pendingSearchTimeoutId);
+      pendingSearchValue = null;
+      setSearchingTimer(false);
+    },
     render() {
       ensureScaffolding();
       const ctx = tryUseAppContext();
@@ -297,21 +316,19 @@ defineComponent("ae-search", (host) => {
       // we open the search panel and ask the input to take focus. The
       // placeholder also flips to give context — the user came in from
       // a gap-insert affordance, not a generic search.
-      if (insertAt !== null) {
-        const beforeId = state.trip[insertAt - 1] ?? "";
-        const afterId = state.trip[insertAt] ?? "";
+      const beforeId = insertAt !== null ? state.trip[insertAt - 1] : undefined;
+      const afterId = insertAt !== null ? state.trip[insertAt] : undefined;
+      if (beforeId && afterId) {
         const beforeStop = ctx.graph.cityMap[beforeId]?.name ?? beforeId;
         const afterStop = ctx.graph.cityMap[afterId]?.name ?? afterId;
         inputNode.placeholder = `Insert a city between ${beforeStop} and ${afterStop}…`;
-        if (document.activeElement !== inputNode) {
-          inputNode.focus();
-        }
       } else {
         inputNode.placeholder = state.trip.length ? "Add another city" : "Search for a starting city";
       }
+      if (insertAt !== null && !host.contains(document.activeElement)) inputNode.focus();
 
       // Sync input value without disturbing focus/cursor.
-      if (inputNode !== document.activeElement && inputNode.value !== state.searchQuery) {
+      if (pendingSearchValue === null && inputNode !== document.activeElement && inputNode.value !== state.searchQuery) {
         inputNode.value = state.searchQuery;
       }
 

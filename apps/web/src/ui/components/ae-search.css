@@ -1,0 +1,27 @@
+/* Overlay the clear button without interrupting the tab path to a
+   timetable or directions link when there are no results. */
+ae-search .sb:has(input:not(:placeholder-shown)) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+ae-search .search-field, ae-search .search-clear { grid-area: 1 / 1; }
+ae-search .search-field input:not(:placeholder-shown) { padding-right: 46px; }
+ae-search .search-field:has(:placeholder-shown) ~ .search-clear { display: none; }
+ae-search .search-clear {
+  place-self: center end;
+  position: relative;
+  width: 44px;
+  height: 44px;
+  margin-right: 1px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ae-fg-muted);
+  font: 22px/1 var(--ae-font-display);
+  cursor: pointer;
+}
+ae-search .search-clear:hover, ae-search .search-clear:focus-visible {
+  color: var(--ae-accent);
+  background: var(--ae-bg-3);
+  outline-offset: -3px;
+}
