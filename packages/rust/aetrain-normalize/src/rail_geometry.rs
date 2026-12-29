@@ -38,13 +38,84 @@ pub struct GeofabrikRailwayLayers {
     pub light_rail: Option<RailGeometryNetwork>,
 }
 
+/// A finished track graph. A country build holds several with millions of nodes
+/// each, so they are stored in flat arrays with 32-bit indexes.
 #[derive(Clone, Debug)]
 pub struct RailGeometryNetwork {
     nodes: Vec<GeoPoint>,
-    adjacency: Vec<Vec<GraphEdge>>,
-    endpoint_node_indexes: Vec<usize>,
-    node_indexes_by_bucket: HashMap<(i32, i32), Vec<usize>>,
-    component_by_node: Vec<usize>,
+    adjacency: Adjacency,
+    endpoint_node_indexes: Vec<u32>,
+    node_buckets: NodeBuckets,
+    component_by_node: Vec<u32>,
+}
+
+/// The edges of every node in one array: node `n` owns
+/// `edges[offsets[n]..offsets[n + 1]]`, in insertion order.
+#[derive(Clone, Debug)]
+struct Adjacency {
+    offsets: Vec<u32>,
+    edges: Vec<GraphEdge>,
+}
+
+impl Adjacency {
+    fn from_lists(lists: Vec<Vec<GraphEdge>>) -> Self {
+        let mut offsets = Vec::with_capacity(lists.len() + 1);
+        let mut edges = Vec::with_capacity(lists.iter().map(Vec::len).sum());
+        offsets.push(0);
+        for list in lists {
+            edges.extend(list);
+            offsets.push(graph_index(edges.len()));
+        }
+        Self { offsets, edges }
+    }
+
+    fn of(&self, node: usize) -> &[GraphEdge] {
+        &self.edges[self.offsets[node] as usize..self.offsets[node + 1] as usize]
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &[GraphEdge]> {
+        (0..self.offsets.len() - 1).map(|node| self.of(node))
+    }
+}
+
+/// Node indexes grouped by location bucket, ascending within a bucket.
+#[derive(Clone, Debug)]
+struct NodeBuckets {
+    node_indexes: Vec<u32>,
+    ranges: HashMap<(i32, i32), (u32, u32)>,
+}
+
+impl NodeBuckets {
+    fn new(nodes: &[GeoPoint]) -> Self {
+        let mut node_indexes = (0..graph_index(nodes.len())).collect::<Vec<_>>();
+        node_indexes
+            .sort_unstable_by_key(|index| (quantize_bucket_key(nodes[*index as usize]), *index));
+        let mut ranges = HashMap::new();
+        let mut start = 0;
+        for group in node_indexes.chunk_by(|a, b| {
+            quantize_bucket_key(nodes[*a as usize]) == quantize_bucket_key(nodes[*b as usize])
+        }) {
+            let end = start + graph_index(group.len());
+            ranges.insert(quantize_bucket_key(nodes[group[0] as usize]), (start, end));
+            start = end;
+        }
+        Self {
+            node_indexes,
+            ranges,
+        }
+    }
+
+    fn get(&self, bucket: (i32, i32)) -> &[u32] {
+        self.ranges.get(&bucket).map_or(&[], |(start, end)| {
+            &self.node_indexes[*start as usize..*end as usize]
+        })
+    }
+}
+
+/// Converts a node or edge position to its stored 32-bit form. The densest
+/// country graph has tens of millions of entries, far below the limit.
+fn graph_index(index: usize) -> u32 {
+    u32::try_from(index).expect("rail graph exceeds u32 indexes")
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -91,7 +162,7 @@ pub struct RailRouteTopologyDiagnostics {
 
 #[derive(Clone, Copy, Debug)]
 struct GraphEdge {
-    target: usize,
+    target: u32,
     weight_meters: u32,
 }
 
@@ -105,7 +176,8 @@ struct QueueState {
 #[derive(Debug)]
 struct ShortestPathScratch {
     distance_meters: Vec<u32>,
-    previous: Vec<usize>,
+    /// Predecessor on the best path; only meaningful for seen nodes.
+    previous: Vec<u32>,
     seen_generation: Vec<u32>,
     generation: u32,
     queue: BinaryHeap<QueueState>,
@@ -113,9 +185,11 @@ struct ShortestPathScratch {
 
 impl ShortestPathScratch {
     fn with_node_count(node_count: usize) -> Self {
+        // Zero-filled on purpose: the allocator hands out zero pages without
+        // writing them, so a search only pays for the nodes it visits.
         Self {
             distance_meters: vec![0; node_count],
-            previous: vec![usize::MAX; node_count],
+            previous: vec![0; node_count],
             seen_generation: vec![0; node_count],
             generation: 0,
             queue: BinaryHeap::new(),
@@ -140,13 +214,7 @@ impl ShortestPathScratch {
         }
     }
 
-    fn set_distance(
-        &mut self,
-        node: usize,
-        distance_meters: u32,
-        previous: usize,
-        generation: u32,
-    ) {
+    fn set_distance(&mut self, node: usize, distance_meters: u32, previous: u32, generation: u32) {
         self.seen_generation[node] = generation;
         self.distance_meters[node] = distance_meters;
         self.previous[node] = previous;
@@ -169,6 +237,88 @@ impl PartialOrd for QueueState {
     }
 }
 
+/// A track graph under construction. Nodes are shared by exact location.
+#[derive(Debug, Default)]
+struct RailGraphBuilder {
+    nodes: Vec<GeoPoint>,
+    adjacency: Vec<Vec<GraphEdge>>,
+    node_index_by_key: HashMap<(i32, i32), u32>,
+    endpoint_node_indexes: Vec<u32>,
+}
+
+impl RailGraphBuilder {
+    fn node(&mut self, point: GeoPoint) -> usize {
+        get_or_insert_exact_node(
+            point,
+            &mut self.nodes,
+            &mut self.adjacency,
+            &mut self.node_index_by_key,
+        )
+    }
+
+    fn finish(self, stitch: bool) -> RailGeometryNetwork {
+        let Self {
+            mut nodes,
+            mut adjacency,
+            mut node_index_by_key,
+            endpoint_node_indexes,
+        } = self;
+        if stitch {
+            add_endpoint_stitch_edges(&nodes, &mut adjacency, &endpoint_node_indexes);
+            add_endpoint_to_segment_stitch_edges(
+                &mut nodes,
+                &mut adjacency,
+                &mut node_index_by_key,
+            );
+            drop(node_index_by_key);
+            add_component_stitch_edges(&nodes, &mut adjacency, &endpoint_node_indexes);
+        }
+        build_rail_geometry_network(nodes, adjacency, endpoint_node_indexes)
+    }
+}
+
+/// Merges networks one at a time, so that a caller can load, add and drop each
+/// source instead of holding them all. The order of `add` calls matters.
+#[derive(Debug, Default)]
+pub(crate) struct RailNetworkMerge {
+    graph: RailGraphBuilder,
+}
+
+impl RailNetworkMerge {
+    pub(crate) fn add(&mut self, network: &RailGeometryNetwork) {
+        let index_map = network
+            .nodes
+            .iter()
+            .map(|point| self.graph.node(*point))
+            .collect::<Vec<_>>();
+        self.graph.endpoint_node_indexes.extend(
+            network
+                .endpoint_node_indexes
+                .iter()
+                .map(|index| graph_index(index_map[*index as usize])),
+        );
+        for (from_node, edges) in network.adjacency.iter().enumerate() {
+            for edge in edges {
+                let target = edge.target as usize;
+                if from_node >= target {
+                    continue;
+                }
+                add_undirected_edge(
+                    &mut self.graph.adjacency,
+                    index_map[from_node],
+                    index_map[target],
+                    network.nodes[from_node],
+                    network.nodes[target],
+                );
+            }
+        }
+    }
+
+    pub(crate) fn finish(self) -> RailGeometryNetwork {
+        self.graph.finish(true)
+    }
+}
+
 impl RailGeometryNetwork {
     pub fn to_artifact(
         &self,
@@ -178,27 +328,17 @@ impl RailGeometryNetwork {
         let mut segments = Vec::new();
         for (from_node, edges) in self.adjacency.iter().enumerate() {
             for edge in edges {
+                let from_node = graph_index(from_node);
                 if from_node >= edge.target {
                     continue;
                 }
                 segments.push(RailNetworkSegmentRecord {
-                    from_node_index: u32::try_from(from_node)
-                        .with_context(|| format!("rail node index {from_node} exceeds u32"))?,
-                    to_node_index: u32::try_from(edge.target)
-                        .with_context(|| format!("rail node index {} exceeds u32", edge.target))?,
+                    from_node_index: from_node,
+                    to_node_index: edge.target,
                     weight_meters: edge.weight_meters,
                 });
             }
         }
-
-        let endpoint_node_indexes = self
-            .endpoint_node_indexes
-            .iter()
-            .map(|index| {
-                u32::try_from(*index)
-                    .with_context(|| format!("rail endpoint node index {index} exceeds u32"))
-            })
-            .collect::<Result<Vec<_>>>()?;
 
         Ok(RailNetworkArtifact {
             schema_version: 1,
@@ -211,11 +351,11 @@ impl RailGeometryNetwork {
                 .iter()
                 .copied()
                 .max()
-                .map(|component| component + 1)
+                .map(|component| component as usize + 1)
                 .unwrap_or(0),
             nodes: self.nodes.clone(),
             segments,
-            endpoint_node_indexes,
+            endpoint_node_indexes: self.endpoint_node_indexes.clone(),
         })
     }
 
@@ -272,22 +412,19 @@ impl RailGeometryNetwork {
             );
         }
 
-        let mut endpoint_node_indexes = Vec::with_capacity(artifact.endpoint_node_indexes.len());
-        for endpoint_index in artifact.endpoint_node_indexes {
-            let endpoint_index = endpoint_index as usize;
-            if endpoint_index >= artifact.nodes.len() {
+        for endpoint_index in &artifact.endpoint_node_indexes {
+            if *endpoint_index as usize >= artifact.nodes.len() {
                 bail!(
                     "rail network endpoint references out-of-range node index {}",
                     endpoint_index
                 );
             }
-            endpoint_node_indexes.push(endpoint_index);
         }
 
         Ok(build_rail_geometry_network(
             artifact.nodes,
             adjacency,
-            endpoint_node_indexes,
+            artifact.endpoint_node_indexes,
         ))
     }
 
@@ -296,48 +433,11 @@ impl RailGeometryNetwork {
     }
 
     pub(crate) fn merge_tracks(networks: &[&RailGeometryNetwork], stitch: bool) -> Self {
-        let mut nodes = Vec::<GeoPoint>::new();
-        let mut adjacency = Vec::<Vec<GraphEdge>>::new();
-        let mut node_index_by_key = HashMap::<(i32, i32), usize>::new();
-        let mut endpoint_node_indexes = Vec::<usize>::new();
-
+        let mut merge = RailNetworkMerge::default();
         for network in networks {
-            let mut index_map = vec![0usize; network.nodes.len()];
-            for (node_index, point) in network.nodes.iter().enumerate() {
-                index_map[node_index] = get_or_insert_exact_node(
-                    *point,
-                    &mut nodes,
-                    &mut adjacency,
-                    &mut node_index_by_key,
-                );
-            }
-
-            for endpoint_index in &network.endpoint_node_indexes {
-                endpoint_node_indexes.push(index_map[*endpoint_index]);
-            }
-
-            for (from_node, edges) in network.adjacency.iter().enumerate() {
-                for edge in edges {
-                    if from_node >= edge.target {
-                        continue;
-                    }
-                    add_undirected_edge(
-                        &mut adjacency,
-                        index_map[from_node],
-                        index_map[edge.target],
-                        network.nodes[from_node],
-                        network.nodes[edge.target],
-                    );
-                }
-            }
+            merge.add(network);
         }
-
-        if stitch {
-            add_endpoint_stitch_edges(&nodes, &mut adjacency, &endpoint_node_indexes);
-            add_endpoint_to_segment_stitch_edges(&mut nodes, &mut adjacency);
-            add_component_stitch_edges(&nodes, &mut adjacency, &endpoint_node_indexes);
-        }
-        build_rail_geometry_network(nodes, adjacency, endpoint_node_indexes)
+        merge.graph.finish(stitch)
     }
 
     pub fn load_sncf_rfn_geojson(path: &Path) -> Result<Self> {
@@ -497,15 +597,12 @@ impl RailGeometryNetwork {
         let (lat_radius, lon_radius) = bucket_search_radius(target, max_distance_meters as f64);
         for lat_bucket in (bucket.0 - lat_radius)..=(bucket.0 + lat_radius) {
             for lon_bucket in (bucket.1 - lon_radius)..=(bucket.1 + lon_radius) {
-                let Some(node_indexes) = self.node_indexes_by_bucket.get(&(lat_bucket, lon_bucket))
-                else {
-                    continue;
-                };
-                for node_index in node_indexes {
-                    let distance = try_round_u32(haversine_meters(self.nodes[*node_index], target))
+                for node_index in self.node_buckets.get((lat_bucket, lon_bucket)) {
+                    let node_index = *node_index as usize;
+                    let distance = try_round_u32(haversine_meters(self.nodes[node_index], target))
                         .unwrap_or(u32::MAX);
                     if distance <= max_distance_meters {
-                        candidates.push((*node_index, distance));
+                        candidates.push((node_index, distance));
                     }
                 }
             }
@@ -567,10 +664,10 @@ impl RailGeometryNetwork {
             .map(|points| (polyline_distance_meters(points), points.len()));
         let nearest_start_component_id = local_start_candidates
             .first()
-            .and_then(|(node, _)| self.component_by_node.get(*node).copied());
+            .and_then(|(node, _)| self.component_of(*node));
         let nearest_end_component_id = local_end_candidates
             .first()
-            .and_then(|(node, _)| self.component_by_node.get(*node).copied());
+            .and_then(|(node, _)| self.component_of(*node));
 
         RailRouteTopologyDiagnostics {
             local_start_candidate_count: local_start_candidates.len(),
@@ -679,10 +776,16 @@ impl RailGeometryNetwork {
         )
     }
 
+    fn component_of(&self, node: usize) -> Option<usize> {
+        self.component_by_node
+            .get(node)
+            .map(|component| *component as usize)
+    }
+
     fn component_ids_for_candidates(&self, candidates: &[(usize, u32)]) -> Vec<usize> {
         let mut component_ids = candidates
             .iter()
-            .filter_map(|(node, _)| self.component_by_node.get(*node).copied())
+            .filter_map(|(node, _)| self.component_of(*node))
             .collect::<Vec<_>>();
         component_ids.sort_unstable();
         component_ids.dedup();
@@ -809,7 +912,7 @@ impl RailGeometryNetwork {
         }
 
         let generation = scratch.begin();
-        scratch.set_distance(start, 0, usize::MAX, generation);
+        scratch.set_distance(start, 0, u32::MAX, generation);
         scratch.queue.push(QueueState {
             node: start,
             distance_meters: 0,
@@ -828,22 +931,28 @@ impl RailGeometryNetwork {
                 continue;
             }
 
-            for edge in &self.adjacency[state.node] {
+            for edge in self.adjacency.of(state.node) {
+                let target = edge.target as usize;
                 let candidate_distance = state.distance_meters.saturating_add(edge.weight_meters);
                 if max_distance_meters.is_some_and(|max_distance| candidate_distance > max_distance)
                 {
                     continue;
                 }
-                if candidate_distance >= scratch.distance(edge.target, generation) {
+                if candidate_distance >= scratch.distance(target, generation) {
                     continue;
                 }
 
-                scratch.set_distance(edge.target, candidate_distance, state.node, generation);
+                scratch.set_distance(
+                    target,
+                    candidate_distance,
+                    graph_index(state.node),
+                    generation,
+                );
                 scratch.queue.push(QueueState {
-                    node: edge.target,
+                    node: target,
                     distance_meters: candidate_distance,
                     estimated_total_meters: candidate_distance.saturating_add(
-                        estimate_distance_meters(self.nodes[edge.target], self.nodes[end]),
+                        estimate_distance_meters(self.nodes[target], self.nodes[end]),
                     ),
                 });
             }
@@ -1390,67 +1499,46 @@ fn build_network_from_polylines(polylines: &[Vec<GeoPoint>]) -> RailGeometryNetw
 }
 
 fn build_track_network(polylines: &[Vec<GeoPoint>], stitch: bool) -> RailGeometryNetwork {
-    let mut nodes = Vec::<GeoPoint>::new();
-    let mut adjacency = Vec::<Vec<GraphEdge>>::new();
-    let mut node_index_by_key = HashMap::<(i32, i32), usize>::new();
-    let mut endpoint_node_indexes = Vec::<usize>::new();
+    let mut graph = RailGraphBuilder::default();
 
     for points in polylines {
         if points.len() < 2 {
             continue;
         }
 
-        let first_index = get_or_insert_exact_node(
-            points[0],
-            &mut nodes,
-            &mut adjacency,
-            &mut node_index_by_key,
-        );
-        endpoint_node_indexes.push(first_index);
-        let last_index = get_or_insert_exact_node(
-            points[points.len() - 1],
-            &mut nodes,
-            &mut adjacency,
-            &mut node_index_by_key,
-        );
-        endpoint_node_indexes.push(last_index);
+        for endpoint in [points[0], points[points.len() - 1]] {
+            let index = graph.node(endpoint);
+            graph.endpoint_node_indexes.push(graph_index(index));
+        }
 
         for window in points.windows(2) {
             let densified = densify_segment(window[0], window[1]);
             for segment in densified.windows(2) {
-                let from_index = get_or_insert_exact_node(
+                let from_index = graph.node(segment[0]);
+                let to_index = graph.node(segment[1]);
+                add_undirected_edge(
+                    &mut graph.adjacency,
+                    from_index,
+                    to_index,
                     segment[0],
-                    &mut nodes,
-                    &mut adjacency,
-                    &mut node_index_by_key,
-                );
-                let to_index = get_or_insert_exact_node(
                     segment[1],
-                    &mut nodes,
-                    &mut adjacency,
-                    &mut node_index_by_key,
                 );
-                add_undirected_edge(&mut adjacency, from_index, to_index, segment[0], segment[1]);
             }
         }
     }
 
-    if stitch {
-        add_endpoint_stitch_edges(&nodes, &mut adjacency, &endpoint_node_indexes);
-        add_endpoint_to_segment_stitch_edges(&mut nodes, &mut adjacency);
-        add_component_stitch_edges(&nodes, &mut adjacency, &endpoint_node_indexes);
-    }
-    build_rail_geometry_network(nodes, adjacency, endpoint_node_indexes)
+    graph.finish(stitch)
 }
 
 fn build_rail_geometry_network(
     nodes: Vec<GeoPoint>,
     adjacency: Vec<Vec<GraphEdge>>,
-    endpoint_node_indexes: Vec<usize>,
+    endpoint_node_indexes: Vec<u32>,
 ) -> RailGeometryNetwork {
     let component_by_node = connected_components(&adjacency);
+    let adjacency = Adjacency::from_lists(adjacency);
     RailGeometryNetwork {
-        node_indexes_by_bucket: build_node_bucket_index(&nodes),
+        node_buckets: NodeBuckets::new(&nodes),
         nodes,
         adjacency,
         endpoint_node_indexes,
@@ -1480,6 +1568,7 @@ fn add_directed_edge(
     to_index: usize,
     weight_meters: u32,
 ) {
+    let to_index = graph_index(to_index);
     if let Some(existing) = adjacency[from_index]
         .iter_mut()
         .find(|edge| edge.target == to_index)
@@ -1499,11 +1588,11 @@ fn add_directed_edge(
 fn add_endpoint_stitch_edges(
     nodes: &[GeoPoint],
     adjacency: &mut [Vec<GraphEdge>],
-    endpoint_node_indexes: &[usize],
+    endpoint_node_indexes: &[u32],
 ) {
     let mut endpoint_indexes_by_bucket = HashMap::<(i32, i32), Vec<usize>>::new();
     for endpoint_index in endpoint_node_indexes {
-        let endpoint_index = *endpoint_index;
+        let endpoint_index = *endpoint_index as usize;
         endpoint_indexes_by_bucket
             .entry(quantize_bucket_key(nodes[endpoint_index]))
             .or_default()
@@ -1512,7 +1601,7 @@ fn add_endpoint_stitch_edges(
 
     let mut stitched_pairs = HashMap::<(usize, usize), ()>::new();
     for endpoint_index in endpoint_node_indexes {
-        let endpoint_index = *endpoint_index;
+        let endpoint_index = *endpoint_index as usize;
         let endpoint = nodes[endpoint_index];
         let bucket = quantize_bucket_key(endpoint);
         for lat_bucket in (bucket.0 - 1)..=(bucket.0 + 1) {
@@ -1546,18 +1635,10 @@ fn add_endpoint_stitch_edges(
     }
 }
 
-#[derive(Clone, Debug)]
-struct IndexedRailSegment {
-    from_node: usize,
-    to_node: usize,
-    from: GeoPoint,
-    to: GeoPoint,
-    component_id: usize,
-}
-
 fn add_endpoint_to_segment_stitch_edges(
     nodes: &mut Vec<GeoPoint>,
     adjacency: &mut Vec<Vec<GraphEdge>>,
+    node_index_by_key: &mut HashMap<(i32, i32), u32>,
 ) {
     let components = connected_components(adjacency);
     let endpoint_node_indexes = adjacency
@@ -1569,84 +1650,76 @@ fn add_endpoint_to_segment_stitch_edges(
         return;
     }
 
-    let segments = indexed_rail_segments(nodes, adjacency, &components);
-    if segments.is_empty() {
-        return;
+    // Only buckets next to a dead end are ever looked up, so only the track in
+    // those is indexed: a small part of a country network.
+    let mut segments_by_bucket = HashMap::<(i32, i32), Vec<(u32, u32)>>::new();
+    for endpoint_node in &endpoint_node_indexes {
+        for bucket in neighbouring_buckets(nodes[*endpoint_node]) {
+            segments_by_bucket.entry(bucket).or_default();
+        }
     }
-
-    let mut segments_by_bucket = HashMap::<(i32, i32), Vec<usize>>::new();
-    for (segment_index, segment) in segments.iter().enumerate() {
-        for bucket in segment_bucket_keys(segment.from, segment.to) {
-            segments_by_bucket
-                .entry(bucket)
-                .or_default()
-                .push(segment_index);
+    for (from_node, edges) in adjacency.iter().enumerate() {
+        for edge in edges {
+            let from_index = graph_index(from_node);
+            if from_index >= edge.target {
+                continue;
+            }
+            for bucket in segment_bucket_keys(nodes[from_node], nodes[edge.target as usize]) {
+                if let Some(segments) = segments_by_bucket.get_mut(&bucket) {
+                    segments.push((from_index, edge.target));
+                }
+            }
         }
     }
 
-    let mut checked_pairs = HashSet::<(usize, usize)>::new();
     let mut stitched_pairs = HashSet::<(usize, usize)>::new();
-    let mut node_index_by_key = nodes
-        .iter()
-        .enumerate()
-        .map(|(index, point)| (quantize_point_key(*point), index))
-        .collect::<HashMap<_, _>>();
+    let mut checked_segments = HashSet::<(u32, u32)>::new();
 
     for endpoint_node in endpoint_node_indexes {
         let endpoint = nodes[endpoint_node];
-        let bucket = quantize_bucket_key(endpoint);
-        for lat_bucket in (bucket.0 - 1)..=(bucket.0 + 1) {
-            for lon_bucket in (bucket.1 - 1)..=(bucket.1 + 1) {
-                let Some(segment_indexes) = segments_by_bucket.get(&(lat_bucket, lon_bucket))
-                else {
+        checked_segments.clear();
+        for bucket in neighbouring_buckets(endpoint) {
+            for segment in &segments_by_bucket[&bucket] {
+                if !checked_segments.insert(*segment) {
+                    continue;
+                }
+                let (from_node, to_node) = (segment.0 as usize, segment.1 as usize);
+                if components[endpoint_node] == components[from_node]
+                    || endpoint_node == from_node
+                    || endpoint_node == to_node
+                {
+                    continue;
+                }
+
+                let (from, to) = (nodes[from_node], nodes[to_node]);
+                let Some((distance_meters, segment_fraction)) = closest_endpoint_to_segment(
+                    (0.0, 0.0),
+                    project_to_local_meters(from, endpoint),
+                    project_to_local_meters(to, endpoint),
+                ) else {
                     continue;
                 };
+                if distance_meters > ENDPOINT_TO_SEGMENT_STITCH_TOLERANCE_METERS {
+                    continue;
+                }
 
-                for segment_index in segment_indexes {
-                    if !checked_pairs.insert((endpoint_node, *segment_index)) {
-                        continue;
-                    }
-                    let segment = &segments[*segment_index];
-                    if components[endpoint_node] == segment.component_id
-                        || endpoint_node == segment.from_node
-                        || endpoint_node == segment.to_node
-                    {
-                        continue;
-                    }
-
-                    let segment_from_xy = project_to_local_meters(segment.from, endpoint);
-                    let segment_to_xy = project_to_local_meters(segment.to, endpoint);
-                    let Some((distance_meters, segment_fraction)) =
-                        closest_endpoint_to_segment((0.0, 0.0), segment_from_xy, segment_to_xy)
-                    else {
-                        continue;
+                let stitch_point = interpolate_geo(from, to, segment_fraction);
+                let stitch_node =
+                    get_or_insert_exact_node(stitch_point, nodes, adjacency, node_index_by_key);
+                for node_index in [endpoint_node, from_node, to_node] {
+                    let stitched_pair = if node_index < stitch_node {
+                        (node_index, stitch_node)
+                    } else {
+                        (stitch_node, node_index)
                     };
-                    if distance_meters > ENDPOINT_TO_SEGMENT_STITCH_TOLERANCE_METERS {
-                        continue;
-                    }
-
-                    let stitch_point = interpolate_geo(segment.from, segment.to, segment_fraction);
-                    let stitch_node = get_or_insert_exact_node(
-                        stitch_point,
-                        nodes,
-                        adjacency,
-                        &mut node_index_by_key,
-                    );
-                    for node_index in [endpoint_node, segment.from_node, segment.to_node] {
-                        let stitched_pair = if node_index < stitch_node {
-                            (node_index, stitch_node)
-                        } else {
-                            (stitch_node, node_index)
-                        };
-                        if stitched_pairs.insert(stitched_pair) {
-                            add_undirected_edge(
-                                adjacency,
-                                node_index,
-                                stitch_node,
-                                nodes[node_index],
-                                stitch_point,
-                            );
-                        }
+                    if stitched_pairs.insert(stitched_pair) {
+                        add_undirected_edge(
+                            adjacency,
+                            node_index,
+                            stitch_node,
+                            nodes[node_index],
+                            stitch_point,
+                        );
                     }
                 }
             }
@@ -1654,27 +1727,11 @@ fn add_endpoint_to_segment_stitch_edges(
     }
 }
 
-fn indexed_rail_segments(
-    nodes: &[GeoPoint],
-    adjacency: &[Vec<GraphEdge>],
-    components: &[usize],
-) -> Vec<IndexedRailSegment> {
-    let mut segments = Vec::new();
-    for (from_node, edges) in adjacency.iter().enumerate() {
-        for edge in edges {
-            if from_node >= edge.target {
-                continue;
-            }
-            segments.push(IndexedRailSegment {
-                from_node,
-                to_node: edge.target,
-                from: nodes[from_node],
-                to: nodes[edge.target],
-                component_id: components[from_node],
-            });
-        }
-    }
-    segments
+/// The bucket of `point` and the eight around it, in lookup order.
+fn neighbouring_buckets(point: GeoPoint) -> impl Iterator<Item = (i32, i32)> {
+    let (lat, lon) = quantize_bucket_key(point);
+    (lat - 1..=lat + 1)
+        .flat_map(move |lat_bucket| (lon - 1..=lon + 1).map(move |lon| (lat_bucket, lon)))
 }
 
 fn segment_bucket_keys(from: GeoPoint, to: GeoPoint) -> Vec<(i32, i32)> {
@@ -1736,58 +1793,41 @@ fn interpolate_geo(from: GeoPoint, to: GeoPoint, fraction: f64) -> GeoPoint {
 fn add_component_stitch_edges(
     nodes: &[GeoPoint],
     adjacency: &mut [Vec<GraphEdge>],
-    endpoint_node_indexes: &[usize],
+    endpoint_node_indexes: &[u32],
 ) {
-    let endpoint_node_indexes = endpoint_node_indexes
-        .iter()
-        .copied()
-        .collect::<HashSet<_>>();
-    let components = connected_components(adjacency);
-    let mut node_indexes_by_bucket = HashMap::<(i32, i32), Vec<usize>>::new();
-    for (index, point) in nodes.iter().enumerate() {
-        node_indexes_by_bucket
-            .entry(quantize_bucket_key(*point))
-            .or_default()
-            .push(index);
+    let mut is_endpoint = vec![false; nodes.len()];
+    for endpoint_index in endpoint_node_indexes {
+        is_endpoint[*endpoint_index as usize] = true;
     }
+    let components = connected_components(adjacency);
+    let node_buckets = NodeBuckets::new(nodes);
 
     let mut stitched_pairs = HashSet::<(usize, usize)>::new();
     for (node_index, point) in nodes.iter().enumerate() {
-        let bucket = quantize_bucket_key(*point);
-        for lat_bucket in (bucket.0 - 1)..=(bucket.0 + 1) {
-            for lon_bucket in (bucket.1 - 1)..=(bucket.1 + 1) {
-                let Some(candidate_indexes) = node_indexes_by_bucket.get(&(lat_bucket, lon_bucket))
-                else {
+        for bucket in neighbouring_buckets(*point) {
+            for candidate_index in node_buckets.get(bucket) {
+                let candidate_index = *candidate_index as usize;
+                if components[node_index] == components[candidate_index] {
                     continue;
+                }
+                let distance = haversine_meters(*point, nodes[candidate_index]);
+                let tolerance = if is_endpoint[node_index] || is_endpoint[candidate_index] {
+                    COMPONENT_ENDPOINT_STITCH_TOLERANCE_METERS
+                } else {
+                    COMPONENT_MICRO_STITCH_TOLERANCE_METERS
                 };
-                for candidate_index in candidate_indexes {
-                    if node_index == *candidate_index {
-                        continue;
-                    }
-                    if components[node_index] == components[*candidate_index] {
-                        continue;
-                    }
-                    let distance = haversine_meters(*point, nodes[*candidate_index]);
-                    let endpoint_involved = endpoint_node_indexes.contains(&node_index)
-                        || endpoint_node_indexes.contains(candidate_index);
-                    let tolerance = if endpoint_involved {
-                        COMPONENT_ENDPOINT_STITCH_TOLERANCE_METERS
-                    } else {
-                        COMPONENT_MICRO_STITCH_TOLERANCE_METERS
-                    };
-                    if distance > tolerance {
-                        continue;
-                    }
-                    let pair = if node_index < *candidate_index {
-                        (node_index, *candidate_index)
-                    } else {
-                        (*candidate_index, node_index)
-                    };
-                    if stitched_pairs.insert(pair) {
-                        let weight_meters = try_round_u32(distance.max(1.0)).unwrap_or(u32::MAX);
-                        add_directed_edge(adjacency, pair.0, pair.1, weight_meters);
-                        add_directed_edge(adjacency, pair.1, pair.0, weight_meters);
-                    }
+                if distance > tolerance {
+                    continue;
+                }
+                let pair = if node_index < candidate_index {
+                    (node_index, candidate_index)
+                } else {
+                    (candidate_index, node_index)
+                };
+                if stitched_pairs.insert(pair) {
+                    let weight_meters = try_round_u32(distance.max(1.0)).unwrap_or(u32::MAX);
+                    add_directed_edge(adjacency, pair.0, pair.1, weight_meters);
+                    add_directed_edge(adjacency, pair.1, pair.0, weight_meters);
                 }
             }
         }
@@ -1798,17 +1838,17 @@ fn get_or_insert_exact_node(
     point: GeoPoint,
     nodes: &mut Vec<GeoPoint>,
     adjacency: &mut Vec<Vec<GraphEdge>>,
-    node_index_by_key: &mut HashMap<(i32, i32), usize>,
+    node_index_by_key: &mut HashMap<(i32, i32), u32>,
 ) -> usize {
     let key = quantize_point_key(point);
     if let Some(index) = node_index_by_key.get(&key) {
-        return *index;
+        return *index as usize;
     }
 
     let index = nodes.len();
     nodes.push(point);
     adjacency.push(Vec::new());
-    node_index_by_key.insert(key, index);
+    node_index_by_key.insert(key, graph_index(index));
     index
 }
 
@@ -1835,17 +1875,6 @@ fn quantize_bucket_key(point: GeoPoint) -> (i32, i32) {
     )
 }
 
-fn build_node_bucket_index(nodes: &[GeoPoint]) -> HashMap<(i32, i32), Vec<usize>> {
-    let mut node_indexes_by_bucket = HashMap::<(i32, i32), Vec<usize>>::new();
-    for (index, point) in nodes.iter().enumerate() {
-        node_indexes_by_bucket
-            .entry(quantize_bucket_key(*point))
-            .or_default()
-            .push(index);
-    }
-    node_indexes_by_bucket
-}
-
 fn bucket_search_radius(target: GeoPoint, max_distance_meters: f64) -> (i32, i32) {
     let meters_per_lat_degree = 111_320.0;
     let lat_radius =
@@ -1859,24 +1888,25 @@ fn bucket_search_radius(target: GeoPoint, max_distance_meters: f64) -> (i32, i32
     (lat_radius.max(1), lon_radius.max(1))
 }
 
-fn connected_components(adjacency: &[Vec<GraphEdge>]) -> Vec<usize> {
-    let mut components = vec![usize::MAX; adjacency.len()];
-    let mut next_component = 0usize;
+fn connected_components(adjacency: &[Vec<GraphEdge>]) -> Vec<u32> {
+    let mut components = vec![u32::MAX; adjacency.len()];
+    let mut next_component = 0u32;
     let mut stack = Vec::<usize>::new();
 
     for start in 0..adjacency.len() {
-        if components[start] != usize::MAX {
+        if components[start] != u32::MAX {
             continue;
         }
         components[start] = next_component;
         stack.push(start);
         while let Some(node) = stack.pop() {
             for edge in &adjacency[node] {
-                if components[edge.target] != usize::MAX {
+                let target = edge.target as usize;
+                if components[target] != u32::MAX {
                     continue;
                 }
-                components[edge.target] = next_component;
-                stack.push(edge.target);
+                components[target] = next_component;
+                stack.push(target);
             }
         }
         next_component += 1;
@@ -1885,15 +1915,15 @@ fn connected_components(adjacency: &[Vec<GraphEdge>]) -> Vec<usize> {
     components
 }
 
-fn reconstruct_path(previous: &[usize], start: usize, end: usize) -> Vec<usize> {
+fn reconstruct_path(previous: &[u32], start: usize, end: usize) -> Vec<usize> {
     let mut path = Vec::<usize>::new();
     let mut current = end;
     path.push(current);
     while current != start {
-        current = previous[current];
-        if current == usize::MAX {
+        if previous[current] == u32::MAX {
             return vec![start, end];
         }
+        current = previous[current] as usize;
         path.push(current);
     }
     path.reverse();

@@ -436,26 +436,27 @@ pub(super) fn load_pipeline_authority_networks(
         let Some(network_id) = authority_network_id_for_source_ids(&source_ids) else {
             continue;
         };
-        let mut loaded_networks = Vec::new();
-        for source_id in source_ids {
-            if let Some(network) = load_pipeline_authority_network(
+        let mut loaded = source_ids.iter().filter_map(|source_id| {
+            load_pipeline_authority_network(
                 authority_registry,
                 &artifacts_by_source_id,
                 target_root,
                 country.loader.as_ref(),
-                &source_id,
-            ) {
-                loaded_networks.push(network);
+                source_id,
+            )
+        });
+        let network = loaded.next().map(|first| match loaded.next() {
+            None => first,
+            Some(second) => {
+                let mut merge = RailNetworkMerge::default();
+                merge.add(&first);
+                drop(first);
+                merge.add(&second);
+                drop(second);
+                loaded.for_each(|network| merge.add(&network));
+                merge.finish()
             }
-        }
-        let network = match loaded_networks.len() {
-            0 => None,
-            1 => loaded_networks.into_iter().next(),
-            _ => {
-                let refs = loaded_networks.iter().collect::<Vec<_>>();
-                Some(RailGeometryNetwork::merge(&refs))
-            }
-        };
+        });
         if let Some(network) = network {
             networks.insert(network_id, network);
         }

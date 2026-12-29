@@ -90,6 +90,18 @@ jobs:
           sudo docker image prune --all --force >/dev/null 2>&1 || true
           df -h /
 
+      # Headroom only: a hosted runner that runs out of memory loses contact
+      # with GitHub and takes the job log with it.
+      - name: Add swap (hosted runners only)
+        if: runner.environment == 'github-hosted'
+        run: |
+          set -euo pipefail
+          sudo fallocate -l 12G /swapfile-refresh
+          sudo chmod 600 /swapfile-refresh
+          sudo mkswap /swapfile-refresh >/dev/null
+          sudo swapon /swapfile-refresh
+          free -h
+
       - name: Install Rust toolchain from rust-toolchain.toml
         run: |
           set -euo pipefail
@@ -168,7 +180,11 @@ jobs:
           fi
           echo "credential names written: $(cut -d= -f1 .env.pipeline | tr '\n' ' ')"
 
+      # The release profile is tuned for the size of the browser build; this
+      # job wants speed.
       - name: Build the pipeline
+        env:
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: "3"
         run: cargo build --release --locked -p aetrain-pipeline
 
       # Honours sha256 pins in the manifest (a mismatch is a hard error naming
@@ -260,6 +276,8 @@ jobs:
           args=(run --manifest "$MANIFEST" --target "$TARGET" --cache-root "$CACHE_ROOT"
                 --output-root data/build/stage1 --dataset-out dist-data)
           [ "$HAS_PREVIOUS" = "true" ] && args+=(--previous-runtime previous-runtime)
+          # Fail with an error in the log before the machine itself gives up.
+          [ "$RUNNER_ENVIRONMENT" = "github-hosted" ] && ulimit -v $((26 * 1024 * 1024))
           target/release/aetrain-pipeline "${args[@]}"
           df -h . | tail -n 1
 
