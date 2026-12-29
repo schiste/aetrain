@@ -136,16 +136,34 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
         <h2>Plan journey</h2>
         <button aria-label="Close journey planner" onclick=${() => dialog.close()}>×</button>
       </header>
-      <nav aria-label="Journey tools">
-        ${tabs.map((t) => html`<button onclick=${() => go(t)}>${t}</button>`)}
+      <nav aria-label="Journey tools" onkeydown=${moveTool}>
+        ${tabs.map((t) => html`<button aria-controls="journey-view" onclick=${() => go(t)}>${t}</button>`)}
       </nav>
       <output role="status">${storage.unavailable ? "Saved data unavailable. Changes stay in this tab." : ""}</output>
-      <section tabindex="-1"></section>`
+      <section id="journey-view" tabindex="-1"></section>`
   );
   const body = required(dialog.querySelector("section"), "journey panel");
+  function moveTool(event: KeyboardEvent) {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    const tools = Array.from(dialog.querySelectorAll<HTMLButtonElement>("nav button"));
+    const index = tools.findIndex(button => button === event.target);
+    if (index < 0) return;
+    let target: number;
+    switch (event.key) {
+      case "Home": target = 0; break;
+      case "End": target = tabs.length - 1; break;
+      case "ArrowLeft": target = (index + tabs.length - 1) % tabs.length; break;
+      case "ArrowRight": target = (index + 1) % tabs.length; break;
+      default: return;
+    }
+    event.preventDefault();
+    // Move focus only. Reading adjacent tool names must not cancel a train search.
+    required(tools[target], "journey tool").focus();
+  }
   function go(next: Tab, index = p.at) {
     stopTimetable(p);
     tab = next;
+    body.setAttribute("aria-label", tab);
     if (guideState.phase === "idle") enrich();
     limit = 10;
     p.at = Math.max(0, Math.min(index, trip.length - 2));
@@ -236,14 +254,17 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
           : "Pick a city to see how far you can travel by rail."}</p>
       <div class="jr-row">
         <button class="primary" onclick=${search}>Search cities</button>
-        ${trip.length
-          ? html`<button onclick=${() => go("Explore")}>Explore nearby</button>`
-          : trains
-            ? pairs.map(pair => html`<button onclick=${() => start(pair.map(c => c.id))}>
-                ${pair.map(c => c.name).join(" → ")}
-              </button>`)
-            : cities.map(c => html`<button onclick=${() => start([c.id])}>${c.name}</button>`)}
-      </div>`;
+        ${first ? html`<button onclick=${() => go("Explore")}>Explore nearby</button>` : null}
+      </div>
+      ${first ? null : html`<div class="jr-starters">
+        ${trains
+          ? pairs.map(pair => html`<button onclick=${() => start(pair.map(c => c.id))}>
+              ${pair.map(c => c.name).join(" → ")}<span aria-hidden="true">→</span>
+            </button>`)
+          : cities.map(c => html`<button onclick=${() => start([c.id])}>
+              ${c.name}<small>${c.country}</small><span aria-hidden="true">+</span>
+            </button>`)}
+      </div>`}`;
   }
   const destinations = createExplorer(ctx.graph);
   function explore() {
@@ -252,7 +273,7 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
     const times = ctx.store.getState().distFromLast;
     const { count, curated, nonStop } = destinations({ trip, times, nearby, direct, hours });
     return html`<h3>From ${name(origin)}</h3>
-      <div class="jr-row">
+      <div class="jr-filters" role="group" aria-label="Maximum travel time and direct routes">
         ${[2, 4, 6, 8].map(
           (n) =>
             html`<button
@@ -270,14 +291,15 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
           aria-pressed=${String(direct)}
           onclick=${() => {
             direct = !direct;
+            limit = 10;
             draw();
           }}
         >
           Direct only
         </button>
       </div>
-      <p>
-        ${formatCount(count)} destinations within ${hours}h · estimated rail time.
+      <p aria-live="polite">
+        ${formatCount(count)} ${count === 1 ? "destination" : "destinations"} within ${hours}h · estimated rail time.
         ${direct
           ? "Only routes marked direct in the map data."
           : "Check the timetable for transfers and waiting time."}
@@ -295,19 +317,28 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
         ><button onclick=${search}>Search cities</button>
       </div>
       ${guideState.phase === "fallback" || guideState.phase === "loading" ? html`<p>${guideStatus()}</p>` : null}
-      ${curated.slice(0, limit).map(
-        ({ id, t }) =>
-          html`<article>
-            <div class="jr-row">
-              <strong>${name(id)}</strong><small>${city(id).country}</small><b>${duration(t)}</b
-              ><button onclick=${() => insert(id)}>+ Add</button>
-            </div>
-            ${(nearby.get(id) ?? [])
-              .slice(0, 2)
-              .map((s) => s.title)
-              .join(" · ")}
-          </article>`
-      )}
+      ${!curated.length ? html`<article>
+        <strong>No new stops match these filters</strong>
+        <p>${direct ? "Include routes with changes to see more options." : "Try a longer journey or search for a city by name."}</p>
+        ${direct || hours < 8 ? html`<button onclick=${() => {
+          direct = false;
+          hours = 8;
+          limit = 10;
+          draw();
+          body.querySelector<HTMLButtonElement>(".jr-filters [aria-pressed=true]")?.focus();
+        }}>Show all routes within 8h</button>` : null}
+      </article>` : null}
+      <div class="jr-destinations">
+        ${curated.slice(0, limit).map(({ id, t }) => {
+          const highlights = nearby.get(id)?.slice(0, 2).map(s => s.title).join(" · ");
+          return html`<article>
+            <div><strong>${name(id)}</strong><small>${city(id).country}</small></div>
+            <b>${duration(t)}</b>
+            <button aria-label=${"Add " + name(id) + " to trip"} onclick=${() => insert(id)}>+ Add</button>
+            ${highlights ? html`<p>${highlights}</p>` : null}
+          </article>`;
+        })}
+      </div>
       ${more(curated.length)}`;
   }
   function more(count: number) {
@@ -338,27 +369,22 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
     const departure = planned[0]?.[0].depart;
     const arrival = planned.at(-1)?.at(-1)?.arrive;
     const previousOrder = undo;
-    return html`<h3>${trip.length} stops</h3>
-      <p>
-        ${count} of ${planned.length} legs
-        scheduled${count === planned.length && departure !== undefined && arrival !== undefined
-          ? " · " +
-            duration(Math.round((arrival - departure) / 60000)) +
-            " including stays"
-          : ""}
-      </p>
-      ${count < planned.length
-        ? html`<button
-            class="primary"
-            onclick=${() =>
-              go(
-                "Trains",
-                planned.findIndex((r) => !r)
-              )}
-          >
-            Plan next leg
-          </button>`
-        : null}
+    const next = planned.findIndex(rides => !rides);
+    const total = state.segments.reduce((sum, segment) => sum + (segment?.time ?? 0), 0);
+    const complete = count === planned.length && departure !== undefined && arrival !== undefined;
+    const timing = complete
+      ? duration(Math.round((arrival - departure) / 60000)) + " including stays"
+      : state.segments.length === planned.length && state.segments.every(Boolean)
+        ? duration(total) + " estimated travel time"
+        : "Some stops have no rail connection";
+    return html`<div class="jr-overview">
+        <h3>${trip.length} stops</h3>
+        <span>${timing}</span>
+      </div>
+      <p>${count === planned.length
+        ? "All trains selected. Compare ticket and pass prices in Tickets."
+        : planned.length === 1 ? "Choose a departure to see exact times." :
+          count + " of " + planned.length + " legs scheduled. Estimates exclude waiting time."}</p>
       ${best
         ? html`<article>
             <b>Save about ${duration(best.saving)} by rail</b>
@@ -369,45 +395,44 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
           </article>`
         : null}
       ${previousOrder ? html`<button onclick=${() => apply(previousOrder)}>Undo reordering</button>` : null}
-      <p>
-        ${trip.length < 4
-          ? "Add two intermediate stops to compare stop orders."
-          : trip.length > 12
-            ? "Automatic ordering supports up to 12 stops."
-            : best
-              ? "First and last stops stay fixed."
-              : "No shorter order found with these endpoints."}
-        Times exclude waiting. Changing stops can change your train choices.
-      </p>
-      ${trip.slice(1).map((id, i) => {
-        const segment = state.segments[i],
-          rides = data.rides[p.leg(i)];
-        return html`<article>
-          <div class="jr-row">
-            <strong>${name(required(trip[i], "departure city"))} → ${name(id)}</strong
-            ><b
-              >${rides
-                ? duration(Math.round((lastRide(rides).arrive - rides[0].depart) / 60000))
-                : segment
-                  ? "≈ " + duration(segment.time)
-                  : "No route"}</b
-            >
-          </div>
-          ${rides ? summary(rides) : null}
-          <div class="jr-row">
-            <button onclick=${() => go("Trains", i)}>${rides ? "Change train" : "Find trains"}</button>
-            <button onclick=${() => go("Places", i)}>Find detours</button>
-            <button
-              onclick=${() => {
-                dialog.close();
-                ctx.search.requestInsertAt(i + 1);
-              }}
-            >
-              Insert stop
-            </button>
-          </div>
-        </article>`;
-      })}<button onclick=${search}>+ Add destination</button>`;
+      ${trip.length >= 4 ? html`<p>${trip.length > 12
+        ? "Automatic ordering supports up to 12 stops."
+        : best ? "The first and last stops stay fixed. Reordering can change your train choices."
+          : "No shorter order found with these endpoints."}</p>` : null}
+      <ol class="jr-itinerary">
+        ${trip.map((id, i) => {
+          const to = trip[i + 1];
+          const segment = state.segments[i];
+          const rides = planned[i];
+          return html`<li>
+            <div class="jr-stop">
+              <span aria-hidden="true">${i + 1}</span><strong>${name(id)}</strong><small>${city(id).country}</small>
+            </div>
+            ${to ? html`<article aria-label=${name(id) + " to " + name(to)}>
+              <div class="jr-leg">
+                <strong>To ${name(to)}</strong>
+                <b>${rides ? duration(Math.round((lastRide(rides).arrive - rides[0].depart) / 60000))
+                  : segment ? "≈ " + duration(segment.time) : "No route"}</b>
+              </div>
+              ${rides ? summary(rides) : null}
+              <div class="jr-row">
+                <button class=${i === next ? "primary" : null} onclick=${() => go("Trains", i)}>
+                  ${rides ? "Change train" : "Find trains"}
+                </button>
+                <button onclick=${() => go("Places", i)}>Find detours</button>
+                <button onclick=${() => {
+                  dialog.close();
+                  ctx.search.requestInsertAt(i + 1);
+                }}>Insert stop</button>
+              </div>
+            </article>` : null}
+          </li>`;
+        })}
+      </ol>
+      <div class="jr-row">
+        <button onclick=${search}>+ Add destination</button>
+        ${complete ? html`<button class="primary" onclick=${() => go("Tickets")}>Compare prices</button>` : null}
+      </div>`;
   }
   function summary(rides: RideOption) {
     const a = rides[0],
