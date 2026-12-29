@@ -415,15 +415,7 @@ impl RailGeometryNetwork {
     /// place) from a Geofabrik `.osm.pbf` extract. See
     /// [`crate::osm_pbf::is_out_of_service_railway_track`].
     pub fn load_geofabrik_out_of_service_railways_pbf(path: &Path) -> Result<Self> {
-        let polylines = crate::osm_pbf::read_out_of_service_railway_lines(path)?
-            .into_iter()
-            .map(|line| {
-                line.into_iter()
-                    .filter_map(|(lat, lon)| validate_lat_lon(lat, lon).ok())
-                    .collect::<Vec<_>>()
-            })
-            .filter(|line| line.len() >= 2)
-            .collect::<Vec<_>>();
+        let polylines = read_out_of_service_polylines(path)?;
         Ok(build_network_from_polylines(&polylines))
     }
 
@@ -861,6 +853,49 @@ impl RailGeometryNetwork {
     }
 }
 
+/// File name suffix of a published railway-only extract (see
+/// [`crate::rail_extracts`]), which uses the sidecar layout.
+pub(crate) const RAIL_EXTRACT_SUFFIX: &str = ".rail.bin.gz";
+
+pub(crate) fn is_rail_extract(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.ends_with(RAIL_EXTRACT_SUFFIX))
+}
+
+/// Reduces a Geofabrik GeoPackage or `.osm.pbf` to the polylines the loaders
+/// read from it, and returns their number.
+pub(crate) fn write_rail_extract(upstream: &Path, output: &Path) -> Result<usize> {
+    let is_pbf = upstream
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("pbf"));
+    let polylines = if is_pbf {
+        (read_out_of_service_polylines(upstream)?, Vec::new())
+    } else {
+        read_geofabrik_railway_polylines(upstream)?
+    };
+    write_railway_sidecar(output, &polylines)?;
+    if read_railway_sidecar(output)? != polylines {
+        bail!("rail extract {} does not read back", output.display());
+    }
+    Ok(polylines.0.len() + polylines.1.len())
+}
+
+fn read_out_of_service_polylines(path: &Path) -> Result<Vec<Vec<GeoPoint>>> {
+    if is_rail_extract(path) {
+        return Ok(read_railway_sidecar(path)?.0);
+    }
+    Ok(crate::osm_pbf::read_out_of_service_railway_lines(path)?
+        .into_iter()
+        .map(|line| {
+            line.into_iter()
+                .filter_map(|(lat, lon)| validate_lat_lon(lat, lon).ok())
+                .collect::<Vec<_>>()
+        })
+        .filter(|line| line.len() >= 2)
+        .collect())
+}
+
 /// Railway polylines of one Geofabrik GeoPackage, split into the supported
 /// network and the light-rail-tagged layer.
 type GeofabrikRailwayPolylines = (Vec<Vec<GeoPoint>>, Vec<Vec<GeoPoint>>);
@@ -877,6 +912,9 @@ type GeofabrikRailwayPolylines = (Vec<Vec<GeoPoint>>, Vec<Vec<GeoPoint>>);
 /// so the cache keeps the zip and a few MB of track instead of the full
 /// extract.
 fn read_geofabrik_railway_polylines(path: &Path) -> Result<GeofabrikRailwayPolylines> {
+    if is_rail_extract(path) {
+        return read_railway_sidecar(path);
+    }
     let is_zip = path
         .extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"));
@@ -1908,7 +1946,7 @@ fn filter_local_snap_candidates(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use rusqlite::Connection;
     use std::fs;
@@ -2402,6 +2440,42 @@ mod tests {
     }
 
     #[test]
+    fn rail_extracts_load_the_same_tracks_as_the_upstream_files() {
+        let gpkg = write_test_gpkg().expect("gpkg should be created");
+        let pbf = crate::test_util::unique_temp_path("aetrain-extract").with_extension("osm.pbf");
+        crate::osm_pbf::test_pbf::write_test_pbf(
+            &pbf,
+            &[(1, 47.2, 7.1), (2, 47.25, 7.2), (3, 47.3, 7.3)],
+            &[crate::osm_pbf::test_pbf::TestWay {
+                id: 1,
+                refs: &[1, 2, 3],
+                tags: &[("railway", "construction"), ("construction", "rail")],
+            }],
+        );
+        for upstream in [&gpkg, &pbf] {
+            let extract = crate::test_util::unique_temp_path("aetrain-extract")
+                .with_added_extension("rail.bin.gz");
+            assert_eq!(write_rail_extract(upstream, &extract).expect("extract"), 1);
+            if upstream == &gpkg {
+                assert_eq!(
+                    read_geofabrik_railway_polylines(&extract).unwrap(),
+                    read_geofabrik_railway_polylines(upstream).unwrap()
+                );
+            } else {
+                assert_eq!(
+                    read_out_of_service_polylines(&extract).unwrap(),
+                    read_out_of_service_polylines(upstream).unwrap()
+                );
+            }
+            fs::write(&extract, b"truncated").unwrap();
+            assert!(read_geofabrik_railway_polylines(&extract).is_err());
+            fs::remove_file(extract).unwrap();
+        }
+        fs::remove_file(gpkg).unwrap();
+        fs::remove_file(pbf).unwrap();
+    }
+
+    #[test]
     fn geofabrik_fclass_filter_keeps_heavy_rail_and_rack_only() {
         for kept in ["rail", "narrow_gauge", "rack"] {
             assert!(geofabrik_fclass_is_supported_railway(kept), "{kept}");
@@ -2645,7 +2719,7 @@ mod tests {
         Ok(path)
     }
 
-    fn write_test_gpkg() -> Result<std::path::PathBuf> {
+    pub(crate) fn write_test_gpkg() -> Result<std::path::PathBuf> {
         let path = crate::test_util::unique_temp_path("aetrain-rail-test").with_extension("gpkg");
         let connection = Connection::open(&path)
             .with_context(|| format!("failed to create {}", path.display()))?;

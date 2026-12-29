@@ -2,14 +2,17 @@ use std::{
     collections::HashSet,
     env,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use aetrain_normalize::{
-    DEFAULT_ENV_FILE, DEFAULT_LOCK_FILE, FetchOptions, FetchStatus, FetchedSource, LayoutOptions,
-    ManualOverrideRegistry, PipelineArtifactManifest, PipelineBuildOptions, PipelineEnv,
-    SourceManifest, TargetDefinition, build_dataset_layout, build_dataset_layout_with,
-    build_pipeline_target_with_options, enrich_web_artifact_dir, fetch_sources_with_options,
-    resolve_cached_sources, sync_web_debug_artifacts, verify_cached_sources,
+    DEFAULT_DATA_PUBLIC_URL, DEFAULT_ENV_FILE, DEFAULT_LOCK_FILE, FetchOptions, FetchStatus,
+    FetchedSource, LayoutOptions, ManualOverrideRegistry, PipelineArtifactManifest,
+    PipelineBuildOptions, PipelineEnv, RAIL_EXTRACTS_LOCK_FILE, RailExtractsLock, SourceManifest,
+    TargetDefinition, build_dataset_layout, build_dataset_layout_with,
+    build_pipeline_target_with_options, build_rail_extracts, enrich_web_artifact_dir,
+    fetch_sources_with_options, is_upstream_map, resolve_cached_sources, sync_web_debug_artifacts,
+    verify_cached_sources,
 };
 use anyhow::{Context, Result, bail};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -24,6 +27,10 @@ fn main() -> Result<()> {
     }
 }
 
+/// Pause between Geofabrik downloads: its free server refuses clients that
+/// request many large files in a row.
+const UPSTREAM_MAP_PAUSE: Duration = Duration::from_secs(60);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Command {
     Run,
@@ -33,6 +40,8 @@ enum Command {
     Layout,
     /// Re-derive itinerary edge attributes on an exported web artifact dir.
     EnrichEdges,
+    /// Reduce the cached Geofabrik maps to railway-only files for R2.
+    RailExtracts,
 }
 
 /// Result of argument parsing. `parse` never exits the process; `main`
@@ -68,6 +77,8 @@ struct Args {
     data_dir: PathBuf,
     force: bool,
     locked: bool,
+    /// Use the full Geofabrik maps instead of the published rail extracts.
+    upstream_maps: bool,
 }
 
 impl Args {
@@ -99,6 +110,7 @@ impl Args {
             data_dir: PathBuf::from("apps/web/public/data/production"),
             force: false,
             locked: false,
+            upstream_maps: false,
         };
 
         let mut index = 0usize;
@@ -133,6 +145,8 @@ impl Args {
                     parsed.layout_input = Some(PathBuf::from(Self::value(&args, &mut index, flag)?))
                 }
                 "enrich-edges" => parsed.command = Command::EnrichEdges,
+                "rail-extracts" => parsed.command = Command::RailExtracts,
+                "--upstream-maps" => parsed.upstream_maps = true,
                 "--data-dir" => {
                     parsed.data_dir = PathBuf::from(Self::value(&args, &mut index, flag)?)
                 }
@@ -197,7 +211,15 @@ fn run(args: Args) -> Result<()> {
         println!("enriched {}: {stats:#?}", args.data_dir.display());
         return Ok(());
     }
-    let manifest = SourceManifest::load(&args.manifest_path)?;
+    let mut manifest = SourceManifest::load(&args.manifest_path)?;
+    if matches!(args.command, Command::RailExtracts) {
+        return rail_extracts(&manifest, &args);
+    }
+    if !args.upstream_maps
+        && let Some(extracts) = RailExtractsLock::load(&rail_extracts_lock_path(&args))?
+    {
+        extracts.apply(&mut manifest)?;
+    }
     // Validate the requested closure before checking credentials. Falling back
     // to the entire manifest could obscure a target error in locked mode.
     let scope = manifest.resolve_target_closure(&args.target_ids)?;
@@ -212,7 +234,10 @@ fn run(args: Args) -> Result<()> {
     match args.command {
         Command::Layout => unreachable!("handled above"),
         Command::Fetch => {
-            let scoped_manifest = fetch_manifest_scope(&manifest, &args.target_ids)?;
+            let mut scoped_manifest = fetch_manifest_scope(&manifest, &args.target_ids)?;
+            if args.upstream_maps {
+                scoped_manifest.sources.retain(is_upstream_map);
+            }
             let fetched = fetch_sources_with_options(
                 &scoped_manifest,
                 &args.cache_root,
@@ -233,6 +258,7 @@ fn run(args: Args) -> Result<()> {
             Ok(())
         }
         Command::EnrichEdges => unreachable!("handled before the manifest is loaded"),
+        Command::RailExtracts => unreachable!("handled right after the manifest is loaded"),
         Command::Run => {
             // Fetch must walk the full target closure (an aggregate
             // target like europe-validated has source_ids=[] but
@@ -255,10 +281,48 @@ fn run(args: Args) -> Result<()> {
     }
 }
 
+/// Builds the extracts from maps already in the cache and rewrites their lock.
+fn rail_extracts(manifest: &SourceManifest, args: &Args) -> Result<()> {
+    let output = args
+        .dataset_out
+        .as_ref()
+        .context("rail-extracts requires --dataset-out <output root>")?;
+    let mut maps = fetch_manifest_scope(manifest, &args.target_ids)?;
+    maps.sources.retain(is_upstream_map);
+    let cached = resolve_cached_sources(&maps, &args.cache_root)?;
+    let public_url = env::var("AETRAIN_DATA_PUBLIC_URL")
+        .ok()
+        .filter(|url| !url.is_empty())
+        .unwrap_or_else(|| DEFAULT_DATA_PUBLIC_URL.to_string());
+    let extracts = build_rail_extracts(&cached, output, &public_url)?;
+    let lock_path = rail_extracts_lock_path(args);
+    extracts.save(&lock_path)?;
+    println!(
+        "rail extracts {}: {} files, {} bytes -> {}\nlock: {}",
+        extracts.version,
+        extracts.extracts.len(),
+        extracts.extracts.iter().map(|e| e.size).sum::<u64>(),
+        output.display(),
+        lock_path.display()
+    );
+    Ok(())
+}
+
+fn rail_extracts_lock_path(args: &Args) -> PathBuf {
+    args.manifest_path.with_file_name(RAIL_EXTRACTS_LOCK_FILE)
+}
+
 /// Options for fetching; `--locked` makes the fetch verify pins and the lock file.
 fn fetch_options(args: &Args, env: &PipelineEnv) -> FetchOptions {
     FetchOptions {
-        lock_path: Some(lock_path(args)),
+        // The lock records the sources normal runs use, so a map update that
+        // reads Geofabrik directly must not rewrite it.
+        lock_path: (!args.upstream_maps).then(|| lock_path(args)),
+        pause_between_downloads: if args.upstream_maps {
+            UPSTREAM_MAP_PAUSE
+        } else {
+            Duration::ZERO
+        },
         force: args.force,
         locked: args.locked,
         env: env.clone(),
@@ -481,7 +545,7 @@ fn print_build_summary(artifacts: &[PipelineArtifactManifest]) {
 fn help_text() -> String {
     [
         "Usage:",
-        "  cargo run -p aetrain-pipeline -- [run|fetch|build|enrich-edges] [options]",
+        "  cargo run -p aetrain-pipeline -- [run|fetch|build|rail-extracts|enrich-edges] [options]",
         "",
         "Options:",
         "  --manifest PATH         Manifest file (default: data/manifests/stage1.sources.toml)",
@@ -499,6 +563,11 @@ fn help_text() -> String {
         "  layout --input FLAT --dataset-out DIR [--tile-target-bytes N] [--boot-only]",
         "                          Convert a flat web-debug dir to the versioned layout",
         "  --data-dir DIR          enrich-edges: exported web artifact dir (default: apps/web/public/data/production)",
+        "  --upstream-maps         Use the full Geofabrik maps, not the published rail extracts;",
+        "                          fetch then downloads only those maps, slowly, and can be resumed",
+        "  rail-extracts --dataset-out DIR",
+        "                          Reduce the cached Geofabrik maps to railway-only files and",
+        "                          rewrite rail-extracts.lock.toml next to the manifest",
         "  --force                 Force source re-download during fetch/run",
         "  --locked                Require sha256 pins on every source and verify them (and",
         "                          data/manifests/sources.lock.toml) during fetch/run/build;",
@@ -647,6 +716,21 @@ web_debug_export = true
         assert!(!options.force);
         assert!(!fetch_options(&parse_args(&["fetch"]), &PipelineEnv::default()).locked);
         assert!(help_text().contains("--locked"));
+    }
+
+    #[test]
+    fn upstream_maps_never_rewrite_the_source_lock() {
+        let args = parse_args(&["fetch", "--upstream-maps"]);
+        assert!(args.upstream_maps);
+        let options = fetch_options(&args, &PipelineEnv::default());
+        assert_eq!(options.lock_path, None);
+        assert_eq!(options.pause_between_downloads, UPSTREAM_MAP_PAUSE);
+        let args = parse_args(&["rail-extracts", "--manifest", "x/m.toml"]);
+        assert_eq!(args.command, Command::RailExtracts);
+        assert_eq!(
+            rail_extracts_lock_path(&args),
+            PathBuf::from("x/rail-extracts.lock.toml")
+        );
     }
 
     #[test]

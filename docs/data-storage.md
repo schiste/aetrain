@@ -40,6 +40,9 @@ Rules:
 - Old versions stay in the bucket for rollback (re-point `current.json` with
   `scripts/rollback-dataset.sh`, see [data-refresh.md](./data-refresh.md)).
   Delete old versions with `wrangler r2 object delete` when space matters.
+- `rail-extracts/<version>/` in the same bucket is a pipeline input, not part of
+  a dataset: the railway tracks that the weekly refresh reads instead of the
+  full Geofabrik maps (see [data-refresh.md](./data-refresh.md#map-data)).
 
 ## Producing the layout
 

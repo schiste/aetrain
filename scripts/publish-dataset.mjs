@@ -221,8 +221,8 @@ async function main() {
   const layout = loadLayout(args.input);
   const { manifest, current } = layout;
   const prefix = current.base_path;
-  if (prefix.startsWith("departures/") && args.moveCurrent) {
-    throw new Error("Departure indexes require --no-current to preserve the rail dataset pointer");
+  if (!prefix.startsWith("datasets/") && args.moveCurrent) {
+    throw new Error("Departure indexes and rail extracts require --no-current to preserve the rail dataset pointer");
   }
   console.log(`dataset ${current.dataset_version}: ${manifest.artifact_count} artifacts, ${mb(manifest.total_bytes)} raw`);
   verifyLocal(layout);

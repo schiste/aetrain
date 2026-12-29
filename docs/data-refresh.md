@@ -15,7 +15,8 @@ storage layout is in [data-storage.md](./data-storage.md), the sources in
    `::add-mask::`, the file is mode 600 and deleted at the end).
 3. `aetrain-pipeline fetch` for the target's source closure. Honours `sha256`
    pins (a mismatch is a hard error) and rewrites
-   `data/manifests/sources.lock.toml`. `force_fetch` adds `--force`.
+   `data/manifests/sources.lock.toml`. `force_fetch` adds `--force`. Maps come
+   from R2, not Geofabrik (see "Map data").
 4. `scripts/fetch-previous-runtime.sh` downloads `cities.json` of the
    currently published dataset from the public R2 URL (via `current.json`,
    sha256-checked against its manifest).
@@ -45,6 +46,52 @@ Publishing is on for scheduled runs. For manual runs it is controlled by the
 `publish` input, which defaults to **off**. A manual run with `publish` off
 ends with `publish-dataset.mjs --dry-run` (size and compression plan, no
 network writes).
+
+## Map data
+
+Railway tracks come from OpenStreetMap through Geofabrik. The full files are
+53 GB for the 133 regions, and Geofabrik's free server answers `403` when a
+hosted runner asks for them one after another. The build only reads the
+railway lines, so they are extracted once and stored in R2:
+
+- `rail-extracts/<version>/` in the `aetrain-data` bucket holds one
+  `<source id>.rail.bin.gz` per region. Versions are derived from the content
+  and never change.
+- `data/manifests/rail-extracts.lock.toml` pins the version in use, with the
+  sha256 of every file and the Geofabrik file it was made from. Every pipeline
+  command reads it; a changed or missing file is a hard error, never a silent
+  fallback to Geofabrik.
+- The data is © OpenStreetMap contributors, ODbL 1.0, as is the derived
+  extract. The attribution shown in the app is unchanged.
+
+### Updating the maps
+
+Tracks change slowly, so do this every one to three months, on a machine with
+about 60 GB free. It is not scheduled. From the repository root:
+
+```sh
+# 1. Download changed maps, one at a time with a one-minute pause. If
+#    Geofabrik refuses, wait a few hours and run it again: it resumes.
+cargo run --release -p aetrain-pipeline -- fetch --upstream-maps \
+  --manifest data/manifests/europe.gtfs.sources.toml --target europe-validated
+
+# 2. Extract the railways and rewrite rail-extracts.lock.toml.
+cargo run --release -p aetrain-pipeline -- rail-extracts \
+  --manifest data/manifests/europe.gtfs.sources.toml --target europe-validated \
+  --dataset-out data/build/rail-extracts
+
+# 3. Upload and verify from the public URL (needs `npx wrangler login`).
+node scripts/publish-dataset.mjs --input data/build/rail-extracts --no-current
+```
+
+Then open a PR with the new lock file and run the workflow on that branch with
+`publish` off. Upload before merging: until step 3 succeeds the pinned files do
+not exist. To go back to older maps, revert the lock file; do not delete
+versions that a lock file on `main` still names.
+
+After adding a Geofabrik source to the manifest, run the same steps. A test
+fails while a source has no extract. `--upstream-maps` on `run` or `build` uses
+the full files, for comparing the two.
 
 ## Secrets and variables to create
 
@@ -130,7 +177,7 @@ size of the cache directory.
 | Resource | Estimate | Standard hosted runner | Verdict |
 |---|---|---|---|
 | Wall clock | 1.5-4 h (downloads, NeTEx conversion for Norway, aggregation, brotli of the layout during publish) | 6 h hard limit | Fits, with margin; the job timeout is 345 min. |
-| Disk | roughly 20-30 GB: raw cache 4-8 GB (national GTFS/NeTEx, Geofabrik GPKG extracts), build tree and layout 5-10 GB, cargo target 3-5 GB, brotli staging | ~14 GB free (about 25 GB more after the cleanup step) | Tight. The cleanup step is what makes it feasible; if it still runs out, use a larger runner. |
+| Disk | roughly 20-30 GB: raw cache 4-8 GB (national GTFS/NeTEx, no full maps), build tree and layout 5-10 GB, cargo target 3-5 GB, brotli staging | ~14 GB free (about 25 GB more after the cleanup step) | Tight. The cleanup step is what makes it feasible; if it still runs out, use a larger runner. |
 | RAM | 8-12 GB peak for the aggregate (Norway's 5.8 GB of XML needs about 250 MB; the aggregate holds every city, station and geometry in memory) | 16 GB on current 4-core Linux runners; 7 GB on older/public-repo images | Probably fits on 16 GB; not on 7 GB. |
 | Cache | raw sources are the large part | 10 GB per repository, LRU eviction | See below. |
 

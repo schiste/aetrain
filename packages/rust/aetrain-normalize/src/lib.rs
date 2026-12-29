@@ -8,6 +8,7 @@ mod gtfs_calendar;
 mod manifest;
 mod osm_pbf;
 mod pipeline;
+mod rail_extracts;
 mod rail_geometry;
 mod service_rules;
 mod sncf;
@@ -52,6 +53,10 @@ pub use pipeline::{
     PipelineBuildSummary, PipelineOutputPaths, PipelineSourceArtifact, StationIdentityReport,
     build_dataset_layout, build_dataset_layout_with, build_pipeline_target,
     build_pipeline_target_with_options, enrich_web_artifact_dir, sync_web_debug_artifacts,
+};
+pub use rail_extracts::{
+    DEFAULT_DATA_PUBLIC_URL, RAIL_EXTRACTS_LOCK_FILE, RailExtract, RailExtractsLock,
+    build_rail_extracts, is_upstream_map,
 };
 pub use service_rules::{ClassifyInput, ServiceRules, TransferConfig};
 pub use sncf::{
