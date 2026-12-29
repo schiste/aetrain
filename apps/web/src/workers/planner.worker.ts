@@ -1,14 +1,16 @@
 import {
   createDiagnostics,
+  elapsedSince,
+  now,
   installRelayHook,
+  serializeWorkerError,
   summarizeError
 } from "../app-shell/diagnostics.ts";
 import { createPlannerModel } from "../engine/planner-core.ts";
 import { createWasmPlannerModel } from "../engine/planner-wasm-adapter.ts";
 import { prewarmWasm } from "../../../../packages/ts/web-bindings/src/index.ts";
 import {
-  PLANNER_WORKER_MESSAGE_TYPES,
-  serializePlannerError
+  PLANNER_WORKER_MESSAGE_TYPES
 } from "../engine/planner-protocol.ts";
 import type {
   PlannerArtifacts,
@@ -202,7 +204,7 @@ async function handleMessage(event: MessageEvent<unknown>) {
     self.postMessage({
       ok: false,
       requestId,
-      error: serializePlannerError(error)
+      error: serializeWorkerError(error)
     });
   }
 }
@@ -241,15 +243,4 @@ function postSuccess(requestId: string, payload: unknown): void {
     requestId,
     payload
   });
-}
-
-function now(): number {
-  if (typeof performance !== "undefined" && typeof performance.now === "function") {
-    return performance.now();
-  }
-  return Date.now();
-}
-
-function elapsedSince(startedAt: number): number {
-  return Math.round((now() - startedAt) * 1000) / 1000;
 }

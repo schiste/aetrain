@@ -2,7 +2,10 @@ import { required } from "../lib/required.ts";
 import { productionData } from "../config/env.ts";
 import {
   createDiagnostics,
+  elapsedSince,
+  now,
   relayDiagnostic,
+  restoreWorkerError,
   summarizeError
 } from "../app-shell/diagnostics.ts";
 import { snapshotBytes, snapshotInfo } from "../data/planner-snapshot.ts";
@@ -23,7 +26,6 @@ import type {
   PlannerTripPlan
 } from "../types/planner-engine.ts";
 import {
-  deserializePlannerError,
   PLANNER_WORKER_MESSAGE_TYPES,
   type PlannerWorkerMessageType,
   type PlannerWorkerResponse
@@ -307,7 +309,7 @@ async function attachPlannerClient(
       return;
     }
 
-    const error = deserializePlannerError(message.error);
+    const error = restoreWorkerError(message.error, "Unknown planner error");
     diagnostics.error("planner worker request failed", {
       request_id: message.requestId,
       request_type: resolver.type,
@@ -481,15 +483,4 @@ function createInlinePlannerClient(
       return model.releaseGeometry(pairs);
     }
   };
-}
-
-function now(): number {
-  if (typeof performance !== "undefined" && typeof performance.now === "function") {
-    return performance.now();
-  }
-  return Date.now();
-}
-
-function elapsedSince(startedAt: number): number {
-  return Math.round((now() - startedAt) * 1000) / 1000;
 }

@@ -126,6 +126,22 @@ export function summarizeError(error: unknown): SummarizedError {
   };
 }
 
+// Wire responses always carry a stack field, including for non-Error throws.
+export function serializeWorkerError(error: unknown) {
+  const summary = summarizeError(error);
+  return { ...summary, stack: summary.stack ?? null };
+}
+
+export function restoreWorkerError(
+  error: Partial<SummarizedError> | null | undefined,
+  fallback: string
+): Error {
+  const restored = new Error(error?.message || fallback);
+  restored.name = error?.name || "Error";
+  if (error?.stack) restored.stack = error.stack;
+  return restored;
+}
+
 function ensureDiagnosticsStore(): DiagnosticsStore {
   const root = globalThis as typeof globalThis & {
     [DIAGNOSTICS_KEY]?: DiagnosticsStore;
@@ -191,6 +207,19 @@ function ensureDiagnosticsStore(): DiagnosticsStore {
   return store;
 }
 
+function startTimer(store: DiagnosticsStore, scope: string, label: string, data?: DiagnosticsData) {
+  const startedAt = now();
+  logEvent(store, "debug", scope, `${label}:start`, data);
+  return (error?: SummarizedError) => {
+    const duration_ms = elapsedSince(startedAt);
+    if (error) {
+      logEvent(store, "error", scope, `${label}:error`, { duration_ms, error, ...data });
+    } else {
+      logEvent(store, "metric", scope, `${label}:end`, { duration_ms, ...data });
+    }
+  };
+}
+
 function timeSync<T>(
   store: DiagnosticsStore,
   scope: string,
@@ -198,21 +227,13 @@ function timeSync<T>(
   fn: () => T,
   data?: DiagnosticsData
 ): T {
-  const startedAt = now();
-  logEvent(store, "debug", scope, `${label}:start`, data);
+  const finish = startTimer(store, scope, label, data);
   try {
     const result = fn();
-    logEvent(store, "metric", scope, `${label}:end`, {
-      duration_ms: elapsedSince(startedAt),
-      ...data
-    });
+    finish();
     return result;
   } catch (error) {
-    logEvent(store, "error", scope, `${label}:error`, {
-      duration_ms: elapsedSince(startedAt),
-      error: summarizeError(error),
-      ...data
-    });
+    finish(summarizeError(error));
     throw error;
   }
 }
@@ -224,21 +245,13 @@ async function timeAsync<T>(
   fn: () => Promise<T>,
   data?: DiagnosticsData
 ): Promise<T> {
-  const startedAt = now();
-  logEvent(store, "debug", scope, `${label}:start`, data);
+  const finish = startTimer(store, scope, label, data);
   try {
     const result = await fn();
-    logEvent(store, "metric", scope, `${label}:end`, {
-      duration_ms: elapsedSince(startedAt),
-      ...data
-    });
+    finish();
     return result;
   } catch (error) {
-    logEvent(store, "error", scope, `${label}:error`, {
-      duration_ms: elapsedSince(startedAt),
-      error: summarizeError(error),
-      ...data
-    });
+    finish(summarizeError(error));
     throw error;
   }
 }
@@ -301,14 +314,14 @@ function shouldEmitToConsole(store: DiagnosticsStore, level: DiagnosticsLevel): 
   return LEVEL_PRIORITY[level] >= LEVEL_PRIORITY[store.consoleLevel];
 }
 
-function now(): number {
+export function now(): number {
   if (typeof performance !== "undefined" && typeof performance.now === "function") {
     return performance.now();
   }
   return Date.now();
 }
 
-function elapsedSince(startedAt: number): number {
+export function elapsedSince(startedAt: number): number {
   return Math.round((now() - startedAt) * 1000) / 1000;
 }
 
