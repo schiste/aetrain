@@ -32,6 +32,7 @@ export function artifactTransport(diagnostics: Diagnostics) {
     let lastError: unknown;
     for (const basePath of basePaths) {
       try {
+        // eslint-disable-next-line no-await-in-loop -- Contact a mirror only after the previous host failed.
         return await fetchJsonFromBasePath(basePath, fileName);
       } catch (error) {
         diagnostics.warn("runtime artifact fetch failed", {
@@ -51,6 +52,7 @@ export function artifactTransport(diagnostics: Diagnostics) {
     let failure: { error: unknown } | undefined;
     for (const basePath of basePaths) {
       try {
+        // eslint-disable-next-line no-await-in-loop -- Contact a mirror only after the previous host failed.
         const json = await fetchJsonFromBasePath(basePath, fileName);
         assertShape(json, `${basePath}${fileName}`);
         return { basePath, json };

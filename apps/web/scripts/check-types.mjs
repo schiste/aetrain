@@ -72,6 +72,7 @@ for (const file of globSync("src/**/*.ts")) {
     if (ts.isCallExpression(node)) {
       const call = node.expression;
       const name = ts.isPropertyAccessExpression(call) ? call.name.text : ts.isIdentifier(call) ? call.text : "";
+      if (name === "fetch" && file.startsWith("src/ui/components/")) issue = "load data outside leaf components";
       if (name === "pipe") issue = "use a pipeline with error handling";
       if (name === "createObjectURL" && !source.text.includes(".revokeObjectURL(")) issue = "missing Blob URL release";
       if (file.startsWith("src/ui/shell/")) {
@@ -85,6 +86,16 @@ for (const file of globSync("src/**/*.ts")) {
       && !source.text.includes(".disconnect(")
       && !(file === "src/map/surface-input.ts" && source.text.includes("ctx.resizeObserver = observer;")
         && readFileSync("src/map/surface-lifecycle.ts", "utf8").includes("ctx.resizeObserver?.disconnect()"))) issue = "missing observer disconnect";
+    if (file.startsWith("src/data/") && ts.isAwaitExpression(node)) {
+      for (let parent = node.parent; parent && !ts.isFunctionLike(parent); parent = parent.parent) {
+        if (!ts.isIterationStatement(parent, false)) continue;
+        const mirror = file === "src/data/artifact-transport.ts" && ts.isForOfStatement(parent)
+          && parent.expression.getText(source) === "basePaths"
+          && source.text.slice(parent.getStart(), node.getStart()).includes("no-await-in-loop");
+        if (!mirror) issue = "overlap independent data requests";
+        break;
+      }
+    }
     if (issue) {
       const { line, character } = source.getLineAndCharacterOfPosition(node.getStart());
       console.error(`${file}:${line + 1}:${character + 1} ${issue}`);

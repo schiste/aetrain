@@ -10,6 +10,11 @@ export default tseslint.config(
     ignores: ["dist/**", "output/playwright/**", "node_modules/**", "playwright-report/**", "test-results/**", "src/ui/attribution/sources.ts"]
   },
   js.configs.recommended,
+  {
+    files: ["src/data/**/*.ts"],
+    ignores: ["src/**/*.test.ts"],
+    rules: { "no-await-in-loop": "error" }
+  },
   ...tseslint.configs.recommended,
   {
     plugins: { "@aetrain": aetrain },
