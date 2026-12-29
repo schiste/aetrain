@@ -63,6 +63,12 @@ for (const file of globSync("src/**/*.ts")) {
       && file === "src/journey/travel.ts" && !/p\.worker\s*!==\s*worker/.test(node.right.getText(source))) {
       issue = "reject late timetable replies from a replaced worker";
     }
+    if (!file.startsWith("src/lib/formatters/")
+      && ((ts.isIdentifier(node) && node.text === "Intl")
+        || (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)
+          && /^toLocale(?:Date|Time)?String$/.test(node.expression.name.text)))) {
+      issue = "keep locale policy in lib/formatters";
+    }
     if (issue) {
       const { line, character } = source.getLineAndCharacterOfPosition(node.getStart());
       console.error(`${file}:${line + 1}:${character + 1} ${issue}`);

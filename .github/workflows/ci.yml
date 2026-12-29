@@ -144,6 +144,9 @@ jobs:
           node scripts/check-architecture.mjs
           npm run check:layers
 
+      - name: Check duplicate policies
+        run: npm run check:clones
+
       - name: Check application type boundaries
         run: node scripts/check-types.mjs
 

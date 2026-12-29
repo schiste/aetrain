@@ -13,7 +13,7 @@ Baseline `schiste/aetrain@60f2a74` (main). Each row runs A discovery and design,
 | 3 | 1 State machines | Red | ✓ | ✓ | ✓ | ✓ |
 | 3 | 7 Error handling | Green | ✓ | ✓ | ✓ | ✓ |
 | 3 | 8 Concurrency | Red | ✓ | ✓ | ✓ | ✓ |
-| 3 | 9 Business rules and semantic drift | Red | | | | |
+| 3 | 9 Business rules and semantic drift | Red | ✓ | ✓ | ✓ | ✓ |
 | 4 | 2 Resource cleanup | Yellow | | | | |
 | 4 | 3 I/O dependencies | Yellow | | | | |
 | 4 | 6 Payloads and projections | Green | | | | |
@@ -385,3 +385,91 @@ The gate identified all eight unkeyed trip operations, the unguarded timetable r
 
 Ten concurrent inserts, reorders, toggles, removals, starters and clears each applied once. Reverse-ordered searches retained the latest result. Ten rounds of ten local CLI writers preserved both cache registries and one shared lock. Four desktop and mobile delayed-delivery checks passed. The import delay test blocks service workers so Playwright can hold the module request. Both TS projects, 56 web test files, lint, fixture budgets and the new gates passed. Reviewed retry after failed edits, overlap of distinct operations, lock acquisition order, read-only snapshot consistency and unchanged worker envelopes.
 Rust workspace formatting, 514 tests and Clippy with warnings denied passed.
+
+## 9 · A · Policy and duplication manifest
+
+jscpd identified 124 candidate pairs, 1,695 duplicated lines in 64,633 production lines (2.6%). The unfiltered Rust scan included unit test fixtures. The production scan removes test-only modules, standalone test files and generated attribution. Pair numbers below are starting lines in the pre-change production files. TS paths are relative to apps/web.
+
+Planner review (GPT-6) approved pure policy helpers with existing callers as adapters. Preserve exact identifier generation, errors, route orientation, station and cross-border rules, schema names, GTFS local time, signed URL handling and display precision. Share report construction only after classification. Keep separate strategies where the decision conditions differ. No payment or authorization endpoints.
+
+| Location | Risk and approved target |
+| --- | --- |
+| src/engine/planner-core.ts:72,87 and src/ui/runtime/format.ts:15,30,55 | Identical time and distance logic may drift. Extract duration and distance functions and preserve the special zero-hour leg label. |
+| src/journey/travel.ts:294, timetable.ts:43–57, timetable-contracts.ts:56, panel.ts:92,302, ui/runtime/trip-copy.ts:67, ui/components/ae-stats.ts:70, data/country-label.ts:11–13 | Scattered locale rules. Centralize in lib/formatters and retain time-zone validation. |
+| aetrain-normalize/src/credentials.rs:346 and booking.rs:198 | Duplicate RFC 3986 byte escaping. Use one encoder for identical unreserved sets. |
+| aetrain-registry/src/pilot.rs:309,334, slice.rs:217, fr_authority.rs:544,624 | Divergent slugs or bounding boxes would change stable identities. Use shared pure functions. |
+| aetrain-normalize/src/pipeline/aggregate_reject.rs:228,360, quarantine.rs:130,530, adapters.rs:312,434, sncf.rs:4165–4360 | Repeated remapping, rejection, reporting and filtering can drop different cities or edges. Share mechanics and retain classification-specific decisions. |
+| src/data/runtime-data.ts:556 and workers/runtime-data.worker.ts:396, app-shell/diagnostics.ts:117 and engine/planner-protocol.ts:33 | Duplicated fallback and error policy could diverge across worker and inline paths. Extract common helpers. |
+
+### Clone evidence by file pair
+
+- `packages/rust/aetrain-dataset/src/lib.rs` and `packages/rust/aetrain-normalize/src/pipeline/artifacts.rs` at 288 ↔ 137
+- `packages/rust/aetrain-domain/src/lib.rs` at 69 ↔ 99
+- `packages/rust/aetrain-domain/src/lib.rs` and `packages/rust/aetrain-registry/src/schema.rs` at 323 ↔ 87
+- `packages/rust/aetrain-netex/src/xml.rs` at 201 ↔ 232
+- `packages/rust/aetrain-normalize/src/booking.rs` and `packages/rust/aetrain-normalize/src/service_rules.rs` at 81 ↔ 161
+- `packages/rust/aetrain-normalize/src/fetch.rs` at 537 ↔ 777
+- `packages/rust/aetrain-normalize/src/manifest.rs` and `packages/rust/aetrain-registry/src/manifest.rs` at 206 ↔ 72, 529 ↔ 125, 565 ↔ 160, 583 ↔ 178
+- `packages/rust/aetrain-normalize/src/pipeline/adapters.rs` at 312 ↔ 434, 347 ↔ 462, 375 ↔ 490
+- `packages/rust/aetrain-normalize/src/pipeline/aggregate_authority.rs` at 133 ↔ 192
+- `packages/rust/aetrain-normalize/src/pipeline/aggregate_bundle.rs` and `packages/rust/aetrain-normalize/src/pipeline/export.rs` at 136 ↔ 49
+- `packages/rust/aetrain-normalize/src/pipeline/aggregate_bundle.rs` and `packages/rust/aetrain-normalize/src/pipeline/mod.rs` at 127 ↔ 286
+- `packages/rust/aetrain-normalize/src/pipeline/aggregate_merge.rs` and `packages/rust/aetrain-normalize/src/pipeline/registry_overlay.rs` at 370 ↔ 72
+- `packages/rust/aetrain-normalize/src/pipeline/aggregate_reject.rs` at 3 ↔ 58, 5 ↔ 294, 6 ↔ 213, 10 ↔ 135, 24 ↔ 79, 30 ↔ 180, 39 ↔ 94, 210 ↔ 342, 228 ↔ 360, 262 ↔ 394
+- `packages/rust/aetrain-normalize/src/pipeline/aggregate_reject.rs` and `packages/rust/aetrain-normalize/src/pipeline/authority_defects.rs` at 217 ↔ 287
+- `packages/rust/aetrain-normalize/src/pipeline/aggregate_reject.rs` and `packages/rust/aetrain-normalize/src/pipeline/authority_gaps.rs` at 217 ↔ 295
+- `packages/rust/aetrain-normalize/src/pipeline/aggregate_reject.rs` and `packages/rust/aetrain-normalize/src/pipeline/route_geometry.rs` at 216 ↔ 108
+- `packages/rust/aetrain-normalize/src/pipeline/authority.rs` at 55 ↔ 143, 162 ↔ 188, 225 ↔ 288
+- `packages/rust/aetrain-normalize/src/pipeline/authority_defects.rs` at 95 ↔ 155, 155 ↔ 259
+- `packages/rust/aetrain-normalize/src/pipeline/authority_defects.rs` and `packages/rust/aetrain-normalize/src/pipeline/authority_gaps.rs` at 283 ↔ 291, 323 ↔ 332, 363 ↔ 390
+- `packages/rust/aetrain-normalize/src/pipeline/authority_defects.rs` and `packages/rust/aetrain-normalize/src/pipeline/cleanup.rs` at 431 ↔ 10
+- `packages/rust/aetrain-normalize/src/pipeline/authority_gaps.rs` at 126 ↔ 202
+- `packages/rust/aetrain-normalize/src/pipeline/city_identity.rs` and `packages/rust/aetrain-normalize/src/pipeline/cross_border.rs` at 268 ↔ 35
+- `packages/rust/aetrain-normalize/src/pipeline/cleanup.rs` at 95 ↔ 465, 117 ↔ 165, 117 ↔ 193, 118 ↔ 276, 185 ↔ 208, 367 ↔ 449, 387 ↔ 467
+- `packages/rust/aetrain-normalize/src/pipeline/cleanup.rs` and `packages/rust/aetrain-normalize/src/pipeline/quarantine.rs` at 9 ↔ 301, 10 ↔ 53, 10 ↔ 177, 10 ↔ 496
+- `packages/rust/aetrain-normalize/src/pipeline/merge_records.rs` at 113 ↔ 122, 140 ↔ 165
+- `packages/rust/aetrain-normalize/src/pipeline/merge_records.rs` and `packages/rust/aetrain-normalize/src/sncf.rs` at 24 ↔ 4865
+- `packages/rust/aetrain-normalize/src/pipeline/name_matching.rs` and `packages/rust/aetrain-normalize/src/sncf.rs` at 172 ↔ 4713, 346 ↔ 4669
+- `packages/rust/aetrain-normalize/src/pipeline/quality_report.rs` at 179 ↔ 191, 179 ↔ 203
+- `packages/rust/aetrain-normalize/src/pipeline/quality_report.rs` and `packages/rust/aetrain-normalize/src/pipeline/quarantine.rs` at 79 ↔ 183
+- `packages/rust/aetrain-normalize/src/pipeline/quarantine.rs` at 44 ↔ 168, 52 ↔ 495, 111 ↔ 199, 111 ↔ 511, 130 ↔ 530, 145 ↔ 224
+- `packages/rust/aetrain-normalize/src/pipeline/report_types.rs` at 251 ↔ 382, 654 ↔ 722
+- `packages/rust/aetrain-normalize/src/pipeline/route_geometry.rs` and `packages/rust/aetrain-normalize/src/sncf.rs` at 644 ↔ 2361
+- `packages/rust/aetrain-normalize/src/pipeline/service_graph.rs` at 276 ↔ 368
+- `packages/rust/aetrain-normalize/src/pipeline/service_graph.rs` and `packages/rust/aetrain-normalize/src/sncf.rs` at 647 ↔ 3346, 668 ↔ 3367
+- `packages/rust/aetrain-normalize/src/rail_geometry.rs` at 298 ↔ 1354, 1708 ↔ 1801
+- `packages/rust/aetrain-normalize/src/sncf.rs` at 82 ↔ 113, 735 ↔ 977, 766 ↔ 1005, 823 ↔ 1059, 1364 ↔ 1558, 1414 ↔ 1578, 1439 ↔ 1605, 1473 ↔ 1626, 1496 ↔ 1656, 1736 ↔ 2754, 1737 ↔ 2691, 2580 ↔ 2694, 2905 ↔ 2940, 4165 ↔ 4247, 4166 ↔ 4215, 4213 ↔ 4299, 4222 ↔ 4255, 4239 ↔ 4325, 4262 ↔ 4348, 4308 ↔ 4341, 4423 ↔ 4469, 4445 ↔ 4488, 4445 ↔ 4521
+- `packages/rust/aetrain-normalize/src/sncf.rs` and `packages/rust/aetrain-registry/src/fr_authority.rs` at 5094 ↔ 596
+- `packages/rust/aetrain-registry/src/cursor.rs` and `packages/rust/aetrain-registry/src/name_rules.rs` at 1 ↔ 1
+- `packages/rust/aetrain-registry/src/fr_authority.rs` and `packages/rust/aetrain-registry/src/pilot.rs` at 288 ↔ 217, 339 ↔ 261, 359 ↔ 281, 541 ↔ 331, 621 ↔ 306
+- `packages/rust/aetrain-registry/src/fr_authority.rs` and `packages/rust/aetrain-registry/src/slice.rs` at 85 ↔ 37, 296 ↔ 136
+- `packages/rust/aetrain-registry/src/incremental.rs` and `packages/rust/aetrain-registry/src/seed.rs` at 22 ↔ 19
+- `packages/rust/aetrain-registry/src/pilot.rs` and `packages/rust/aetrain-registry/src/slice.rs` at 305 ↔ 213
+- `packages/rust/aetrain-registry/src/wikidata.rs` and `packages/rust/aetrain-registry/src/wikidata_station.rs` at 21 ↔ 10
+- `src/app-shell/diagnostics.ts` at 204 ↔ 230
+- `src/app-shell/diagnostics.ts` and `src/engine/planner-client.ts` at 301 ↔ 483
+- `src/app-shell/diagnostics.ts` and `src/engine/planner-protocol.ts` at 117 ↔ 33
+- `src/app-shell/diagnostics.ts` and `src/engine/planner-wasm-adapter.ts` at 301 ↔ 692
+- `src/app-shell/diagnostics.ts` and `src/workers/planner.worker.ts` at 301 ↔ 243
+- `src/data/runtime-data.ts` at 313 ↔ 398
+- `src/data/runtime-data.ts` and `src/workers/runtime-data.worker.ts` at 556 ↔ 396
+- `src/engine/planner-core.ts` at 719 ↔ 784
+- `src/engine/planner-core.ts` and `src/engine/planner-wasm-adapter.ts` at 225 ↔ 363, 540 ↔ 528, 690 ↔ 671
+- `src/engine/planner-core.ts` and `src/ui/runtime/format.ts` at 69 ↔ 12, 84 ↔ 52
+- `src/ui/attribution/ae-attribution.ts` and `src/ui/components/ae-help.ts` at 33 ↔ 46, 67 ↔ 74
+
+Treat identical schema declarations, operator-specific match rules, test scaffolding and incidental layout similarity as review candidates only. Preserve separate data contracts rather than coupling unrelated contexts.
+
+## 9 · B · Gate evidence
+
+jscpd at 60 tokens and a 2% ceiling rejected the production baseline. The TypeScript syntax check identified 12 ad hoc formatting sites. Both gates run in CI. The clone report now counts 829 of 63,670 lines (1.30%) and the locale gate reports zero.
+
+## 9 · C · Changes
+
+- Reuse policy for city construction, percentage encoding, distance limits, data cleanup, rejection and reporting. Counts in `sncf.rs:3318` and `pipeline/aggregate_merge.rs` use a frequency map to avoid allocating all stop pairs. Compare with the explicit pair calculation on repeated and unmapped stops.
+- Share planner trip construction, search, directed geometry, artifact fallback, error summaries, distances and display conventions. Retain the distinct target and all-destination routing loops.
+- `src/journey/budget.ts:15` allowed prices that `saved.ts:18` could not restore. Reuse the saved-price range and precision rule for both.
+
+## 9 · D · Verification and review
+
+All 514 Rust tests, fmt and Clippy passed. Three registry outputs were byte-identical to their pre-change equivalents. Web typechecks, lint, 58 test files, static gates, both build budgets and production search smoke passed. Chromium ran 19 passing checks with one desktop-only performance check skipped on mobile. Reviewed direction reversal, lazy geometry, status and fallback handling, price round-trips and the ordering of rejection records. No wire or identifier migration.
