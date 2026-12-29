@@ -136,7 +136,9 @@ test("loadPlannerDatasetFromArtifacts loads optional redirects for boot and lega
 
 test("loadPlannerDatasetFromArtifacts falls back to cities.json + edges.json", async () => {
   const fetched: string[] = [];
-  const { source, dataset } = await loadPlannerDatasetFromArtifacts({
+  let release = () => {};
+  const stations = new Promise<void>(resolve => { release = resolve; });
+  const result = loadPlannerDatasetFromArtifacts({
     fetchJson: async (name) => {
       fetched.push(name);
       if (name === "meta.json") return { schema_version: 1, dataset_version: "v" };
@@ -148,10 +150,18 @@ test("loadPlannerDatasetFromArtifacts falls back to cities.json + edges.json", a
       }
       return [{ from_city_id: "a-fr", to_city_id: "b-fr", duration_min: 10 }];
     },
-    fetchOptionalJson: async () => null
+    fetchOptionalJson: async name => {
+      if (name === "stations.json") await stations;
+      return null;
+    }
   });
+  await new Promise(resolve => setImmediate(resolve));
+  const pending = [...fetched];
+  release();
+  const { source, dataset } = await result;
   assert.equal(source, "legacy");
-  assert.ok(fetched.includes("cities.json") && fetched.includes("edges.json"));
+  assert.deepEqual(pending.sort(), ["cities.json", "edges.json", "meta.json"]);
+  assert.equal(fetched.length, 3);
   assert.equal(dataset.cities.length, 2);
 });
 

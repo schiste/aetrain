@@ -15,7 +15,7 @@ Baseline `schiste/aetrain@60f2a74` (main). Each row runs A discovery and design,
 | 3 | 8 Concurrency | Red | ✓ | ✓ | ✓ | ✓ |
 | 3 | 9 Business rules and semantic drift | Red | ✓ | ✓ | ✓ | ✓ |
 | 4 | 2 Resource cleanup | Yellow | ✓ | ✓ | ✓ | ✓ |
-| 4 | 3 I/O dependencies | Yellow | | | | |
+| 4 | 3 I/O dependencies | Yellow | ✓ | ✓ | ✓ | ✓ |
 | 4 | 6 Payloads and projections | Green | | | | |
 | 4 | 10 CPU and rendering | Yellow | | | | |
 | 4 | 15 Cache isolation and freshness | Yellow | | | | |
@@ -495,3 +495,26 @@ Replace free-standing timers with a resettable handler per feedback channel. Dis
 ## 2 · D · Verification and review
 
 59 web test files, typecheck, lint, dependency and asset gates, fixture budget and eight Chromium shell checks passed. Syntax gate took 1.09 s in isolation. Verified the fallback still propagates clipboard failures to the alert, aborted shares cannot trigger clipboard writes, and no shell contracts changed.
+
+## 3 · A · Data loader dependencies
+
+Yellow scope is `apps/web/src/data`. This client reads immutable files. There is no ORM or SQL request loop.
+
+| Location | Dependency and fix |
+| --- | --- |
+| boot-loader.ts:49–74 | Metadata, compact graph, stations, redirects and regional data start together. Only the compact graph miss is required before fetching cities and edges. Move the fallback into that branch of Promise.all and test for overlap and request counts. |
+| artifact-transport.ts:33–35,52–54 | Serial reads select a mirror only on failure. Document the two exemptions and enforce no-await-in-loop elsewhere. |
+| runtime-data.ts:143,161,187–191,289,505–522 | Snapshot and pointer overlap, as do details and providers after idle. Worker fallback depends on failure. Paths depend on pointer resolution. Regional extras only apply to a published geometry manifest. Preserve this guard to avoid downloading unused files. |
+| edge-geometry-artifacts.ts:142–180, service-pattern-artifacts.ts:110–154, runtime-place-artifacts.ts:143–192, geometry-streamer.ts:251–265 | Chunks depend on the manifest and overlap via Promise.all. Map edits must be applied in order before eviction and notification. Keep ordering. |
+
+## 3 · B · Gate evidence
+
+ESLint and the fast syntax gate (1.46 s) each flagged the two mirror loops before documenting their dependency. Leaf component fetches are also rejected. The blocked-stations regression test failed before the graph was split out.
+
+## 3 · C · Changes
+
+Load and validate the graph in one promise. Start the cities/edges pair on a compact artifact miss while the other boot reads continue. Use Promise.all for both groups so rejections have handlers immediately. Tests hold stations open and check both start order and exact request counts.
+
+## 3 · D · Verification and review
+
+Seven focused boot tests, all 59 web test files, lint, typechecks, static gates, fixture budget, desktop and mobile startup/search/reload passed. Checked that missing optional compact data still triggers exactly one fallback pair, malformed data fails validation and no result is published before metadata validation.

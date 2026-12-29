@@ -45,10 +45,25 @@ export interface BootLoadResult {
   source: "boot" | "legacy";
 }
 
+async function loadGraph(deps: BootLoaderDeps) {
+  const bootResult = await deps.fetchOptionalJson("boot.json", assertBootArtifact);
+  if (bootResult) {
+    const { rawCities, rawEdges } = bootArtifactToRecords(bootResult.json);
+    assertRuntimeCities(rawCities, "boot.json cities");
+    assertRuntimeEdges(rawEdges, "boot.json edges");
+    return { rawCities, rawEdges, source: "boot" as const };
+  }
+  // The graph fallback is independent of station metadata and regional files.
+  const [rawCities, rawEdges] = await Promise.all([deps.fetchJson("cities.json"), deps.fetchJson("edges.json")]);
+  assertRuntimeCities(rawCities, "cities.json");
+  assertRuntimeEdges(rawEdges, "edges.json");
+  return { rawCities, rawEdges, source: "legacy" as const };
+}
+
 export async function loadPlannerDatasetFromArtifacts(deps: BootLoaderDeps): Promise<BootLoadResult> {
-  const [meta, bootResult, stationsResult, redirectsResult, extra, interest] = await Promise.all([
+  const [meta, graph, stationsResult, redirectsResult, extra, interest] = await Promise.all([
     deps.fetchJson("meta.json"),
-    deps.fetchOptionalJson("boot.json", assertBootArtifact),
+    loadGraph(deps),
     deps.fetchOptionalJson("stations.json", assertRuntimeStationArtifact),
     // Optional; published by aggregate builds, listed in the dataset manifest
     // when present and fetched through the same versioned/R2 base path.
@@ -60,25 +75,7 @@ export async function loadPlannerDatasetFromArtifacts(deps: BootLoaderDeps): Pro
   ]);
   assertRuntimeArtifactMeta(meta, "meta.json");
 
-  let rawCities;
-  let rawEdges;
-  let source: BootLoadResult["source"];
-  if (bootResult) {
-    const expanded = bootArtifactToRecords(bootResult.json);
-    // Same validators as the legacy path, applied to the expanded records.
-    assertRuntimeCities(expanded.rawCities, "boot.json cities");
-    assertRuntimeEdges(expanded.rawEdges, "boot.json edges");
-    ({ rawCities, rawEdges } = expanded);
-    source = "boot";
-  } else {
-    const [cities, edges] = await Promise.all([deps.fetchJson("cities.json"), deps.fetchJson("edges.json")]);
-    assertRuntimeCities(cities, "cities.json");
-    assertRuntimeEdges(edges, "edges.json");
-    rawCities = cities;
-    rawEdges = edges;
-    source = "legacy";
-  }
-
+  const { rawCities, rawEdges, source } = graph;
   if (extra) addRegionalNetwork(rawCities, rawEdges, extra);
 
   // Real polylines stream directly into the map after boot.
