@@ -1,6 +1,7 @@
 // Pure text helpers for user-facing trip/dataset copy. Kept DOM-free so they
 // can be unit tested under `node --test`.
 
+import { monthYear } from "../../lib/formatters/display.ts";
 import { formatMinutes, haversine } from "./format.ts";
 import type { GeoPoint } from "../../types/planner-dataset.ts";
 
@@ -64,7 +65,7 @@ export function formatDatasetDate(iso: string | null | undefined): string {
   if (!iso) return "";
   const parsed = new Date(iso);
   if (Number.isNaN(parsed.getTime())) return "";
-  return new Intl.DateTimeFormat("en", { month: "short", year: "numeric", timeZone: "UTC" }).format(parsed);
+  return monthYear(parsed);
 }
 
 /** The map counter, e.g. "561 cities shown — adjust filters". */

@@ -1,3 +1,4 @@
+import { formatCount } from "../lib/formatters/display.ts";
 import { createDiagnostics, summarizeError } from "../app-shell/diagnostics.ts";
 import { assertNever } from "../lib/lifecycle.ts";
 import { createGuideState } from "./guide-state.ts";
@@ -89,7 +90,7 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
         return html`<span role="status">Extended guide unavailable. Showing built-in sights.</span>
           <button type="button" onclick=${retryGuide}>Retry guide</button>`;
       case "ready":
-        return html`<span role="status">Ranked from ${sights.length.toLocaleString()} places in the guide.</span>`;
+        return html`<span role="status">Ranked from ${formatCount(sights.length)} places in the guide.</span>`;
       default:
         return assertNever(phase);
     }
@@ -299,7 +300,7 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
         </button>
       </div>
       <p>
-        ${rows.length.toLocaleString()} destinations within ${hours}h · estimated rail time.
+        ${formatCount(rows.length)} destinations within ${hours}h · estimated rail time.
         ${direct
           ? "Only routes marked direct in the map data."
           : "Check the timetable for transfers and waiting time."}

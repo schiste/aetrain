@@ -1,3 +1,5 @@
+import { regionName } from "../lib/formatters/display.ts";
+
 const FALLBACK_COUNTRY_LABELS: Record<string, string> = {
   AT: "Austria",
   GB: "United Kingdom",
@@ -8,10 +10,6 @@ const FALLBACK_COUNTRY_LABELS: Record<string, string> = {
   LU: "Luxembourg",
   ZZ: "Imported"
 };
-const countryDisplayNames: Intl.DisplayNames | null =
-  typeof Intl !== "undefined" && typeof Intl.DisplayNames === "function"
-    ? new Intl.DisplayNames(["en"], { type: "region" })
-    : null;
 
 export function countryLabel(countryCode: string | null | undefined): string {
   const normalizedCode = String(countryCode || "").trim().toUpperCase();
@@ -22,7 +20,7 @@ export function countryLabel(countryCode: string | null | undefined): string {
   if (normalizedCode === "BA") return "Bosnia and Herzegovina";
   if (normalizedCode === "TR") return "Turkey";
   return (
-    countryDisplayNames?.of(normalizedCode) ||
+    regionName(normalizedCode) ||
     FALLBACK_COUNTRY_LABELS[normalizedCode] ||
     normalizedCode
   );

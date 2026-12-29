@@ -1,6 +1,7 @@
 // 4-stat grid (stops / travel time / countries / distance). Read-only:
 // derives values from the live PlannerState signal in the AppContext.
 
+import { formatCount } from "../../lib/formatters/display.ts";
 import { createDiagnostics } from "../../app-shell/diagnostics.ts";
 import { defineComponent } from "../runtime/component.ts";
 import { html } from "../runtime/html.ts";
@@ -67,7 +68,7 @@ defineComponent("ae-stats", () => ({
         <div class="st"><b id="sv-s">${String(state.trip.length)}</b><small>Stops</small></div>
         <div class="st"><b id="sv-h">${complete ? formatMinutes(totalMinutes) : "—"}</b><small>Travel</small></div>
         <div class="st"><b id="sv-c">${String(Object.keys(countries).length)}</b><small>Countries</small></div>
-        <div class="st"><b id="sv-d">${Math.round(distanceKm).toLocaleString("en")}</b><small title="Sum of direct distances between stops">Direct km</small></div>
+        <div class="st"><b id="sv-d">${formatCount(Math.round(distanceKm), "en")}</b><small title="Sum of direct distances between stops">Direct km</small></div>
       </div>
     `;
   }
