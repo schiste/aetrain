@@ -43,20 +43,20 @@ export const DAY = 86400000;
 export const iso = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 export { local };
 
-// GTFS defines day zero as local noon minus twelve elapsed hours, even on DST days.
-const bases = new Map<string, number>();
-function serviceDay(day: number, zone: string) {
-  const key = day + zone;
-  const cached = bases.get(key);
-  if (cached !== undefined) return cached;
-  const noon = day + DAY / 2;
-  const base = day + noon - Date.parse(local(noon, zone).replace(" ", "T") + ":00Z");
-  bases.set(key, base);
-  return base;
-}
-
 export function collect(query: Query, start: string) {
   const day = Date.parse(query.date);
+
+  // GTFS defines day zero as local noon minus twelve elapsed hours, even on DST days.
+  const bases = new Map<string, number>();
+  function serviceDay(day: number, zone: string) {
+    const key = day + zone;
+    const cached = bases.get(key);
+    if (cached !== undefined) return cached;
+    const noon = day + DAY / 2;
+    const base = day + noon - Date.parse(local(noon, zone).replace(" ", "T") + ":00Z");
+    bases.set(key, base);
+    return base;
+  }
 
   const direct: RideOption[] = [];
   const first = new Map<string, Ride[]>(),
