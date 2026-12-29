@@ -98,3 +98,16 @@ test("a failed place callback rejects even if another download stalls", { timeou
   });
   await assert.rejects(work, error);
 });
+
+test("invalid coordinates and roles cannot reach a place callback", async () => {
+  const place = rawPlace({ place_id: "place", role: "registry_place" });
+  let published = 0;
+  for (const bad of [{ lat_e5: "0" }, { lon_e5: 19000000 }, { role: "unknown" }, { linked_city_index: -1 }]) {
+    await assert.rejects(fetchRuntimePlaceArtifact({
+      basePaths: ["/data/"],
+      fetchOptionalJsonWithFallback: async () => ({ basePath: "/data/", json: { chunks: [{ file: "a" }] } }),
+      fetchJsonFromBasePath: async () => ({ places: [{ ...place, ...bad }] })
+    }, { manifestFile: "manifest.json", onChunk: () => { published++; } }), /Invalid runtime place/);
+  }
+  assert.equal(published, 0);
+});

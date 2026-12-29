@@ -13,6 +13,7 @@
 // production-adapter that would otherwise host it carries unrelated in-flight
 // changes). A single `manifestFile` arg lets one fetcher serve both layers.
 
+import { chunkRows, e5Coordinates, isRow, optionalString, stringArray, unsigned } from "./artifact-rows.ts";
 import type { Diagnostics } from "../types/diagnostics.ts";
 
 /** Role discriminator carried on every place chunk entry. */
@@ -215,11 +216,17 @@ function chunkPayloadToPlaces(
   chunkPayload: unknown,
   index: number
 ): RawRuntimePlace[] {
-  const chunkPlaces = Array.isArray(chunkPayload)
-    ? (chunkPayload as RawRuntimePlace[])
-    : (chunkPayload as { places?: RawRuntimePlace[] } | undefined)?.places;
-  if (!Array.isArray(chunkPlaces)) {
-    throw new Error(`Runtime place chunk ${index} is not an array payload`);
-  }
-  return chunkPlaces;
+  return chunkRows(chunkPayload, "places", `runtime place chunk ${index}`, isPlace);
+}
+
+function isPlace(row: unknown): row is RawRuntimePlace {
+  return isRow(row) && typeof row.place_id === "string" && typeof row.display_name === "string" &&
+    (row.role === "rail_city" || row.role === "replacement_bus_stop" || row.role === "registry_place") &&
+    e5Coordinates(row) && unsigned(row.service_pattern_count) &&
+    optionalString(row.country_code) && optionalString(row.linked_city_id) &&
+    optionalString(row.linked_station_id) && optionalString(row.wikidata_qid) &&
+    (row.linked_city_index == null || unsigned(row.linked_city_index)) &&
+    (row.population == null || unsigned(row.population)) &&
+    (row.source_ids === undefined || stringArray(row.source_ids)) &&
+    (row.source_stop_ids === undefined || stringArray(row.source_stop_ids));
 }
