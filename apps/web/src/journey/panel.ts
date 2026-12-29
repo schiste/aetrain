@@ -1,3 +1,4 @@
+import { stationRange } from "../lib/formatters/station-time.ts";
 import { formatCount } from "../lib/formatters/display.ts";
 import { createDiagnostics, summarizeError } from "../app-shell/diagnostics.ts";
 import { assertNever } from "../lib/lifecycle.ts";
@@ -42,6 +43,10 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
   const saved = new Set(data.saved);
   const city = (id: string) => required(ctx.graph.cityMap[id], "trip city");
   const name = (id: string) => city(id).name;
+  function countryHint(id: string) {
+    const { name, country } = city(id);
+    return name.endsWith("(" + country + ")") ? null : html`<small>${country}</small>`;
+  }
   const trip = [...ctx.store.getState().trip];
   let sights: Sight[] = seed;
   let nearby = indexes.get(ctx.cities) ?? guide(trip.map(city), sights);
@@ -332,7 +337,7 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
         ${curated.slice(0, limit).map(({ id, t }) => {
           const highlights = nearby.get(id)?.slice(0, 2).map(s => s.title).join(" · ");
           return html`<article>
-            <div><strong>${name(id)}</strong><small>${city(id).country}</small></div>
+            <div><strong>${name(id)}</strong>${countryHint(id)}</div>
             <b>${duration(t)}</b>
             <button aria-label=${"Add " + name(id) + " to trip"} onclick=${() => insert(id)}>+ Add</button>
             ${highlights ? html`<p>${highlights}</p>` : null}
@@ -373,7 +378,7 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
     const total = state.segments.reduce((sum, segment) => sum + (segment?.time ?? 0), 0);
     const complete = count === planned.length && departure !== undefined && arrival !== undefined;
     const timing = complete
-      ? duration(Math.round((arrival - departure) / 60000)) + " including stays"
+      ? duration(Math.round((arrival - departure) / 60000)) + (planned.length === 1 ? " travel time" : " including stays")
       : state.segments.length === planned.length && state.segments.every(Boolean)
         ? duration(total) + " estimated travel time"
         : "Some stops have no rail connection";
@@ -406,7 +411,7 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
           const rides = planned[i];
           return html`<li>
             <div class="jr-stop">
-              <span aria-hidden="true">${i + 1}</span><strong>${name(id)}</strong><small>${city(id).country}</small>
+              <span aria-hidden="true">${i + 1}</span><strong>${name(id)}</strong>${countryHint(id)}
             </div>
             ${to ? html`<article aria-label=${name(id) + " to " + name(to)}>
               <div class="jr-leg">
@@ -438,7 +443,7 @@ export function mount(dialog: HTMLDialogElement, ctx: AppContext, version: strin
     const a = rides[0],
       b = lastRide(rides);
     return html`<p>
-      ${local(a.depart, a.from[3])} → ${local(b.arrive, b.to[3])} ·
+      ${stationRange(local(a.depart, a.from[3]), local(b.arrive, b.to[3]))}<br />
       ${rides.map((r) => r.operator + " " + r.train).join(" / ")}
     </p>`;
   }

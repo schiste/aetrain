@@ -22,3 +22,14 @@ export function validZones(zones: Set<string>) {
     return false;
   }
 }
+
+// These are station-local calendar dates. Format their date parts without
+// converting them to the browser's time zone.
+export function stationRange(depart: string, arrive: string) {
+  const format = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeZone: "UTC" });
+  const start = depart.slice(0, 10);
+  const end = arrive.slice(0, 10);
+  const date = format.format(Date.parse(start));
+  const tail = start === end ? "" : format.format(Date.parse(end)) + " ";
+  return date + " · " + depart.slice(-5) + " → " + tail + arrive.slice(-5);
+}
