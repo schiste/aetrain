@@ -145,7 +145,10 @@ jobs:
               missing+=("$name")
               continue
             fi
-            echo "::add-mask::$value"
+            # The licence flag is the public value "1". Masking it would redact
+            # every "1" in the logs and make GitHub drop job outputs that
+            # contain one, such as the dataset version.
+            [ "$name" = "AETRAIN_ACCEPT_BE_SNCB" ] || echo "::add-mask::$value"
             printf '%s=%s\n' "$name" "$value" >>.env.pipeline
           done
           # RDM_TIMETABLE_URL feeds gb-national, which is not an input of the
