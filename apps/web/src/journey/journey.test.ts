@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { indexFares, type Fare } from "./fare-index.ts";
 import { collect, local, type Shard } from "./timetable.ts";
 import { guide, optimize, score, sightScore } from "./route.ts";
 import { articleUrl, decodeGuide, loadGuide } from "./catalog.ts";
@@ -36,6 +37,57 @@ test("checks agency calendar, London local time, pickup, zone price and duplicat
   assert.equal(local(ride.depart, ride.from[3]), "2026-12-12 06:45");
   assert.equal(ride.fare, "20 EUR");
 });
+test("a fare must be unique across matching routes and wildcard rules", () => {
+  const wildcard: Fare = ["", "a", "c", "20", "EUR"];
+  const exact: Fare = ["route", "a", "c", "20", "EUR"];
+  const cases: [Shard["fares"], string | undefined][] = [
+    [[], undefined],
+    [[wildcard, ["other", "a", "c", "15", "EUR"]], "20 EUR"],
+    [[exact, wildcard, exact], "20 EUR"],
+    [[exact, ["", "a", "c", "20", "GBP"]], undefined],
+    [[wildcard, ["route", "a", "c", "12", "EUR"]], undefined],
+    [[exact, ["route", "a", "c", "12", "EUR"], exact], undefined],
+    [[wildcard, ["", "a", "c", "25", "EUR"], exact], undefined],
+    [[["route", "c", "a", "12", "EUR"], ["", "a", "b", "12", "EUR"]], undefined]
+  ];
+  for (const [fares, expected] of cases) {
+    const results = collect(query, "2026-12-10");
+    results.scan({ ...fixture(), fares }, "file");
+    const ride = results.finish()[0]?.[0];
+    assert.ok(ride);
+    assert.equal(ride.fare, expected, JSON.stringify(fares));
+  }
+});
+
+test("route and zone identifiers can contain separator characters", () => {
+  const fareFor = indexFares([
+    ["A|B", "C", "D", "10", "EUR"],
+    ["A", "B|C", "D", "20", "EUR"],
+    ["A", "B", "C|D", "30", "EUR"]
+  ]);
+  assert.equal(fareFor("A|B", "C", "D"), "10 EUR");
+  assert.equal(fareFor("A", "B|C", "D"), "20 EUR");
+  assert.equal(fareFor("A", "B", "C|D"), "30 EUR");
+});
+
+test("fare rows are read once per matching shard and never for an inactive calendar", () => {
+  const data = fixture();
+  data.trains = Array.from({ length: 200 }, (_, i) => [0, 0, String(i), [0, -1, 27900, 2, 36000, -1]]);
+  let reads = 0;
+  data.fares = new Proxy(data.fares, {
+    get(target, key, receiver) {
+      if (key === "0") reads++;
+      return Reflect.get(target, key, receiver);
+    }
+  });
+  const results = collect(query, "2026-12-10");
+  results.scan({ ...data, services: ["0000"] }, "inactive");
+  assert.equal(reads, 0);
+  results.scan(data, "active");
+  assert.equal(results.finish().length, 200);
+  assert.equal(reads, 1);
+});
+
 test("previous service day can depart after midnight", () => {
   const results = collect({ ...query, time: "00:00" }, "2026-12-10");
   const data = fixture();

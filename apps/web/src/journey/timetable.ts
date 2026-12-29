@@ -1,8 +1,8 @@
 import { local } from "../lib/formatters/station-time.ts";
+import { indexFares, type Fare } from "./fare-index.ts";
 import { required } from "../lib/required.ts";
 
 type Stop = [city: string, station: string, name: string, timezone: string, zone: string];
-type Fare = [route: string, origin: string, destination: string, price: string, currency: string];
 export interface Shard {
   stops: Stop[];
   services: string[];
@@ -69,6 +69,7 @@ export function collect(query: Query, start: string) {
   function scan(data: Shard, file: string, calendarStart = start) {
     const offset = (day - Date.parse(calendarStart)) / DAY;
     const { stops, services, lines, fares } = data;
+    let fareFor: ReturnType<typeof indexFares> | undefined;
     for (const [index, [line, calendar, train, calls]] of data.trains.entries()) {
       const [route, zone, operator, url] = required(lines[line], "timetable line");
       const mask = required(services[calendar], "service calendar");
@@ -95,11 +96,7 @@ export function collect(query: Query, start: string) {
               const when = local(depart, a[3]);
               if (!when.startsWith(query.date) || when.slice(-5) < query.time) continue;
             } else if (depart < day - DAY / 2 || depart > day + DAY * 2.5) continue;
-            const prices = new Set(
-              fares
-                .filter(([r, x, y]) => (!r || r === route) && x === a[4] && y === b[4])
-                .map((f) => f[3] + " " + f[4])
-            );
+            fareFor ??= indexFares(fares);
             const ride: Ride = {
               from: a,
               to: b,
@@ -108,7 +105,7 @@ export function collect(query: Query, start: string) {
               operator,
               url,
               train,
-              fare: prices.size === 1 ? [...prices][0] : undefined,
+              fare: fareFor(route, a[4], b[4]),
               id: file + "/" + index + "/" + d
             };
             if (outgoing && incoming) direct.push([ride]);
