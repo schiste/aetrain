@@ -17,7 +17,7 @@ Baseline `schiste/aetrain@60f2a74` (main). Each row runs A discovery and design,
 | 4 | 2 Resource cleanup | Yellow | ✓ | ✓ | ✓ | ✓ |
 | 4 | 3 I/O dependencies | Yellow | ✓ | ✓ | ✓ | ✓ |
 | 4 | 6 Payloads and projections | Green | ✓ | ✓ | ✓ | ✓ |
-| 4 | 10 CPU and rendering | Yellow | | | | |
+| 4 | 10 CPU and rendering | Yellow | ✓ | ✓ | ✓ | ✓ |
 | 4 | 15 Cache isolation and freshness | Yellow | | | | |
 
 Red audits require transition/interface design review before edits. Work one module at a time for yellow audits. After the audit sequence, verify the journey builder's usability, keyboard flow and responsive layouts.
@@ -536,3 +536,25 @@ Project query endpoints, then select filenames and calendars only for relevant s
 ## 6 · D · Verification and review
 
 64 selections using the checked-in regional index matched the prior implementation. Checked source offsets, missing keys, dates and transfer order. 60 web test files, lint, typecheck, static gates, both build budgets, production search smoke and 10 Chromium checks passed. Gzipped local data measured 1,740,530 bytes in production and 17,525 bytes for the fixture.
+
+## 10 · A · Journey computation and rendering
+
+Yellow scope is `apps/web/src/journey`, shared by the custom element and the timetable worker. No React compiler or server request handlers here.
+
+| Location | Risk and fix |
+| --- | --- |
+| timetable.ts:68–110 | A full fare filter runs per train, stop pair and service date. Index once per shard on demand. Preserve route wildcards, duplicate identical fares and ambiguity. |
+| panel.ts:257–279,335–347 | Every Explore redraw enumerates all graph edges even without the direct filter, checks trip membership linearly and re-sorts destinations on pagination. Defer edge access, use a stop set and retain the latest selection for each dialog. |
+| panel.ts:513–567, route.ts:94–120 | Candidate scoring and distance ranking depend on the filter and saved sights. Distance calculations are already indexed with a 14-source bound. Keep ranking and dedup order. Result lists start at 10 and grow in explicit increments. |
+
+## 10 · B · Gate evidence
+
+Syntax checks reported both nested fare filtering and repeated trip membership checks (1.50 s) before edits and reject synchronous I/O calls in this folder. Enable eslint-plugin-regexp for superlinear backtracking and movement. A counted test read the same fare 200 times before indexing.
+
+## 10 · C · Changes
+
+Per-shard fare maps are built on the first eligible ride. Explore remembers one result per dialog and one direct index per origin. It checks every input including in-place trip edits and replacement guides. A 10-redraw test reuses one selection with zero reads of the graph edge array and direct mode reads the array once per origin.
+
+## 10 · D · Verification and review
+
+34,300 deterministic fare lookups matched the previous scan. 200 active trains now read one fare row once, inactive calendars zero times. Typechecks, lint, 61 web test files, static gates, fixture budget and four desktop/mobile checks passed. Reviewed identity-based invalidation against replacement distance tables, direct-only edge orientation and conflict handling for route-specific versus wildcard prices.

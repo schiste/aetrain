@@ -73,6 +73,19 @@ for (const file of globSync("src/**/*.ts")) {
       const call = node.expression;
       const name = ts.isPropertyAccessExpression(call) ? call.name.text : ts.isIdentifier(call) ? call.text : "";
       if (name === "fetch" && file.startsWith("src/ui/components/")) issue = "load data outside leaf components";
+      if (file.startsWith("src/journey/")) {
+        if (name.endsWith("Sync")) issue = "avoid synchronous I/O in journey code";
+        if (ts.isPropertyAccessExpression(call)) {
+          const object = call.expression.getText(source);
+          if (name === "filter" && object === "fares") issue = "index fare lookups per shard";
+          if (name === "includes" && object === "trip") {
+            for (let parent = node.parent; parent && !ts.isFunctionDeclaration(parent); parent = parent.parent) {
+              if (ts.isCallExpression(parent) && ts.isPropertyAccessExpression(parent.expression)
+                && parent.expression.name.text === "filter") issue = "index trip membership outside the filter";
+            }
+          }
+        }
+      }
       if (name === "pipe") issue = "use a pipeline with error handling";
       if (name === "createObjectURL" && !source.text.includes(".revokeObjectURL(")) issue = "missing Blob URL release";
       if (file.startsWith("src/ui/shell/")) {

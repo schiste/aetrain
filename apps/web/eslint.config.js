@@ -1,3 +1,4 @@
+import regexp from "eslint-plugin-regexp";
 import js from "@eslint/js";
 import globals from "globals";
 import tseslint from "typescript-eslint";
@@ -10,6 +11,15 @@ export default tseslint.config(
     ignores: ["dist/**", "output/playwright/**", "node_modules/**", "playwright-report/**", "test-results/**", "src/ui/attribution/sources.ts"]
   },
   js.configs.recommended,
+  {
+    files: ["src/journey/**/*.ts"],
+    plugins: { regexp },
+    rules: {
+      "regexp/no-super-linear-backtracking": "error",
+      "regexp/no-super-linear-move": "error",
+      "regexp/no-useless-escape": "error"
+    }
+  },
   {
     files: ["src/data/**/*.ts"],
     ignores: ["src/**/*.test.ts"],
