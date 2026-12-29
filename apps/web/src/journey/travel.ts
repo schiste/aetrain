@@ -1,3 +1,5 @@
+import "./trains.css";
+import { createDiagnostics, summarizeError } from "../app-shell/diagnostics.ts";
 import { formatCurrency } from "../lib/formatters/currency.ts";
 import { required } from "../lib/required.ts";
 import { dataBaseUrl } from "../config/env.ts";
@@ -10,6 +12,7 @@ import { DAY, iso, local, lastRide, type Ride, type RideOption } from "./timetab
 import { isReply } from "./timetable-contracts.ts";
 import { legPicker, link, select, stopTimetable, value, type Plan } from "./controls.ts";
 
+const diagnostics = createDiagnostics("web/journey/trains");
 const elapsed = (rides: RideOption) => Math.round((lastRide(rides).arrive - rides[0].depart) / 60000);
 function overnight(rides: RideOption) {
   const last = lastRide(rides);
@@ -40,27 +43,40 @@ export function schedule(p: Plan, body: HTMLElement) {
     to = required(trip[at + 1], "arrival city");
   const previous = data.rides[p.leg(at - 1)]?.at(-1);
   const days = p.ctx.store.getState().daysInCity?.[from] ?? 0;
-  const earliest = previous ? local(previous.arrive + (days ? 0 : 15 * 60000), previous.to[3]) : "";
-  const after = earliest ? iso(Date.parse(earliest.slice(0, 10)) + days * DAY) : "";
+  const arrival = previous ? local(previous.arrive, previous.to[3]) : "";
+  const earliest = previous ? local(previous.arrive + 15 * 60000, previous.to[3]) : "";
+  const after = arrival && days ? iso(Date.parse(arrival.slice(0, 10)) + days * DAY) : earliest.slice(0, 10);
+  const firstTime = after === earliest.slice(0, 10) ? earliest.slice(-5) : "";
+  // Increment the local calendar date rather than adding 24 hours to the clock across DST.
+  const now = new Date();
+  const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
   const chosen = data.rides[p.leg(at)]?.[0];
   if (chosen) {
     const when = local(chosen.depart, chosen.from[3]);
     p.date = when.slice(0, 10);
     p.time = when.slice(-5);
   }
-  if (after && (p.date < after || (p.date === after && !days && p.time < earliest.slice(-5)))) {
+  if (p.date < after) {
     p.date = after;
-    p.time = days ? "08:00" : earliest.slice(-5);
+    p.time = days ? "08:00" : firstTime;
+  }
+  if (p.date === after && p.time < firstTime) p.time = firstTime;
+
+  function setDate(date: string) {
+    reset();
+    p.date = date;
+    const time = required(body.querySelector<HTMLInputElement>('input[type="time"]'), "departure time");
+    time.min = date === after ? firstTime : "";
+    if (p.time && p.time < time.min) p.time = time.value = time.min;
+    body.querySelectorAll<HTMLButtonElement>(".jr-days button").forEach(button => {
+      button.setAttribute("aria-pressed", String(button.value === date));
+    });
   }
   function find(e: Event) {
     e.preventDefault();
     stopTimetable(p);
     const results = required(body.querySelector<HTMLElement>(".jr-results"), "train results panel");
-    results.textContent = "Checking calendars…";
-    const worker = new Worker(new URL("../workers/journey.worker.ts", import.meta.url), {
-      type: "module"
-    });
-    p.worker = worker;
+    results.textContent = "Checking timetables…";
     function unavailable(message: string) {
       results.textContent = message;
       const seen = new Set<string>();
@@ -73,10 +89,23 @@ export function schedule(p: Plan, body: HTMLElement) {
         if (operator) results.append(document.createElement("br"), operator);
       }
     }
+    function startupError(error: unknown) {
+      stopTimetable(p);
+      diagnostics.warn("Could not start timetable search", { error: summarizeError(error) });
+      unavailable("Search couldn’t start. Try again or check operator links in Tickets.");
+    }
+    let worker: Worker;
+    try {
+      worker = new Worker(new URL("../workers/journey.worker.ts", import.meta.url), { type: "module" });
+      p.worker = worker;
+    } catch (error) {
+      startupError(error);
+      return;
+    }
     function fail() {
       if (p.worker !== worker) return;
       stopTimetable(p);
-      unavailable("Timetable unavailable for this dataset. Try again or check operator links under Tickets.");
+      unavailable("Timetable unavailable. Check your connection and try again, or open Tickets for operator links.");
     }
     worker.onerror = fail;
     worker.onmessageerror = fail;
@@ -94,7 +123,7 @@ export function schedule(p: Plan, body: HTMLElement) {
         return;
       }
       if (!covered) {
-        unavailable("Timetable coverage is missing for at least one stop.");
+        unavailable("This timetable doesn’t cover both stops. Check the operator links in Tickets.");
         return;
       }
       const possible = options.filter(
@@ -104,7 +133,9 @@ export function schedule(p: Plan, body: HTMLElement) {
             local(o[0].depart, o[0].from[3]).slice(0, 10) >= after)
       );
       if (!possible.length) {
-        unavailable("No matching departure in the available schedules. Try an earlier time, a different day or a journey with a change.");
+        unavailable(p.connections
+          ? "No departures found. Try an earlier time or another date."
+          : "No direct trains found. Try an earlier time or include one change.");
         return;
       }
       let order = "Arrival",
@@ -120,7 +151,9 @@ export function schedule(p: Plan, body: HTMLElement) {
         if (order === "Departure") rows.sort((a, b) => a[0].depart - b[0].depart);
         if (order === "Fewest changes") rows.sort((a, b) => a.length - b.length);
         list.replaceChildren(
-          html`<p>${rows.length} options · station local times</p>
+          html`<p>${rows.length
+            ? rows.length + (rows.length === 1 ? " option" : " options") + " · local station times"
+            : "No departures match these filters. Change Show or Operator."}</p>
             ${rows.slice(0, limit).map((o) => {
               const first = o[0],
                 last = lastRide(o);
@@ -189,17 +222,21 @@ export function schedule(p: Plan, body: HTMLElement) {
       );
       show();
     };
-    worker.postMessage({
-      base: new URL(
-        "departures/" + encodeURIComponent(p.version) + "/",
-        configuredDataRoot({ VITE_DATA_BASE_URL: dataBaseUrl }, location.origin)
-      ).href,
-      from,
-      to,
-      date: p.date,
-      time: p.time,
-      connections: p.connections
-    });
+    try {
+      worker.postMessage({
+        base: new URL(
+          "departures/" + encodeURIComponent(p.version) + "/",
+          configuredDataRoot({ VITE_DATA_BASE_URL: dataBaseUrl }, location.origin)
+        ).href,
+        from,
+        to,
+        date: p.date,
+        time: p.time,
+        connections: p.connections
+      });
+    } catch (error) {
+      if (p.worker === worker) startupError(error);
+    }
   }
   function reset() {
     stopTimetable(p);
@@ -208,12 +245,22 @@ export function schedule(p: Plan, body: HTMLElement) {
   return html`<h3>Find a train</h3>
     ${legPicker(p, "Trains")}
     ${previous
-      ? html`<p>
-          Arriving ${local(previous.arrive, previous.to[3])} at ${previous.to[2]} · ${days} planned days
-          here.
-        </p>`
+      ? html`<p>Arrival at ${previous.to[2]} · ${arrival}<br />
+          Earliest departure · ${after} ${firstTime}</p>`
       : null}
-    <form onsubmit=${find}>
+    <form class="jr-trains" onsubmit=${find}>
+      <div class="jr-days" role="group" aria-label="Quick dates">
+        ${["Today", "Tomorrow"].map((label, index) => {
+          const date = iso(today + index * DAY);
+          return html`<button type="button" value=${date} ?disabled=${date < after}
+            aria-pressed=${String(date === p.date)}
+            onclick=${() => {
+              const input = required(body.querySelector<HTMLInputElement>('input[type="date"]'), "departure date");
+              input.value = date;
+              setDate(date);
+            }}>${label}</button>`;
+        })}
+      </div>
       <div class="jr-row">
         <label
           >Departure date<input
@@ -221,14 +268,12 @@ export function schedule(p: Plan, body: HTMLElement) {
             required
             min=${after || null}
             .value=${p.date}
-            oninput=${(e: Event) => {
-              reset();
-              p.date = value(e);
-            }}
+            oninput=${(e: Event) => setDate(value(e))}
         /></label>
         <label
-          >From<input
+          >Depart at or after<input
             type="time"
+            min=${p.date === after ? firstTime : null}
             required
             .value=${p.time}
             oninput=${(e: Event) => {
@@ -247,14 +292,12 @@ export function schedule(p: Plan, body: HTMLElement) {
           }}
         />Include one change at the same station</label
       >
-      <button class="primary">Search trains</button>
+      <button class="primary" type="submit">Search trains</button>
     </form>
-    <p>
-      Scheduled services only. Check availability and disruption with the operator. Connections allow
-      15–180 minutes. Check station access and check-in times.
-    </p>
+    <p>Times are local to each station. Changes allow 15–180 minutes.
+      Check availability and disruptions with the operator.</p>
     ${at < trip.length - 2
-      ? html`<p>Choosing a train resets later selections and affected quotes.</p>`
+      ? html`<p>Choosing a train clears later trains and their ticket quotes.</p>`
       : null}
     <div class="jr-results" aria-live="polite"></div>`;
 }

@@ -1,0 +1,44 @@
+.journey .jr-days {
+  display: flex;
+  gap: 8px;
+  margin: 16px 0 12px;
+}
+.journey .jr-days button {
+  min-height: 44px;
+  padding-inline: 18px;
+  border-radius: 24px;
+  background: transparent;
+}
+.journey .jr-days button[aria-pressed="true"] {
+  background: #f59e0b1a;
+  border-color: var(--ae-accent);
+  color: #ffcb73;
+}
+.journey .jr-days button:disabled {
+  color: var(--ae-fg-muted);
+  border-color: var(--ae-border-soft);
+  cursor: default;
+}
+.journey .jr-trains label.jr-row {
+  min-height: 44px;
+  margin-block: 10px 14px;
+}
+.journey .jr-trains .primary {
+  min-height: 46px;
+  padding-inline: 24px;
+  font-size: 16px;
+}
+.journey .jr-trains input:not([type="checkbox"]) {
+  width: 100%;
+  min-height: 44px;
+}
+.journey .jr-results:not(:empty) {
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--ae-border-soft);
+}
+@media (max-width: 540px) {
+  .journey .jr-trains .primary { width: 100%; }
+  .journey .jr-days button { flex: 1; }
+  .journey .jr-trains input:not([type="checkbox"]) { padding-inline: 8px; }
+}
