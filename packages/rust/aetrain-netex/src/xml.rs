@@ -56,12 +56,9 @@ impl Node {
     }
 }
 
-fn local_name(raw: &[u8]) -> String {
-    let local = match raw.iter().rposition(|byte| *byte == b':') {
-        Some(index) => &raw[index + 1..],
-        None => raw,
-    };
-    String::from_utf8_lossy(local).into_owned()
+fn local_name(raw: &str) -> String {
+    let local = raw.rsplit_once(':').map_or(raw, |(_, local)| local);
+    local.to_owned()
 }
 
 /// Builds a node from a start tag. Attribute names and values count toward the
@@ -198,20 +195,18 @@ fn read_subtree<R: BufRead>(
                     .push(node);
             }
             Event::Text(text) => {
-                let decoded = text.decode().context("invalid XML text encoding")?;
-                text_bytes += decoded.len();
+                text_bytes += text.len();
                 if text_bytes > limits.max_text_bytes {
                     bail!("<{}> exceeds the text size limit", stack[0].name);
                 }
                 if let Some(top) = stack.last_mut() {
-                    top.text.push_str(&decoded);
+                    top.text.push_str(&text);
                 }
             }
             Event::GeneralRef(reference) => {
-                let name = reference.decode().context("invalid XML entity")?;
                 let resolved = match reference.resolve_char_ref()? {
                     Some(ch) => Some(ch),
-                    None => match name.as_ref() {
+                    None => match &*reference {
                         "amp" => Some('&'),
                         "lt" => Some('<'),
                         "gt" => Some('>'),
@@ -229,13 +224,12 @@ fn read_subtree<R: BufRead>(
                 }
             }
             Event::CData(text) => {
-                let decoded = text.decode().context("invalid XML CDATA encoding")?;
-                text_bytes += decoded.len();
+                text_bytes += text.len();
                 if text_bytes > limits.max_text_bytes {
                     bail!("<{}> exceeds the text size limit", stack[0].name);
                 }
                 if let Some(top) = stack.last_mut() {
-                    top.text.push_str(&decoded);
+                    top.text.push_str(&text);
                 }
             }
             Event::End(_) => {
@@ -328,6 +322,36 @@ mod tests {
             &mut |_| Ok(()),
         );
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn invalid_utf8_is_an_error() {
+        let cases: [&[u8]; 4] = [
+            b"<L><a>\xff</a></L>",
+            b"<L><a><![CDATA[\xff]]></a></L>",
+            b"<L a=\"\xff\"/>",
+            b"<L><\xff/></L>",
+        ];
+        for xml in cases {
+            let result =
+                stream_entities(xml, &NodeLimits::default(), &|n| n == "L", &mut |_| Ok(()));
+            assert!(result.is_err(), "{}", String::from_utf8_lossy(xml));
+        }
+    }
+
+    #[test]
+    fn multibyte_text_survives_small_read_chunks() {
+        let xml = "<n:L><n:a b=\"Zürich\">Köln – Łódź</n:a><n:c><![CDATA[Århus]]></n:c></n:L>";
+        let reader = std::io::BufReader::with_capacity(1, xml.as_bytes());
+        let mut seen = Vec::new();
+        stream_entities(reader, &NodeLimits::default(), &|n| n == "L", &mut |node| {
+            seen.push(node);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(seen[0].text_of("a"), Some("Köln – Łódź"));
+        assert_eq!(seen[0].child("a").unwrap().attr("b"), Some("Zürich"));
+        assert_eq!(seen[0].text_of("c"), Some("Århus"));
     }
 
     #[test]
