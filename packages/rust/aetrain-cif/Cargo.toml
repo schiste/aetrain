@@ -18,6 +18,6 @@ path = "src/main.rs"
 anyhow = "1.0"
 csv = "1.4"
 hex = "0.4"
-sha2 = "0.10"
+sha2 = "0.11"
 time = { version = "0.3", features = ["formatting", "macros", "parsing"] }
 zip = { version = "9.9", default-features = false, features = ["deflate"] }
