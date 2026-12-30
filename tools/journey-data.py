@@ -164,15 +164,20 @@ def build(src, countries):
         for base in ([RAW] if RELEASE else [BASE / "cache/raw", Path("data/cache/raw")])
         if (base / src).is_dir()
     )
-    archive = source / (
-        "entur-norway.gtfs.zip" if src == "no-entur-netex" else src + ".zip"
-    )
     if RELEASE:
         record = digests[src]
         original = source / Path(record["local_path"]).name
         with original.open("rb") as stream:
             if hashlib.file_digest(stream, "sha256").hexdigest() != record["sha256"]:
                 raise ValueError("Mismatched rail source: " + src)
+        # The pipeline converts NeTEx feeds into a GTFS file beside the original.
+        archive = original
+        if src.endswith("-netex"):
+            archive = original.with_suffix(".gtfs.zip")
+    elif src.endswith("-netex"):
+        archive = max(source.glob("*.gtfs.zip"), key=os.path.getmtime)
+    else:
+        archive = source / (src + ".zip")
     cache = OUT / (src + ".index")
     mapping = OUT / (src + ".json")
     stamp = [os.stat(p).st_mtime_ns for p in [archive, mapping, __file__]]
