@@ -320,10 +320,11 @@ struct HopRecorder<'a, 'r> {
     shapes_by_id: &'a HashMap<String, Vec<GeoPoint>>,
     primary_router: Option<RailGeometryRouter<'r>>,
     fallback_router: Option<RailGeometryRouter<'r>>,
-    /// Never set for feeds whose unroutable hops are road replacements:
-    /// for them, no operating railway means no train.
+    /// Set only for targets that name out-of-service sources. A target may
+    /// combine it with `unroutable_hops_are_road_replacement`: a hop is then a
+    /// road service only when not even closed track connects the stations.
     out_of_service_router: Option<RailGeometryRouter<'r>>,
-    /// Never set for road-replacement feeds either; consulted only for hops
+    /// Never set for road-replacement feeds; consulted only for hops
     /// of heavy and suburban rail route types.
     light_rail_router: Option<RailGeometryRouter<'r>>,
     /// See `SourceDefinition::unroutable_hops_are_road_replacement`.
@@ -444,6 +445,9 @@ impl HopRecorder<'_, '_> {
         );
         if self.unroutable_hops_are_road_replacement
             && geometry_source == EdgeGeometrySource::StraightLineFallback
+            && [from, to]
+                .into_iter()
+                .all(|stop| stop_is_on_loaded_maps(self.source_country_code, stop, &ctx))
             && hop_has_no_railway_in_any_tier(
                 from.location,
                 to.location,
@@ -1175,6 +1179,86 @@ fn load_gtfs_stations(path: &Path) -> Result<LoadedGtfsStations> {
     Ok(collect_gtfs_station_areas(rows))
 }
 
+/// A platform farther than this from its parent station is a feed error.
+const MAX_PLATFORM_TO_STATION_METERS: f64 = 10_000.0;
+/// How close another station must be to take over a misattached platform.
+const PLATFORM_REATTACH_RADIUS_METERS: f64 = 300.0;
+
+/// Corrects two feed errors that would put a train stop many kilometres from
+/// its track, both present in GTFS Sweden 3:
+/// - the station row is misplaced (Notviken, 54 km off): when at least two
+///   platforms, and most of them, agree on another place, the station moves
+///   to the first of them;
+/// - a platform hangs under the wrong station (a Horndal platform under
+///   Enafors, 396 km away): it moves to the station right next to it.
+///
+/// Anything else is ambiguous (which of the two rows is wrong?) and is kept.
+fn correct_misplaced_platforms(rows: &mut [GtfsStopRow]) {
+    let location = |row: &GtfsStopRow| validate_lat_lon(row.stop_lat, row.stop_lon).ok();
+    let stations = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| row.location_type == Some(1))
+        .filter_map(|(index, row)| Some((row.stop_id.trim(), (index, location(row)?))))
+        .collect::<HashMap<_, _>>();
+    // Station row -> (platform count, far platforms).
+    let mut platforms = BTreeMap::<usize, (usize, Vec<(usize, GeoPoint)>)>::new();
+    for (index, row) in rows.iter().enumerate() {
+        if row.location_type.unwrap_or(0) != 0 {
+            continue;
+        }
+        let Some((station, station_location)) = row
+            .parent_station
+            .as_deref()
+            .and_then(|parent| stations.get(parent.trim()))
+        else {
+            continue;
+        };
+        let Some(platform_location) = location(row) else {
+            continue;
+        };
+        let (count, far) = platforms.entry(*station).or_default();
+        *count += 1;
+        if haversine_meters(*station_location, platform_location) > MAX_PLATFORM_TO_STATION_METERS {
+            far.push((index, platform_location));
+        }
+    }
+
+    let mut moved_stations = Vec::<(usize, GeoPoint)>::new();
+    let mut reattached = Vec::<(usize, String)>::new();
+    for (station, (count, far)) in platforms {
+        let Some((_, first)) = far.first().copied() else {
+            continue;
+        };
+        let agree = far.iter().all(|(_, platform)| {
+            haversine_meters(first, *platform) <= MAX_PLATFORM_TO_STATION_METERS
+        });
+        if agree && far.len() >= 2 && far.len() * 2 > count {
+            moved_stations.push((station, first));
+            continue;
+        }
+        for (platform, platform_location) in far {
+            let nearest = stations
+                .iter()
+                .map(|(id, (_, station_location))| {
+                    (haversine_meters(platform_location, *station_location), *id)
+                })
+                .filter(|(distance, _)| *distance <= PLATFORM_REATTACH_RADIUS_METERS)
+                .min_by(|left, right| left.0.total_cmp(&right.0).then(left.1.cmp(right.1)));
+            if let Some((_, id)) = nearest {
+                reattached.push((platform, id.to_string()));
+            }
+        }
+    }
+    for (station, location) in moved_stations {
+        rows[station].stop_lat = location.lat();
+        rows[station].stop_lon = location.lon();
+    }
+    for (platform, station_id) in reattached {
+        rows[platform].parent_station = Some(station_id);
+    }
+}
+
 /// Folds GTFS `stops.txt` rows into one station area per station key (the
 /// parent station, or the stop itself when it has none).
 ///
@@ -1187,7 +1271,8 @@ fn load_gtfs_stations(path: &Path) -> Result<LoadedGtfsStations> {
 /// generic nodes and boarding areas (`location_type` 2-4, ÖBB's "Zugang") never
 /// name or place a station. The station area keeps the UIC code of its first
 /// row, so station ids do not move.
-fn collect_gtfs_station_areas(rows: Vec<GtfsStopRow>) -> LoadedGtfsStations {
+fn collect_gtfs_station_areas(mut rows: Vec<GtfsStopRow>) -> LoadedGtfsStations {
+    correct_misplaced_platforms(&mut rows);
     let mut stop_to_station_key = HashMap::new();
     let mut areas = BTreeMap::<String, (GtfsStationArea, bool)>::new();
     let mut unplaced_parent_names = HashMap::<String, String>::new();
@@ -1760,7 +1845,6 @@ fn build_city_edges(
             .filter(|_| !unroutable_hops_are_road_replacement)
             .map(|tier| RailGeometryRouter::new(tier, station_locations)),
         out_of_service_router: out_of_service_rail_geometry
-            .filter(|_| !unroutable_hops_are_road_replacement)
             .map(|tier| RailGeometryRouter::new(tier, station_locations)),
         unroutable_hops_are_road_replacement,
         road_replacement_hops: BTreeSet::new(),
@@ -1926,6 +2010,31 @@ fn build_city_edges(
     })
 }
 
+/// Whether the loaded maps can tell if a railway serves this stop: always in
+/// the feed's own country, abroad only next to a loaded track. The maps of a
+/// target stop somewhere beyond its borders, so a night train to Berlin has no
+/// path on the Swedish target without being a bus.
+fn stop_is_on_loaded_maps(
+    source_country_code: &str,
+    stop: &StopVisit,
+    ctx: &EdgeGeometryContext<'_, '_>,
+) -> bool {
+    let (lat, lon) = (stop.location.lat(), stop.location.lon());
+    crate::CountryIndex::embedded()
+        .decide(source_country_code, lat, lon)
+        .country_code
+        .eq_ignore_ascii_case(source_country_code)
+        || [ctx.primary.as_deref(), ctx.fallback.as_deref()]
+            .into_iter()
+            .flatten()
+            .any(|router| {
+                router
+                    .snap_candidates
+                    .get(&stop.station_key)
+                    .is_some_and(|candidates| !candidates.is_empty())
+            })
+}
+
 /// True when no rail geometry tier knows a railway path between the two
 /// stations: neither the primary authority nor the fallback networks have a
 /// path within the plausible length for the station distance, and the trip's
@@ -1948,14 +2057,18 @@ fn hop_has_no_railway_in_any_tier(
     }) {
         return false;
     }
-    [ctx.primary.as_deref_mut(), ctx.fallback.as_deref_mut()]
-        .into_iter()
-        .flatten()
-        .all(|router| {
-            router
-                .route(from_location, to_location, from_station_key, to_station_key)
-                .is_none()
-        })
+    [
+        ctx.primary.as_deref_mut(),
+        ctx.fallback.as_deref_mut(),
+        ctx.out_of_service.as_deref_mut(),
+    ]
+    .into_iter()
+    .flatten()
+    .all(|router| {
+        router
+            .route(from_location, to_location, from_station_key, to_station_key)
+            .is_none()
+    })
 }
 
 /// The facts about a hop that decide whether it represents its city pair.
@@ -5659,6 +5772,92 @@ T1,08:20:00,08:20:00,B,2\n",
     }
 
     #[test]
+    fn only_hops_the_maps_can_judge_become_road_replacements() {
+        // Trains run Alpha-Beta on open track and Beta-Gamma on track that is
+        // closed for now; Ski has no railway. Berlin is off the loaded maps.
+        let entries: [(&str, &str); 4] = [
+            (
+                "stops.txt",
+                "stop_id,stop_name,stop_lat,stop_lon,location_type,parent_station\n\
+A,Alpha,62.0,15.0,1,\n\
+B,Beta,62.0,15.2,1,\n\
+G,Gamma,62.0,15.4,1,\n\
+S,Ski,62.3,15.4,1,\n\
+D,Berlin,52.525,13.369,1,\n",
+            ),
+            ("routes.txt", "route_id,route_type\nR1,100\nR2,105\n"),
+            ("trips.txt", "route_id,trip_id\nR1,T1\nR2,T2\n"),
+            (
+                "stop_times.txt",
+                "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n\
+T1,08:00:00,08:00:00,A,1\n\
+T1,08:20:00,08:20:00,B,2\n\
+T1,08:40:00,08:40:00,G,3\n\
+T1,09:40:00,09:40:00,S,4\n\
+T2,08:00:00,08:00:00,A,1\n\
+T2,20:00:00,20:00:00,D,2\n",
+            ),
+        ];
+        let open_track: &[(f64, f64)] = &[(15.0, 62.0), (15.1, 62.003), (15.2, 62.0)];
+        let closed_track: &[(f64, f64)] = &[(15.2, 62.0), (15.3, 62.003), (15.4, 62.0)];
+        let operating = test_rail_network(&[open_track]);
+        let with_closed = test_rail_network(&[open_track, closed_track]);
+        let zip_path =
+            write_test_gtfs_zip("aetrain-road-replacement.zip", &entries).expect("test zip");
+        let output = build_gtfs_basic_dataset_with_rail_geometry_tiers(
+            GtfsBasicBuildInputs {
+                gtfs_path: &zip_path,
+                gtfs_source_id: "test-gtfs",
+                country_code: "SE",
+                dataset_version: "test-version",
+                generated_at: "2026-12-30T00:00:00Z",
+                source_snapshots: Vec::new(),
+                overrides: &ManualOverrideRegistry::default(),
+                unroutable_hops_are_road_replacement: true,
+            },
+            RailGeometryTiers {
+                primary: Some(RailGeometryTier {
+                    network: &operating,
+                    source_id: Some("osm"),
+                }),
+                fallback: None,
+                light_rail: None,
+                out_of_service: Some(RailGeometryTier {
+                    network: &with_closed,
+                    source_id: Some("osm-closed"),
+                }),
+            },
+        )
+        .expect("dataset should build");
+        let _ = fs::remove_file(zip_path);
+
+        let mut edges = output
+            .edge_geometries
+            .geometries
+            .iter()
+            .map(|geometry| {
+                let name = |id: &CityId| id.to_string().split('-').next().unwrap().to_string();
+                format!(
+                    "{}>{} {:?}",
+                    name(&geometry.from_city_id),
+                    name(&geometry.to_city_id),
+                    geometry.source
+                )
+            })
+            .collect::<Vec<_>>();
+        edges.sort();
+        assert_eq!(
+            edges,
+            [
+                "alpha>berlin StraightLineFallback",
+                "alpha>beta InfrastructureGraphFallback",
+                "beta>gamma InfrastructureGraphFallback",
+            ]
+        );
+        assert_eq!(output.summary.replacement_bus_pattern_count, 1);
+    }
+
+    #[test]
     fn edge_keeps_the_fastest_hop_that_can_be_drawn_on_track() {
         let track = EdgeGeometrySource::InfrastructureGraphFallback;
         let shape = EdgeGeometrySource::GtfsShapeSegment;
@@ -6253,6 +6452,47 @@ A,Paris Nord Again,48.9,2.4,1,\n",
         assert_eq!(vilvoorde.display_name, "Vilvoorde");
         assert!((vilvoorde.location.lat() - 50.9287).abs() < 1e-9);
         assert_eq!(drops.invalid_coordinate_count, 1);
+    }
+
+    #[test]
+    fn misplaced_station_moves_to_the_place_most_of_its_platforms_agree_on() {
+        // GTFS Sweden 3: the Notviken station row is 54 km from its platforms.
+        let (areas, _, _) = collect_gtfs_station_areas(vec![
+            stop_row("57766", "Notviken Station", 65.130612, 22.001116, 1, ""),
+            stop_row("a", "Notviken Station", 65.130612, 22.001116, 0, "57766"),
+            stop_row("b", "Notviken Station", 65.6120, 22.1147, 0, "57766"),
+            stop_row("c", "Notviken Station", 65.6121, 22.1149, 0, "57766"),
+            // One platform against one station: no telling which is wrong.
+            stop_row("s", "Stenshamn", 56.0, 15.0, 1, ""),
+            stop_row("s1", "Stenshamn", 40.0, 15.0, 0, "s"),
+        ]);
+        let latitude = |key: &str| {
+            areas
+                .iter()
+                .find(|area| area.station_key == key)
+                .expect("station area")
+                .location
+                .lat()
+        };
+        assert!((latitude("57766") - 65.6120).abs() < 1e-9);
+        assert!((latitude("s") - 56.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn platform_under_a_far_station_moves_to_the_station_beside_it() {
+        // GTFS Sweden 3: a Horndal platform hangs under Enafors.
+        let (areas, stop_map, _) = collect_gtfs_station_areas(vec![
+            stop_row("63", "Enafors", 63.289569, 12.337502, 1, ""),
+            stop_row("63-2", "Enafors", 63.2899, 12.3372, 0, "63"),
+            stop_row("63-26", "Enafors", 60.2961, 16.4134, 0, "63"),
+            stop_row("h", "Horndals Bruk station", 60.295885, 16.413178, 1, ""),
+            // Far from every other station: stays where the feed puts it.
+            stop_row("63-9", "Enafors", 10.0, 10.0, 0, "63"),
+        ]);
+        assert_eq!(areas.len(), 2);
+        assert_eq!(stop_map["63-2"], "63");
+        assert_eq!(stop_map["63-26"], "h");
+        assert_eq!(stop_map["63-9"], "63");
     }
 
     #[test]
