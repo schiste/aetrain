@@ -309,6 +309,18 @@ a duration re-pick, and downgrades any that remain to a straight line
 `degenerate_route_geometry_rejected_count`) before the aggregate authority
 repair.
 
+Two more rules keep feed errors from becoming straight lines:
+
+- Feeds with `unroutable_hops_are_road_replacement` (Renfe, GTFS Sweden 3)
+  publish some coaches as trains. A hop without any track, not even closed
+  track, becomes a road service. A stop abroad with no loaded track nearby is
+  no evidence, so those trains are kept. A closed line that trains still use
+  needs an out-of-service map (`se-geofabrik-railways-pbf`), or its trains
+  would become coaches.
+- A platform more than 10 km from its station is corrected: the station moves
+  when most of its platforms agree on another place, otherwise the platform
+  moves to a station within 300 m of it.
+
 Run the checker's tests with `node --test scripts/check-dataset-gates.test.mjs`
 (they also run in `ci.yml`).
 

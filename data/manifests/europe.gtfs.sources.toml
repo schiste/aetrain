@@ -1216,11 +1216,13 @@ adapter = "gtfs_basic"
 source_ids = [
   "se-trafiklab-gtfs",
   "se-geofabrik-railways-gpkg",
+  "se-geofabrik-railways-pbf",
   "no-geofabrik-nord-norge-railways-gpkg",
   "no-geofabrik-ostlandet-railways-gpkg",
   "no-geofabrik-trondelag-railways-gpkg",
   "dk-geofabrik-railways-gpkg",
 ]
+out_of_service_rail_geometry_source_ids = ["se-geofabrik-railways-pbf"]
 fallback_rail_geometry_source_ids = [
   "no-geofabrik-nord-norge-railways-gpkg",
   "no-geofabrik-ostlandet-railways-gpkg",
@@ -1752,6 +1754,17 @@ url = "https://download.geofabrik.de/europe/sweden/sweden-latest-free.gpkg.zip"
 file_name = "se-geofabrik-railways.gpkg.zip"
 active = true
 notes = "Sweden country OpenStreetMap railways via Geofabrik GeoPackage (ODbL), ~2205 MB zip (HEAD 2026-12-05). Rail-geometry authority/fallback source only; carries no timetable data."
+
+[[source]]
+id = "se-geofabrik-railways-pbf"
+kind = "supplementary"
+country_code = "SE"
+adapter = "gtfs_basic"
+role = "rail_geometry"
+url = "https://download.geofabrik.de/europe/sweden/sweden-latest.osm.pbf"
+file_name = "se-geofabrik-railways.osm.pbf"
+active = true
+notes = "OpenStreetMap (ODbL) Sweden extract from Geofabrik, read only for railway track that is in place but out of service (railway=construction/disused). Added 2026-12-30: the Bohusbanan just north of Gothenburg is tagged railway=construction while the 2027 timetable runs trains over it (Goteborg-Ytterby); the free GeoPackage drops such track."
 
 [[source]]
 id = "fi-geofabrik-railways-gpkg"
@@ -3164,6 +3177,12 @@ request_headers = { "Accept-Encoding" = "gzip" }
 probe = false
 refresh_after_hours = 168
 include_service_classes = ["intercity", "regional"]
+# Snalltaget and SJ publish their coach connections as rail routes, often inside
+# the same trip as the train. Verified 2026-12-30 against OpenStreetMap: every
+# domestic hop without a railway serves places that have none (Klovsjo,
+# Vemdalen, Bjornrike, Funasdalen, Ramundberget, Salen, Stoten, Edsasdalen,
+# Storulvan, Tingsryd).
+unroutable_hops_are_road_replacement = true
 notes = "Trafiklab GTFS Sweden 3 static feed (CC0). Key is a query parameter named key; it is attached to requests only and never stored in the lock file or source state. The host answers 406 to requests without Accept-Encoding. No HEAD probe is sent (Bronze keys allow only 50 static downloads a month); the cached copy is refreshed after 7 days or with --force."
 
 [[source]]

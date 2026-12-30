@@ -240,8 +240,8 @@ pub struct TargetDefinition {
     /// for works or disused). They form the last geometry tier, merged with
     /// the primary authority, consulted only when no operating railway
     /// fits: timetables can run trains over a line before OpenStreetMap
-    /// marks it reopened. Never set for feeds whose unroutable hops are
-    /// road replacements (`unroutable_hops_are_road_replacement`).
+    /// marks it reopened. With `unroutable_hops_are_road_replacement`, a hop
+    /// drawn on this track is a train, not a road service.
     #[serde(default)]
     pub out_of_service_rail_geometry_source_ids: Vec<String>,
     /// How the expected-cross-border-corridor quality gate reacts when both
@@ -1123,6 +1123,9 @@ active = true
         // Only feeds verified to publish replacement buses as rail trips.
         // SBB marks them with route_type 714/715; Renfe Cercanias' tram-train
         // is real rail and must keep its edges.
-        assert_eq!(opted_in, vec!["es-renfe-mainline-gtfs"]);
+        assert_eq!(
+            opted_in,
+            vec!["es-renfe-mainline-gtfs", "se-trafiklab-gtfs"]
+        );
     }
 }
