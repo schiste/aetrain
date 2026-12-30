@@ -195,6 +195,7 @@ jobs:
       # data/manifests/rail-extracts.lock.toml, never from Geofabrik: 133 files
       # and 53 GB per run, which its server refuses (docs/data-refresh.md).
       - name: Fetch upstream sources
+        id: fetch
         timeout-minutes: 150
         run: |
           set -euo pipefail
@@ -232,10 +233,11 @@ jobs:
         continue-on-error: true
         run: python3 tools/guide.py --cache-only
 
-      # The raw cache is saved even when later steps fail, so a gate failure
-      # does not throw away hours of downloads.
+      # The raw cache is saved even when the fetch or a later step fails: the
+      # pipeline records each finished download, so the next run resumes. This
+      # also spares feeds with a monthly download quota (Trafiklab).
       - name: Save raw-source cache
-        if: always() && steps.raw-cache.outcome != 'skipped' && steps.lock.outcome == 'success'
+        if: always() && steps.raw-cache.outcome != 'skipped' && contains(fromJSON('["success", "failure"]'), steps.fetch.outcome)
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: data/cache

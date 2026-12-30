@@ -3160,10 +3160,11 @@ url = "https://opendata.samtrafiken.se/gtfs-sweden/sweden.zip"
 file_name = "se-trafiklab-gtfs.zip"
 active = true
 auth = { kind = "query", param = "key", env = "TRAFIKLAB_API_KEY" }
+request_headers = { "Accept-Encoding" = "gzip" }
 probe = false
 refresh_after_hours = 168
 include_service_classes = ["intercity", "regional"]
-notes = "Trafiklab GTFS Sweden 3 static feed (CC0). Key is a query parameter named key; it is attached to requests only and never stored in the lock file or source state. No HEAD probe is sent (Bronze keys allow only 50 static downloads a month); the cached copy is refreshed after 7 days or with --force."
+notes = "Trafiklab GTFS Sweden 3 static feed (CC0). Key is a query parameter named key; it is attached to requests only and never stored in the lock file or source state. The host answers 406 to requests without Accept-Encoding. No HEAD probe is sent (Bronze keys allow only 50 static downloads a month); the cached copy is refreshed after 7 days or with --force."
 
 [[source]]
 id = "ie-nta-irish-rail-gtfs"
