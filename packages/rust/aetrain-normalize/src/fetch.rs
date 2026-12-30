@@ -1123,7 +1123,7 @@ fn download_attempt(
     tmp_path: &Path,
     max_bytes: u64,
 ) -> std::result::Result<(String, header::HeaderMap), AttemptError> {
-    let mut response = build_request(client.get(download_url), definition, auth)
+    let response = build_request(client.get(download_url), definition, auth)
         .send()
         .map_err(|error| error.without_url())
         .with_context(|| format!("failed to download {download_url}"))
@@ -1150,8 +1150,21 @@ fn download_attempt(
         )));
     }
 
+    // Some hosts require `Accept-Encoding: gzip` and may then wrap the file in a
+    // gzip layer. Unwrap it only when the source asked for it: other hosts label
+    // plain `.gz` files the same way, and those must be stored as they are.
+    let mut body: Box<dyn Read> = if requests_gzip(definition)
+        && headers
+            .get(header::CONTENT_ENCODING)
+            .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"gzip"))
+    {
+        Box::new(flate2::read::GzDecoder::new(response))
+    } else {
+        Box::new(response)
+    };
+
     match stream_download_to_file(
-        &mut response,
+        &mut body,
         definition,
         download_url,
         resolved_file_name,
@@ -1240,6 +1253,14 @@ fn stream_download_to_file(
         .with_context(|| format!("failed to flush {}", path.display()))
         .map_err(fatal)?;
     Ok(hex::encode(hasher.finalize()))
+}
+
+/// Whether the source's static headers ask the server for gzip encoding.
+fn requests_gzip(definition: &SourceDefinition) -> bool {
+    definition
+        .request_headers
+        .iter()
+        .any(|(name, value)| name.eq_ignore_ascii_case("accept-encoding") && value.contains("gzip"))
 }
 
 /// Applies static request headers and credentials to a request.
@@ -2356,6 +2377,29 @@ mod auth_tests {
         let heads = seen.lock().unwrap().join("\n").to_ascii_lowercase();
         assert!(heads.contains(&format!("ocp-apim-subscription-key: {SECRET}")));
         assert!(heads.contains("accept-encoding: gzip"));
+        let _ = fs::remove_dir_all(cache);
+    }
+
+    #[test]
+    fn gzip_encoded_reply_is_unwrapped_only_when_requested() {
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(&tiny_zip()).unwrap();
+        let (base, _seen) = serve(
+            "200 OK\r\ncontent-encoding: gzip",
+            encoder.finish().unwrap(),
+        );
+        let opts = options(PipelineEnv::from_pairs(&[]));
+
+        let mut source = gtfs_source("z", &format!("{base}/feed.zip"));
+        let cache = crate::test_util::unique_temp_path("aetrain-gzip-cache");
+        // Without the request header the gzip bytes are not a zip and are refused.
+        assert!(fetch_sources_with_options(&manifest(source.clone()), &cache, &opts).is_err());
+
+        source
+            .request_headers
+            .insert("Accept-Encoding".to_string(), "gzip".to_string());
+        let fetched = fetch_sources_with_options(&manifest(source), &cache, &opts).unwrap();
+        assert_eq!(fs::read(&fetched[0].local_path).unwrap(), tiny_zip());
         let _ = fs::remove_dir_all(cache);
     }
 
