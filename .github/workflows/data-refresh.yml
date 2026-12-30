@@ -449,9 +449,6 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Install wrangler
-        run: npm install --no-save --no-package-lock --no-audit --no-fund wrangler@4
-
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dataset-publish-bundle
@@ -477,12 +474,14 @@ jobs:
         id: publish
         timeout-minutes: 120
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          # Keys limited to the aetrain-data bucket (docs/data-refresh.md).
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           set -euo pipefail
-          [ -n "$CLOUDFLARE_API_TOKEN" ] && [ -n "$CLOUDFLARE_ACCOUNT_ID" ] \
-            || { echo "::error::CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID are not set in the data-publish environment"; exit 1; }
+          [ -n "$R2_ACCESS_KEY_ID" ] && [ -n "$R2_SECRET_ACCESS_KEY" ] && [ -n "$CLOUDFLARE_ACCOUNT_ID" ] \
+            || { echo "::error::R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY / CLOUDFLARE_ACCOUNT_ID are not set in the data-publish environment"; exit 1; }
           node scripts/publish-dataset.mjs --input publish-bundle/schedules --no-current --concurrency 8
           node scripts/publish-dataset.mjs --input publish-bundle/dist-data --concurrency 8
 

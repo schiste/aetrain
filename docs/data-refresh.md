@@ -95,13 +95,13 @@ the full files, for comparing the two.
 
 ## Secrets and variables to create
 
-Settings -> Secrets and variables -> Actions, except the two Cloudflare
+Settings -> Secrets and variables -> Actions, except the three Cloudflare
 secrets, which belong to the `data-publish` environment (next section).
 
 | Name | Kind | Needed for | Notes |
 |---|---|---|---|
-| `CLOUDFLARE_API_TOKEN` | **environment** secret (`data-publish`) | publishing | See "Cloudflare token" below. Do not add it as a repository secret. |
-| `CLOUDFLARE_ACCOUNT_ID` | **environment** secret (`data-publish`) | publishing | Cloudflare dashboard, any zone/Workers page, right sidebar. Not sensitive but kept next to the token. |
+| `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | **environment** secrets (`data-publish`) | publishing | See "R2 key" below. Do not add them as repository secrets. |
+| `CLOUDFLARE_ACCOUNT_ID` | **environment** secret (`data-publish`) | publishing | Cloudflare dashboard, any zone/Workers page, right sidebar. Not sensitive but kept next to the key. |
 | `TRAFIKLAB_API_KEY` | secret | Sweden (`se-national`) | Free key from trafiklab.se (GTFS Sweden 3). Required when publishing. |
 | `AETRAIN_ACCEPT_BE_SNCB` | variable | Belgium (`be-national`) | Set to `1` only after reading the SNCB/NMBS licence linked in `.env.pipeline.example`. A licence acceptance is a decision, not a secret, hence a variable. Required when publishing. |
 | `RDM_TIMETABLE_URL` | secret | Great Britain (`gb-national`) | Optional: `gb-national` is not an input of `europe-validated`. A presigned URL expires, so prefer a stable location. |
@@ -122,7 +122,7 @@ early is clearer.) On dry runs it only warns.
 
 The Cloudflare credentials are only readable by the `publish` job, which
 declares `environment: data-publish`. The fetch/build/gate job never sees them,
-so a compromised build dependency or feed cannot read the token.
+so a compromised build dependency or feed cannot read the key.
 
 1. Settings -> Environments -> New environment -> `data-publish`.
 2. Deployment branches and tags -> Selected branches and tags -> add the
@@ -134,37 +134,35 @@ so a compromised build dependency or feed cannot read the token.
    human approval. Scheduled runs then pause at the `publish` job until
    someone approves in the Actions UI; leave it off for fully unattended
    publishing.
-4. Add the environment secrets `CLOUDFLARE_API_TOKEN` and
+4. Add the environment secrets `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` and
    `CLOUDFLARE_ACCOUNT_ID` there, and delete any repository-level copies.
 
 If the environment does not exist yet, GitHub creates it unprotected on the
 first run that references it and the secrets will be empty (the publish step
 then fails with a clear error); do the setup before the first publishing run.
 
-### Cloudflare token
+### R2 key
 
-`scripts/publish-dataset.mjs` and `scripts/rollback-dataset.sh` call
-`wrangler r2 object put --remote`, which reads `CLOUDFLARE_API_TOKEN` and
-`CLOUDFLARE_ACCOUNT_ID` from the environment.
+`scripts/publish-dataset.mjs` and `scripts/rollback-dataset.sh` upload through
+`scripts/r2-put.mjs`, which calls R2's S3 API with a key that can only touch
+the `aetrain-data` bucket. An account API token ("Workers R2 Storage: Edit")
+would cover every bucket in the account, including those of other products, so
+do not use one here.
 
-1. Cloudflare dashboard -> My Profile -> API Tokens -> Create Token -> Custom
-   token.
-2. Permissions: **Account -> Workers R2 Storage -> Edit** (nothing else; no
-   zone, no Workers Scripts, no User permissions).
-3. Account Resources: include only this account.
+1. Cloudflare dashboard -> R2 -> Manage R2 API Tokens -> Create API token.
+2. Permissions: **Object Read & Write**.
+3. Specify bucket: **Apply to specific buckets only** -> `aetrain-data`.
 4. Set a TTL and rotate it (for example yearly). IP filtering is not useful
    because hosted runners have no fixed addresses.
-5. Store it as the `CLOUDFLARE_API_TOKEN` secret.
+5. From a terminal, store the two S3 values it shows (not the "Token value").
+   Each command asks for its value:
 
-Limitation worth knowing: Cloudflare API tokens cannot be scoped to a single
-bucket; "Workers R2 Storage: Edit" covers every R2 bucket in the account.
-Bucket-scoped credentials (Object Read & Write on `aetrain-data` only) exist
-only as R2 S3-API tokens (R2 -> Manage R2 API Tokens), which wrangler cannot
-use. Getting a truly bucket-scoped credential would mean teaching the publish
-script to use the S3 API instead of wrangler. Until then, keep this account
-free of unrelated R2 buckets or accept the wider scope. This was not verified
-against a live account from this repository; check the first dry run
-(`wrangler r2 object put` against a scratch key) before relying on it.
+   ```bash
+   gh secret set R2_ACCESS_KEY_ID --env data-publish -R schiste/aetrain
+   gh secret set R2_SECRET_ACCESS_KEY --env data-publish -R schiste/aetrain
+   ```
+
+Without these variables the scripts use your local `wrangler login` session.
 
 ## Runner requirements
 
@@ -345,7 +343,7 @@ previous version, and the `data-refresh-reports` artifact contains
 `previous-current.json`.
 
 ```sh
-export CLOUDFLARE_API_TOKEN=... CLOUDFLARE_ACCOUNT_ID=...   # or: npx wrangler login
+npx wrangler login   # or set the R2 key variables (see "R2 key")
 scripts/rollback-dataset.sh --show                          # what is live now
 scripts/rollback-dataset.sh --version 20261130-031702.123456 --dry-run
 scripts/rollback-dataset.sh --version 20261130-031702.123456
@@ -365,7 +363,6 @@ prune versions older than a few releases periodically.
 
 ## Known gaps
 
-- The Cloudflare token cannot be scoped to one bucket (see above).
 - `scripts/fetch-previous-runtime.sh` and the pipeline's
   `--previous-runtime` (city-id redirects) still read `cities.json`. The gate
   checker also accepts `boot.json`, but a dataset published with `--boot-only`

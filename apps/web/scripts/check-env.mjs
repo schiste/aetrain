@@ -11,7 +11,7 @@ if (process.argv.includes("--dist")) {
   if (!built.length) throw new Error("Missing browser build");
   for (const file of built) {
     const source = readFileSync(file, "utf8");
-    const marker = /\b(?:TRAFIKLAB_API_KEY|RDM_TIMETABLE_URL|CLOUDFLARE_\w+|AWS_\w+|AETRAIN_(?:ENV_FILE|ACCEPT_\w+|MAX_CALENDAR_SERVICE_DAYS)|(?:VITE_|NEXT_PUBLIC_)(?!DATA_BASE_URL\b)\w+)\b/;
+    const marker = /\b(?:TRAFIKLAB_API_KEY|RDM_TIMETABLE_URL|CLOUDFLARE_\w+|R2_(?:SECRET_)?ACCESS_KEY\w*|AWS_\w+|AETRAIN_(?:ENV_FILE|ACCEPT_\w+|MAX_CALENDAR_SERVICE_DAYS)|(?:VITE_|NEXT_PUBLIC_)(?!DATA_BASE_URL\b)\w+)\b/;
     const match = marker.exec(source);
     if (match) report(file, source.slice(0, match.index).split("\n").length);
   }

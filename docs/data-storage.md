@@ -109,8 +109,8 @@ and `Content-Encoding: br` (the edge decompresses for clients that do not send
 `Accept-Encoding: br`), uploads `manifest.json` last, then downloads every
 object with `Accept-Encoding: identity` and compares size and sha256. Only
 then does it write `datasets/current.json` (`max-age=60, must-revalidate`) and
-verify that too. It uses the already-authenticated `wrangler` (no API tokens
-are created or stored). Flags: `--bucket`, `--public-url`, `--concurrency`,
+verify that too. It uses the bucket-scoped R2 key from the
+environment when set (CI), otherwise your `wrangler login` session. Flags: `--bucket`, `--public-url`, `--concurrency`,
 `--resume`, `--no-current`, `--dry-run`. `AETRAIN_DATA_PUBLIC_URL` overrides the
 default public URL.
 
