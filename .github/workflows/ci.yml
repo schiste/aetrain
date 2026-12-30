@@ -69,6 +69,11 @@ jobs:
       - name: Dataset gate checker tests
         run: node --test scripts/check-dataset-gates.test.mjs scripts/r2-put.test.mjs
 
+      # The refresh builds departures only after an hour of other work, so a
+      # broken script must fail here first. Standard library only.
+      - name: Dated departures tests
+        run: python3 tools/test_journey_data.py
+
   audit:
     name: Dependency audit (cargo audit, npm audit)
     runs-on: ubuntu-latest
