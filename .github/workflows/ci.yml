@@ -67,7 +67,7 @@ jobs:
       # Release-gate checker used by the scheduled data refresh
       # (.github/workflows/data-refresh.yml); pure Node, no install step.
       - name: Dataset gate checker tests
-        run: node --test scripts/check-dataset-gates.test.mjs
+        run: node --test scripts/check-dataset-gates.test.mjs scripts/r2-put.test.mjs
 
   audit:
     name: Dependency audit (cargo audit, npm audit)

@@ -28,28 +28,25 @@
 //   --bucket NAME       R2 bucket (default aetrain-data)
 //   --public-url URL    public base URL (default $AETRAIN_DATA_PUBLIC_URL or
 //                       the r2.dev URL below)
-//   --concurrency N     parallel wrangler uploads / downloads (default 6)
+//   --concurrency N     parallel uploads / downloads (default 6)
 //   --resume            skip objects whose public copy already verifies
 //   --no-current        upload + verify the version but do not move current.json
 //   --dry-run           print the plan (sizes, compression) and exit; no network
-//                       writes, no wrangler calls
+//                       writes, no credentials
 //
-// Uploads use `npx wrangler r2 object put --remote`: the logged-in OAuth
-// session locally, or CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID from the
-// environment in CI (.github/workflows/data-refresh.yml, docs/data-refresh.md).
+// Uploads go through scripts/r2-put.mjs: bucket-scoped R2 keys from the
+// environment in CI (.github/workflows/data-refresh.yml, docs/data-refresh.md),
+// or the `wrangler login` session locally.
 // -----------------------------------------------------------------------------
 
-import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { promisify } from "node:util";
 import { brotliCompressSync, constants as zlibConstants } from "node:zlib";
 
-const execFileAsync = promisify(execFile);
+import { putObject } from "./r2-put.mjs";
 
-const installedWrangler = process.env.AETRAIN_WRANGLER === "wrangler";
 const DEFAULT_PUBLIC_URL = "https://pub-8807a773ee174142b7b6f969cc5e3581.r2.dev";
 const IMMUTABLE_CACHE = "public, max-age=31536000, immutable";
 const POINTER_CACHE = "public, max-age=60, must-revalidate";
@@ -161,34 +158,6 @@ function prepareObject(layout, artifact, stagingDir) {
   return { key, file: source, encoding: null, storedBytes: raw.length, artifact };
 }
 
-async function wranglerPut(bucket, key, file, contentType, cacheControl, encoding) {
-  const args = [
-    "wrangler", "r2", "object", "put", `${bucket}/${key}`,
-    "--file", file,
-    "--content-type", contentType,
-    "--cache-control", cacheControl,
-    "--remote"
-  ];
-  if (encoding) args.push("--content-encoding", encoding);
-  for (let attempt = 1; ; attempt += 1) {
-    try {
-      // Prefer an installed CLI for bulk uploads. Avoid resolving npm for each shard.
-      if (installedWrangler) {
-        await execFileAsync("wrangler", args.slice(1), { maxBuffer: 16 * 1024 * 1024 });
-      } else {
-        await execFileAsync("npx", args, { maxBuffer: 16 * 1024 * 1024 });
-      }
-      return;
-    } catch (error) {
-      if (attempt >= 3) {
-        // Wrangler stderr may contain request credentials. Keep the original
-        // exception for callers but only print the safe message at the CLI.
-        throw new Error(`upload of ${key} failed after ${attempt} attempts (exit ${error.code ?? "unknown"})`, { cause: error });
-      }
-    }
-  }
-}
-
 async function fetchIdentity(url) {
   // identity => Cloudflare serves decompressed bytes even when the stored
   // object carries Content-Encoding: br.
@@ -264,13 +233,26 @@ async function main() {
     let done = 0;
     await pool(todo, args.concurrency, async (entry) => {
       const object = prepareObject(layout, entry.artifact, staging);
-      await wranglerPut(args.bucket, object.key, object.file, object.artifact.content_type, IMMUTABLE_CACHE, object.encoding);
+      await putObject({
+        bucket: args.bucket,
+        key: object.key,
+        file: object.file,
+        contentType: object.artifact.content_type,
+        cacheControl: IMMUTABLE_CACHE,
+        encoding: object.encoding
+      });
       done += 1;
       if (done % 20 === 0 || done === todo.length) console.log(`uploaded ${done}/${todo.length}`);
     });
 
     // manifest.json goes up after every artifact it lists.
-    await wranglerPut(args.bucket, `${prefix}manifest.json`, join(layout.datasetDir, "manifest.json"), "application/json", IMMUTABLE_CACHE, null);
+    await putObject({
+      bucket: args.bucket,
+      key: `${prefix}manifest.json`,
+      file: join(layout.datasetDir, "manifest.json"),
+      contentType: "application/json",
+      cacheControl: IMMUTABLE_CACHE
+    });
 
     console.log("verifying every object from the public URL ...");
     const failures = [];
@@ -297,7 +279,13 @@ async function main() {
     }
     const currentFile = join(staging, "current.json");
     writeFileSync(currentFile, layout.currentBytes);
-    await wranglerPut(args.bucket, "datasets/current.json", currentFile, "application/json", POINTER_CACHE, null);
+    await putObject({
+      bucket: args.bucket,
+      key: "datasets/current.json",
+      file: currentFile,
+      contentType: "application/json",
+      cacheControl: POINTER_CACHE
+    });
     const published = await fetchIdentity(`${args.publicUrl}/datasets/current.json`);
     if (!published.ok || !published.bytes.equals(layout.currentBytes)) {
       console.error("current.json verification failed after upload");

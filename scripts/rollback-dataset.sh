@@ -31,9 +31,9 @@
 #   --dry-run          verify everything, print the new current.json, upload nothing
 #   --show             print the live current.json and exit
 #
-# Auth: `npx wrangler` uses CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID when set
-# (R2 object write scope is enough), otherwise your `wrangler login` session.
-# Requires: bash, curl, jq, shasum or sha256sum, npx (not needed for --dry-run/--show).
+# Auth: scripts/r2-put.mjs uses R2_ACCESS_KEY_ID + R2_SECRET_ACCESS_KEY +
+# CLOUDFLARE_ACCOUNT_ID when set, otherwise your `wrangler login` session.
+# Requires: bash, curl, jq, shasum or sha256sum, node (not needed for --dry-run/--show).
 # -----------------------------------------------------------------------------
 set -euo pipefail
 
@@ -64,9 +64,9 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [ -z "$PUBLIC_URL" ]; then
   # Single source of truth for the default: the publish script.
-  script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
   PUBLIC_URL="$(sed -n 's/^const DEFAULT_PUBLIC_URL = "\(.*\)";$/\1/p' "$script_dir/publish-dataset.mjs")"
   [ -n "$PUBLIC_URL" ] || die "no public URL: pass --public-url or set AETRAIN_DATA_PUBLIC_URL"
 fi
@@ -172,9 +172,9 @@ if [ -f "$live" ]; then
   echo "previous current.json saved to $BACKUP_FILE (undo with --version $(jq -r .dataset_version "$live"))"
 fi
 
-npx --yes wrangler r2 object put "$BUCKET/datasets/current.json" \
+node "$script_dir/r2-put.mjs" --bucket "$BUCKET" --key datasets/current.json \
   --file "$new" --content-type application/json \
-  --cache-control "public, max-age=60, must-revalidate" --remote
+  --cache-control "public, max-age=60, must-revalidate"
 
 check="$work/current.check.json"
 status="$(fetch "$PUBLIC_URL/datasets/current.json" "$check")"
