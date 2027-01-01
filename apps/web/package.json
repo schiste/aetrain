@@ -34,7 +34,7 @@
     "dependency-cruiser": "18.9.1",
     "eslint": "^10.17.0",
     "eslint-plugin-regexp": "3.3.3",
-    "fast-check": "^4.11.0",
+    "fast-check": "^5.0.1",
     "globals": "^17.15.1",
     "jscpd": "5.5.0",
     "knip": "^6.59.0",
